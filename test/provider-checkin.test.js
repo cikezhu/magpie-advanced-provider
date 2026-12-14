@@ -138,7 +138,7 @@ test("inline code awaits fetch with configured credentials, never host saved aut
       if (ctx.id !== "checkin" || ctx.key !== "configured-key" || ctx.keys.join(",") !== "configured-key,another-key") throw new Error("bad credentials");
       if (ctx.baseURL !== "https://checkin.example/v1" || ctx.baseURLs.length !== 2 || ctx.protocol !== "responses") throw new Error("bad base");
       if (ctx.provider.name !== "Host provider") throw new Error("bad provider");
-      if ("stateDir" in ctx || "redact" in ctx || "withSession" in ctx || "fetchManualRedirect" in ctx || "secrets" in ctx) throw new Error("preset-only capabilities exposed");
+      if ("stateDir" in ctx || "redact" in ctx || "withSession" in ctx || "secrets" in ctx) throw new Error("preset-only capabilities exposed");
       ctx.provider.name = "changed locally";
       const response = await ctx.fetch("daily", { method: "POST", headers: ctx.headers, redirect: "manual" }, true);
       return { outcome: "claimed", credit: (await response.json()).credit, streak: 3, message: "OK", extra: ctx.key };

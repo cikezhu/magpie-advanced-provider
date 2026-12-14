@@ -1,4 +1,4 @@
-import type { FetchImpl, JsonObject } from "../types.js";
+import type { JsonObject } from "../types.js";
 import type { CheckinContext, CheckinResult, PanelCheckin } from "./types.js";
 
 export type { JsonObject } from "../types.js";
@@ -7,7 +7,6 @@ export type { CheckinContext, CheckinResult, CheckinSession } from "./types.js";
 export interface PresetContext extends CheckinContext {
   readonly stateDir: string;
   readonly http1Only?: boolean;
-  fetchManualRedirect: FetchImpl;
   redact(value: string): void;
   withSession(run: PanelCheckin): Promise<CheckinResult>;
 }

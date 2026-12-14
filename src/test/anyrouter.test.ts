@@ -3,7 +3,8 @@ import test, { type TestContext } from "node:test";
 import plugin from "../autocompact.provider.js";
 
 const cred = (username: string) => JSON.stringify({ username, secret: "fixture-\"secret" });
-const provider = { baseURL: "https://anyrouter.top/", protocol: "anthropic", key: { key: "model-key", cred: cred("alice") },
+const provider = { baseURL: "https://anyrouter.top/", protocol: "anthropic",
+  key: { key: "model-key", cred: cred("alice"), balance_key: JSON.stringify({ key: "system-a", user_id: 42 }) },
   balance: "anyrouter", checkin: { type: "preset", preset: "anyrouter" } };
 const options = (changes = {}) => ({ providers: { anyrouter: { ...provider, ...changes } } });
 const status = { turnstile_check: false, password_login_enabled: true, password_login_encryption_enabled: false,
@@ -41,48 +42,49 @@ test("AnyRouter discovers models with only the inference key, including the site
   assert.deepEqual(calls, [["https://anyrouter.top/v1/models", { "anthropic-version": "2023-06-01", "x-api-key": "model-key" }]]);
 });
 
-test("AnyRouter registers hooks for the provider but skips accounts without login credentials", async (t) => {
+test("AnyRouter registers and selects balance and check-in credentials independently", async (t) => {
   const calls = panel(t, () => assert.fail());
-  const bare = { key: "other", balance_key: "unused" };
-  const empty = await plugin({}, options({ key: bare }));
-  assert.equal(empty.auth.usage, undefined);
-  assert.equal(empty.auth.checkin, undefined);
-  const { auth } = await plugin({}, options({ key: [bare, provider.key] }));
-  const getAuth = async () => ({ key: bare.key });
-  assert.deepEqual(await auth.usage(getAuth), { windows: [] });
-  assert.equal((await auth.checkin(getAuth)).outcome, "ineligible");
+  const loginOnly = { key: "login-only", cred: cred("alice"), balance_key: " " };
+  const tokenOnly = { key: "token-only", balance_key: "system-b" };
+  const checkin = await plugin({}, options({ key: loginOnly }));
+  assert.equal(checkin.auth.usage, undefined);
+  const balance = await plugin({}, options({ key: tokenOnly }));
+  assert.equal(balance.auth.checkin, undefined);
+  const { auth } = await plugin({}, options({ key: [loginOnly, tokenOnly] }));
+  assert.deepEqual(await auth.usage(), { windows: [] });
+  assert.equal((await auth.checkin(async () => ({ key: tokenOnly.key }))).outcome, "ineligible");
   assert.equal(calls.length, 0);
 });
 
-test("AnyRouter reads one wallet per account, without check-in or sharing authentication", async (t) => {
+test("AnyRouter pairs each system token with a fresh cookie and only reads user/self", async (t) => {
   const pages = [challenge, `arg1: "0123456789abcdef0123456789ABCDEF01234567"`];
-  const calls = panel(t, (path, { body, headers }) => {
-    if (path === "/api/status") return ok(status);
-    if (path === "/api/user/login") return login(JSON.parse(body).username === "alice" ? 1 : 2);
-    const id = Number(headers.get("new-api-user"));
-    if (path === "/api/user/self" && headers.get("authorization") === `Bearer panel-${id}`)
-      return ok({ id, quota: id === 1 ? 0 : -100000 });
-    return ok({});
-  }, () => pages.shift());
-  const config = options({ checkin: false, key: [provider.key, { keys: ["b", "c"], cred: cred("bob") }] });
+  const calls = panel(t, (_, { headers }) => ok({ quota: headers.get("authorization") === "system-a" ? "625000" : -250000 }), () => pages.shift());
+  const config = options({ checkin: false, headers: { cookie: "stale", "new-api-user": "99", "x-api-key": "model-key" },
+    key: [provider.key, { keys: ["b", "c"], balance_key: "system-b" }] });
   const { auth } = await plugin({}, config);
   assert.equal(calls.length, 0);
   assert.equal(auth.checkin, undefined);
   assert.deepEqual(await Promise.all([auth.usage(), auth.usage(async () => ({ key: "b" }))]),
-    [0, -0.5].map((balance) => ({ windows: [{ name: "余额", balance, aside: true }] })));
-  const wallets = calls.filter((r) => r.url.pathname === "/api/user/self");
-  assert.deepEqual(Object.fromEntries(wallets.map(({ headers }) => [headers.get("new-api-user"), headers.get("cookie")])),
-    { 1: cookie, 2: "acw_sc__v2=d2c7186598ab1a508a4f6064e4fa746323ab17c6" });
-  assert.equal(calls.filter((r) => r.url.pathname === "/api/user/auth/logout").length, 2);
-  assert.equal(calls.some((r) => r.url.pathname === "/api/user/checkin"), false);
+    [1.25, -0.5].map((balance) => ({ windows: [{ name: "余额", balance, aside: true }] })));
+  assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/", "/api/user/self", "/api/user/self"]);
+  for (const { url, headers, method, redirect, body } of calls) {
+    assert.equal(url.origin, "https://anyrouter.top");
+    assert.equal(redirect, "error");
+    assert.equal(method ?? "GET", "GET");
+    assert.equal(body, undefined);
+    assert.equal(headers.get("x-api-key"), null);
+  }
+  assert.deepEqual(calls.map(({ headers }) => [headers.get("authorization"), headers.get("new-api-user"), headers.get("cookie")]), [
+    [null, null, null], [null, null, null], ["system-a", "42", cookie], ["system-b", null, "acw_sc__v2=d2c7186598ab1a508a4f6064e4fa746323ab17c6"],
+  ]);
 });
 
 test("AnyRouter rejects a wallet for a different user", async (t) => {
-  panel(t, (path) => path === "/api/status" ? ok(status) : path.endsWith("/login") ? login() : ok({ id: 77, quota: 100000 }));
+  panel(t, () => ok({ id: 77, quota: 100000 }));
   const hooks = await plugin({}, options());
   const result = await hooks.auth.usage();
   assert.deepEqual(result.windows, []);
-  assert.match(result.error, /未能确认账号额度/);
+  assert.match(result.error, /user_id/);
 });
 
 test("AnyRouter checks today before claiming once and converts the actual award", async (t) => {
@@ -154,25 +156,25 @@ test("AnyRouter never resubmits uncertain results or exposes response bodies", a
   }
 });
 
-test("AnyRouter distinguishes limited billing quota from account balance when the panel requires verification", async (t) => {
-  let limit = 8;
-  const calls = panel(t, (path) => {
-    if (path === "/api/status") return new Response("private", { headers: { "content-type": "text/html; charset=utf-8" } });
-    return path.endsWith("subscription") ? { hard_limit_usd: limit } : { total_usage: 125 };
-  });
+test("AnyRouter never falls back to login or model billing on additional verification", async (t) => {
+  const calls = panel(t, () => new Response("private", { headers: { "content-type": "text/html; charset=utf-8" } }));
   const hooks = await plugin({}, options());
   assert.equal((await hooks.auth.checkin()).outcome, "captcha");
-  assert.equal(calls.length, 2);
-  assert.deepEqual(await hooks.auth.usage(), { windows: [{ name: "密钥额度", balance: 6.75, aside: true }] });
-  limit = 100000000;
   const unavailable = await hooks.auth.usage();
   assert.deepEqual(unavailable.windows, []);
-  assert.doesNotMatch(unavailable.error, /private|fixture/);
-  for (const { url, headers, body } of calls) {
-    assert.equal(body, undefined);
-    assert.equal(headers.get("cookie"), url.pathname === "/" ? null : cookie);
-    assert.equal(headers.get("authorization"), url.pathname.startsWith("/v1/dashboard/billing/") ? "Bearer model-key" : null);
-  }
+  assert.doesNotMatch(unavailable.error, /private|fixture|system-a|model-key/);
+  assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/api/status", "/", "/api/user/self"]);
+});
+
+test("AnyRouter pools only query distinct explicit system credentials", async (t) => {
+  const calls = panel(t, (_, { headers }) => headers.get("authorization") === "system-a" ? ok({ quota: 500000 })
+    : Response.json({ message: "无权进行此操作，未提供 New-Api-User" }, { status: 401 }));
+  const hooks = await plugin({}, options({ key: { keys: [provider.key, { key: "duplicate", balance_key: provider.key.balance_key },
+    "no-token", { key: "other", balance_key: "system-b" }] } }));
+  assert.deepEqual(await hooks.auth.usage(), {
+    windows: [{ name: "余额（部分）", balance: 1, aside: true }], error: "余额查询部分成功（1/2）",
+  });
+  assert.deepEqual(calls.filter(({ url }) => url.pathname !== "/").map(({ headers }) => headers.get("authorization")).sort(), ["system-a", "system-b"]);
 });
 
 test("AnyRouter cancels pending HTTP requests at the configured deadline", async (t) => {

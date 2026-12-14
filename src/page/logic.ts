@@ -137,7 +137,7 @@ declare var AutocompactLogic: PageLogic;
 
   function balanceKeyError(value: unknown) {
     if (typeof value === "string" && !value.trim()) return null;
-    if (typeof value !== "string") return "必须是字符串；NewAPI 凭据请使用包含 key 和可选 user_id 的 JSON 对象字符串";
+    if (typeof value !== "string") return "必须是字符串；带用户 ID 的系统令牌请使用包含 key 和 user_id 的 JSON 对象字符串";
     if (!value.trimStart().startsWith("{")) return null;
     let entry;
     try { entry = JSON.parse(value); } catch { return "JSON 格式错误，请填写包含 key 和可选 user_id 的 JSON 对象字符串"; }
@@ -531,7 +531,8 @@ declare var AutocompactLogic: PageLogic;
           if (url.origin !== "https://anyrouter.top" || !["", "/v1"].includes(url.pathname.replace(/\/+$/, "")))
             add(scope, "baseURL", "AnyRouter 的首个 Base URL 必须是 https://anyrouter.top/v1");
         }
-        if (preset && preset !== "anyrouter") add(scope, "checkin.preset", "AnyRouter 余额不能与其他站点的签到预设共用 cred");
+      }
+      if (preset === "anyrouter") {
         const accounts = asList(cfg.key ?? cfg.apiKey);
         const legacy = asList(cfg.checkin?.credentials ?? cfg.checkin?.credential);
         if (accounts.some((entry, index) => {

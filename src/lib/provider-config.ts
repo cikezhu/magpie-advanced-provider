@@ -265,7 +265,8 @@ export function providerCredential(config: JsonObject, id: string) {
 export function providerBalanceCredentials(config: JsonObject, id: string) {
   rejectProviderBalanceKey(config, id);
   const accounts: ProviderConfig[] = config.credentialBindings === undefined ? providerAccounts(config, id).map(({ config: account }) => account) : [config];
-  const fallbackToApiKey = balanceStyle(config) !== "newapi";
+  const style = balanceStyle(config);
+  const fallbackToApiKey = style === "openai" || style === "sub2api";
   return uniqueBalanceCredentials(accounts.flatMap((account) => {
     if (account.accountBalanceKey !== undefined) return [balanceCredential(account.accountBalanceKey, `${account.id ?? id}.key.balance_key`)];
     return account.credentialBindings!.flatMap(({ key, balance_key }, index) => {
@@ -364,8 +365,7 @@ export function providerSettings(raw: JsonObject, id: string) {
   const preset = config.checkin && config.checkin.type === "preset" ? config.checkin.preset : undefined;
   if (config.balance === "anyrouter" || preset === "anyrouter") {
     if (base.href !== "https://anyrouter.top/v1/") throw new Error("AnyRouter 的首个 Base URL 必须是 https://anyrouter.top/v1");
-    if (preset && preset !== "anyrouter") throw new Error("AnyRouter 余额不能与其他站点的签到预设共用 cred");
-    if (hasCheckinCredential(config) && !accountCredential(config.cred)) throw new Error("AnyRouter 的 cred 必须包含用户名和登录口令");
+    if (preset === "anyrouter" && hasCheckinCredential(config) && !accountCredential(config.cred)) throw new Error("AnyRouter 的 cred 必须包含用户名和登录口令");
   }
   const protocol = protocolOf(config), { path, npm } = PROTOCOLS[protocol];
   if (config.enableAlphaSearch === true && protocol !== "responses") throw new Error("enableAlphaSearch 仅支持 responses 上游");

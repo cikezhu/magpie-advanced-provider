@@ -9,7 +9,7 @@ const ACW_ORDER = [
   15, 35, 29, 24, 33, 16, 1, 38, 10, 9, 19, 31, 40, 27, 22, 23, 25, 13, 6, 11,
   39, 18, 20, 8, 14, 21, 32, 26, 2, 30, 7, 4, 17, 5, 3, 28, 34, 37, 12, 36,
 ];
-type Failure = { outcome: "failed" | "captcha" | "inactive" | "ineligible"; message: string; billingHeaders?: Headers };
+type Failure = { outcome: "failed" | "captcha" | "inactive" | "ineligible"; message: string };
 const fail = (message: string, outcome: Failure["outcome"] = "failed"): Failure => ({ outcome, message: `AnyRouter：${message}` });
 
 function signedCookie(html: string) {
@@ -20,14 +20,27 @@ function signedCookie(html: string) {
   return `acw_sc__v2=${value}`;
 }
 
-export function anyRouterAccount(config: ProviderConfig, action: "checkin", signal: AbortSignal): Promise<CheckinResult>;
-export function anyRouterAccount(config: ProviderConfig, action: "balance", signal: AbortSignal): Promise<{ balance: number } | Failure>;
-export async function anyRouterAccount(config: ProviderConfig, action: "checkin" | "balance", signal: AbortSignal): Promise<CheckinResult | { balance: number }> {
+export async function anyRouterHeaders(options: RequestInit): Promise<Headers | Failure> {
+  options.signal?.throwIfAborted();
+  const home = await fetch(new URL("/", ORIGIN), {
+    ...options, method: "GET", redirect: "error", cache: "no-store", headers: new Headers({
+      "user-agent": USER_AGENT,
+      accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "accept-language": "en-US,en;q=0.9",
+    }),
+  });
+  const cookie = signedCookie(await home.text());
+  if (!cookie) return home.ok || home.status === 403 ? fail("站点要求额外验证", "captcha") : fail("读取站点首页失败");
+  return new Headers({ accept: "application/json", "user-agent": USER_AGENT, origin: ORIGIN, referer: `${ORIGIN}/`, cookie });
+}
+
+export async function anyRouterCheckin(config: ProviderConfig, signal: AbortSignal): Promise<CheckinResult> {
   const account = accountCredential(config.cred);
   if (!account) return fail("请填写用户名和登录口令", "ineligible");
   const verification = fail("站点要求额外验证", "captcha");
   const options = { signal, redirect: "error", cache: "no-store", ...(config.http1Only === true ? { protocol: "http1.1" } : {}) } as const;
-  const headers = new Headers({ accept: "application/json", "user-agent": USER_AGENT, origin: ORIGIN, referer: `${ORIGIN}/` });
+  const headers = await anyRouterHeaders(options).catch(() => fail(signal.aborted ? "请求超时" : "读取站点首页失败"));
+  if ("outcome" in headers) return headers;
   const request = async (path: string, method = "GET", body?: JsonObject): Promise<JsonObject | undefined> => {
     signal.throwIfAborted();
     const outgoing = new Headers(headers);
@@ -46,24 +59,12 @@ export async function anyRouterAccount(config: ProviderConfig, action: "checkin"
   };
 
   try {
-    signal.throwIfAborted();
-    const home = await fetch(new URL("/", ORIGIN), {
-      ...options, method: "GET", headers: new Headers({
-        "user-agent": USER_AGENT,
-        accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "accept-language": "en-US,en;q=0.9",
-      }),
-    });
-    const cookie = signedCookie(await home.text());
-    if (!cookie) return home.ok || home.status === 403 ? verification : fail("读取站点首页失败");
-    headers.set("cookie", cookie);
-    if (action === "balance") verification.billingHeaders = new Headers(headers);
     const site = await request("/api/status");
     if (!site) return fail("读取站点配置失败");
     if (site.turnstile_check === true) return verification;
     if (site.turnstile_check !== false || site.password_login_enabled !== true || site.password_login_encryption_enabled !== false)
       return fail("站点当前不支持账号自动登录", "ineligible");
-    if (action === "checkin" && site.checkin_enabled !== true) return fail("站点未开放签到", "inactive");
+    if (site.checkin_enabled !== true) return fail("站点未开放签到", "inactive");
     const unit = site.quota_per_unit;
     if (!Number.isFinite(unit) || unit < 1) return fail("额度换算比例无效");
 
@@ -75,11 +76,6 @@ export async function anyRouterAccount(config: ProviderConfig, action: "checkin"
       return fail("登录未完成，请检查账号验证要求", "ineligible");
     headers.set("authorization", `Bearer ${token}`);
     headers.set("new-api-user", String(id));
-    if (action === "balance") {
-      const user = await request("/api/user/self");
-      if (!user || user.id !== id || !Number.isFinite(user.quota)) return fail("未能确认账号额度");
-      return { balance: user.quota / unit };
-    }
 
     const state = await request("/api/user/checkin");
     if (state?.enabled === false) return fail("站点未开放签到", "inactive");

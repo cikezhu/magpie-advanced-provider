@@ -41,11 +41,11 @@
       "key": "replace-with-provider-key", // 单个 API key 账号；数组中的每项是同一 Magpie 供应商下的独立 auth 账号。
       // 数组首项使用供应商 ID，其余使用 "供应商ID#<key ID>"；账号之间的路由和故障切换由 Magpie 完成。
       // 需要在同一次请求内按顺序轮换多个密钥时，使用一个池账号：{ "id": "pool", "keys": ["key-a", "key-b"] }。
-      // balance_key 与 cred 同级，放在 API key 账号、池或池内逐 key 对象中；OpenAI / Sub2API 留空或省略时使用账号 API key 查询余额，NewAPI 缺失系统令牌时不查询。
-      // 普通余额令牌直接填写字符串；NewAPI 需要用户 ID 时编码为 JSON 字符串：
+      // balance_key 与 cred 同级，放在 API key 账号、池或池内逐 key 对象中；OpenAI / Sub2API 留空或省略时使用账号 API key 查询余额，NewAPI / AnyRouter 缺失系统令牌时不查询。
+      // 普通余额令牌直接填写字符串；NewAPI / AnyRouter 需要用户 ID 时编码为 JSON 字符串：
       // "key": { "key": "replace-with-provider-key", "cred": "associated-credential",
       //   "balance_key": "{\"key\":\"replace-with-system-token\",\"user_id\":12345}" },
-      // JSON 内 user_id 可省略；填写时为正安全整数或数字字符串。NewAPI 不回退模型 key。
+      // JSON 内 user_id 可省略；填写时为正安全整数或数字字符串。NewAPI / AnyRouter 不回退模型 key。
       // 池级 balance_key 优先于池内绑定；留空或省略时逐 key 使用池内绑定的 balance_key 或 API key。
       // 供应商、全局和模板不配置独立 balance_key；多个余额令牌分别绑定对应账号或池内密钥。
       // 启用签到时用对象绑定凭据，例如 { "id": "primary", "key": "replace-with-key", "cred": "replace-with-web-token-or-cookie" }。
@@ -142,14 +142,14 @@
       // 余额 = hard_limit_usd - total_usage / 100；单位与范围由上游决定。
       // Sub2API style：查询 API 根地址下的 GET usage（通常 /v1/usage），使用 API key Bearer 认证，读取 remaining，不除以 100。
       // Sub2API 不探测根路径或 billing；缺失/无效余额和订阅无限额度标记不显示数值。
-      // NewAPI style：只读 GET /api/user/self，余额固定为 data.quota / 500000 美元，不探测其他换算比例。
+      // NewAPI / AnyRouter：查询 GET /api/user/self，余额固定为 data.quota / 500000 美元。AnyRouter 会先从首页获取动态 Cookie。
       // 去掉 baseURL 末尾 /v1 并保留部署前缀，如 https://site.example/proxy/v1 -> https://site.example/proxy/api/user/self。
       // API key 的 balance_key 是普通令牌或编码 {key,user_id} 的 JSON 字符串，与 cred 同级。
       // JSON 内 key 原样放入 Authorization，不自动加 Bearer；user_id 作为该令牌的 New-Api-User。
       // 用户 ID 必须属于系统令牌对应账号，不是用户名；原 headers.New-Api-User 请移入该 JSON 字符串，余额查询不沿用共享头。
       // 401 用户 ID 错误会提示检查 API key 的 balance_key JSON 字符串中的 user_id。
       // 不执行登录、签到或消耗额度的回退请求；未配置系统访问令牌不查询，不回退模型 key。
-      // 在首个 baseURL 分别查询去重后的余额查询凭据并汇总；NewAPI 有多少显式令牌查多少，不查询未配置令牌的模型 key。
+      // 在首个 baseURL 分别查询去重后的余额查询凭据并汇总；NewAPI / AnyRouter 只查询显式配置的系统令牌。
       // 最多 4 个凭据并发，共享 8 秒超时；不查询备用地址。
       // 部分失败显示“余额（部分）”及成功数/总数，全部失败不显示数值；不修改推理 fallback 队列，不影响注册、推理或路由。
       // 按令牌与用户 ID 组合去重；不同凭据仍可能指向同钱包并重复计数，请确保额度可相加且单位相同；不做钱包去重。
@@ -163,10 +163,8 @@
       // 仅首个 baseURL 的 /api/v1 面板；401 可刷新重试一次；无网页登录/验证码，不重放网络错误或未知 POST 失败。
       // refresh token 失效需重新登录手动更新。
       // 签到用 cred 绑定到每个 API key 对象；令牌明文保存在配置和本地状态中，勿提交真实值。
-      // AgentRouter 登录时发放每日奖励：API key 对象的 cred 填 GitHub 登录 Cookie；要求 HTTPS baseURL 指向站点根或 /v1。
-      // 不校验 GitHub 登录账号与当前 AgentRouter 账号是否相同，请确认 Cookie 对应账号。不是站点 Cookie、API Key 或站点访问令牌。
-      // "checkin": { "type": "preset", "preset": "agentrouter", "timeoutMs": 15000 },
-      // AgentRouter 账号密码也可登录签到：对应 key 对象的 cred 填 JSON 字符串；Turnstile 开启时拒绝自动登录，不绕过验证码。
+      // AgentRouter 账号登录签到：HTTPS baseURL 指向站点根或 /v1；站点开启 Turnstile 时无法自动登录。
+      // 对应 API key 对象的 cred 填 JSON 字符串："cred": "{\"username\":\"邮箱或用户名\",\"secret\":\"站点登录口令\"}"。
       // "checkin": { "type": "preset", "preset": "agentrouter-account", "timeoutMs": 15000 },
       // apikey.casa 每日签到使用对应 key 对象的 cred（网页 refresh token）；首次签到及明确 401 时获取/续期 access token，轮换令牌写入私有 stateDir/checkin/：
       // "checkin": { "type": "preset", "preset": "apikey-casa", "timeoutMs": 15000 },
@@ -287,9 +285,10 @@
       // 省略 models，使用 API key 请求 /v1/models。
       "key": {
         "key": "replace-with-model-api-key",
+        "balance_key": "{\"key\":\"replace-with-system-token\",\"user_id\":12345}",
         "cred": "{\"username\":\"example-user\",\"secret\":\"replace-with-login-secret\"}"
       },
-      // 余额与签到共用账号 cred。面板要求验证时，签到返回 captcha。
+      // 余额使用 balance_key 和动态 Cookie。仅签到需要 cred；只查余额时可省略 cred 和 checkin。
       "balance": "anyrouter",
       "checkin": { "type": "preset", "preset": "anyrouter" }
     },

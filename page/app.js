@@ -313,7 +313,7 @@
         openai: { name: "OpenAI style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key 查询余额；仅在余额接口需要专用令牌时填写。" },
         sub2api: { name: "Sub2API style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key（Bearer）查询 usage；仅在需要专用令牌时填写。" },
         newapi: { name: "NewAPI style", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。站点提示 New-Api-User 错误时再填写用户 ID，保存为 JSON 字符串。" },
-        anyrouter: { name: "AnyRouter", tag: "未使用", summary: "用 cred 查询账号余额。站点要求验证时，仅显示首个 API key 的有限额度。", hint: "AnyRouter 不使用 balance_key。" },
+        anyrouter: { name: "AnyRouter", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。查询时自动获取动态 Cookie，无需填写登录凭据。" },
         none: { name: "不获取", tag: "未使用", summary: "不查询余额，无需填写 balance_key。", hint: "余额查询已关闭，该值暂不使用。" },
     };
     const mergedCheckin = (ctx) => L.mergeConfig({ checkin: clone(ctx.inherited.checkin) }, ctx.layer.checkin === undefined ? {} : { checkin: ctx.layer.checkin }).checkin;
@@ -376,9 +376,10 @@
         return box;
     }
     // balance_key 与 cred 一样存储字符串；只有编辑时才重写 JSON，保留原文和附加元数据。
-    // NewAPI style 直接显示令牌与用户 ID；其他方式显示单个令牌，已有 JSON 字符串时仍显示用户 ID 以便保留。
+    // 系统访问令牌支持用户 ID；其他方式保留已有 JSON 字符串中的用户 ID。
     function balanceBinding(read, write, label, style, note) {
-        const unused = style === "none" || style === "anyrouter";
+        const unused = style === "none";
+        const systemToken = style === "newapi" || style === "anyrouter";
         if (unused && read() === undefined)
             return null;
         const spec = BALANCE_SPECS[style];
@@ -412,12 +413,12 @@
         };
         const render = () => {
             const entry = parsed(), value = read();
-            const body = style === "newapi" || entry
+            const body = systemToken || entry
                 ? h("div", { class: "model-grid" }, secretInput(label, entry ? (typeof entry.key === "string" ? entry.key : JSON.stringify(entry.key)) : typeof value === "string" || value === undefined ? value : JSON.stringify(value), writeKey, { caption: `${label}（系统访问令牌）`, placeholder: "系统访问令牌" }), h("label", { class: "inline" }, `${label} 用户 ID`, h("input", { type: "text", inputmode: "numeric", pattern: "[0-9]*", value: entry?.user_id ?? "", placeholder: "可选，正整数", "aria-label": `${label} 用户 ID`, autocomplete: "off", spellcheck: "false",
                     oninput(e) { writeUserId(e.target.value); touch(); } })))
                 : secretInput(label, typeof value === "string" || value === undefined ? value : JSON.stringify(value), write, { placeholder: "留空使用 API key" });
-            const warn = unused ? spec.hint : entry && style !== "newapi" ? "JSON 字符串中的 user_id 仅 NewAPI style 使用。" : null;
-            fill(box, bindingHead("余额令牌 balance_key", `${spec.name} · ${spec.tag}`, style === "newapi"), body, warn ? h("p", { class: "hint warn" }, warn) : h("p", { class: "hint" }, spec.hint), note ? h("p", { class: "hint" }, note) : null, h("button", { type: "button", class: "link", onclick() { write(undefined); render(); touch(); } }, `清除 ${label}（使用默认余额凭据）`));
+            const warn = unused ? spec.hint : entry && !systemToken ? "JSON 字符串中的 user_id 仅 NewAPI style 和 AnyRouter 使用。" : null;
+            fill(box, bindingHead("余额令牌 balance_key", `${spec.name} · ${spec.tag}`, systemToken), body, warn ? h("p", { class: "hint warn" }, warn) : h("p", { class: "hint" }, spec.hint), note ? h("p", { class: "hint" }, note) : null, h("button", { type: "button", class: "link", onclick() { write(undefined); render(); touch(); } }, systemToken ? `清除 ${label}` : `清除 ${label}（使用默认余额凭据）`));
         };
         render();
         return box;
@@ -497,9 +498,9 @@
         };
         const style = balanceChoice(ctx.layer.balance ?? ctx.inherited.balance) ?? "openai";
         const checkin = mergedCheckin(ctx);
-        const anyRouter = style === "anyrouter" || (checkin?.type === "preset" && checkin.preset === "anyrouter");
-        const spec = style === "anyrouter" ? { ...L.PRESETS.get("anyrouter").credential, title: BALANCE_SPECS.anyrouter.name } : credSpec(checkin);
-        const summary = h("div", { class: "binding-summary" }, h("p", { class: "hint" }, h("strong", {}, anyRouter ? "账号：" : "签到："), credSummary(spec)), h("p", { class: "hint" }, h("strong", {}, "余额："), `${BALANCE_SPECS[style].name}，${BALANCE_SPECS[style].summary}`));
+        const anyRouter = checkin?.type === "preset" && checkin.preset === "anyrouter";
+        const spec = credSpec(checkin);
+        const summary = h("div", { class: "binding-summary" }, h("p", { class: "hint" }, h("strong", {}, "签到："), credSummary(spec)), h("p", { class: "hint" }, h("strong", {}, "余额："), `${BALANCE_SPECS[style].name}，${BALANCE_SPECS[style].summary}`));
         const render = () => {
             fill(wrap, summary, read() === undefined ? h("p", { class: "hint" }, inherited === undefined ? "尚未配置 API key。" : "正在继承 API key；添加或编辑前可复制继承配置。") : null, ...entries().map((entry, index) => {
                 const get = () => entries()[index];

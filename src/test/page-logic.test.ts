@@ -539,36 +539,36 @@ test("账号卡片的 cred 与 balance_key 随签到预设和余额方式切换�
   assert.deepEqual(page.saved().providers.main.key[0], { key: "k1", cred: JSON.stringify({ username: "alice", secret: "pw" }), balance_key: JSON.stringify({ key: "tok", user_id: "7" }) });
 });
 
-test("AnyRouter 余额和签到独立启用，共用池账号的登录凭据", async () => {
+test("AnyRouter 池内余额令牌与池账号的签到登录凭据独立保存", async () => {
   const page = await loadPage(wrap({ baseURL: "https://anyrouter.top/", key: { keys: ["a", "b"] } }));
   page.byLabel("余额显示").fire("change", "anyrouter");
-  assert.equal(page.byLabel("账号 1 balance_key"), undefined);
-  assert.equal(page.byLabel("账号 1 池密钥 1 cred 用户名"), undefined);
-  page.byLabel("账号 1 cred 用户名").fire("input", "alice");
-  await page.roots.save.fire("click");
-  assert.equal(page.saved(), undefined);
-  assert.equal(page.byLabel("账号 1 cred 登录口令").attrs.type, "password");
-  page.byLabel("账号 1 cred 登录口令").fire("input", "fixture");
+  assert.equal(page.byLabel("账号 1 cred 用户名"), undefined);
+  page.byLabel("账号 1 池密钥 1 balance_key").fire("input", "system");
+  page.byLabel("账号 1 池密钥 1 balance_key 用户 ID").fire("input", "42");
   await page.roots.save.fire("click");
   const saved = page.saved().providers.main;
   assert.equal(saved.balance, "anyrouter");
   assert.equal(saved.checkin, undefined);
-  assert.deepEqual(saved.key, { keys: ["a", "b"], cred: JSON.stringify({ username: "alice", secret: "fixture" }) });
+  assert.deepEqual(saved.key, { keys: [{ key: "a", balance_key: JSON.stringify({ key: "system", user_id: "42" }) }, "b"] });
   page.byLabel("签到方式").fire("change", "preset");
   page.byLabel("签到预设").fire("change", "anyrouter");
-  page.byLabel("余额显示").fire("change", "none");
+  assert.equal(page.byLabel("账号 1 池密钥 1 cred 用户名"), undefined);
+  page.byLabel("账号 1 cred 用户名").fire("input", "alice");
+  assert.equal(page.byLabel("账号 1 cred 登录口令").attrs.type, "password");
+  page.byLabel("账号 1 cred 登录口令").fire("input", "fixture");
   await page.roots.save.fire("click");
   assert.equal(page.saved().providers.main.checkin.preset, "anyrouter");
-  assert.equal(page.saved().providers.main.key.cred, saved.key.cred);
+  assert.deepEqual(page.saved().providers.main.key, { ...saved.key, cred: JSON.stringify({ username: "alice", secret: "fixture" }) });
   assert.equal(await serverAccepts(page.saved()), true);
 });
 
-test("AnyRouter 继承配置校验首个地址、凭据和签到预设", async () => {
+test("AnyRouter 继承配置校验首个地址，仅签到预设校验登录凭据", async () => {
   const cred = JSON.stringify({ username: "user", secret: "fixture" });
   const provider = { baseURL: ["https://anyrouter.top/v1", base.baseURL], key: { key: "k", cred }, templates: ["t"] };
   for (const [change, valid] of [[{}, true], [{ baseURL: "https://anyrouter.top.example/v1" }, false],
     [{ baseURL: "http://anyrouter.top/v1" }, false], [{ key: [provider.key, "missing"] }, true],
-    [{ key: { key: "k", cred: "not-json" } }, false], [{ checkin: { type: "preset", preset: "agentrouter-account" } }, false]] as const) {
+    [{ key: { key: "k", cred: "not-json" } }, true], [{ checkin: { type: "preset", preset: "agentrouter-account" } }, true],
+    [{ key: { key: "k", cred: "not-json" }, checkin: { type: "preset", preset: "anyrouter" } }, false]] as const) {
     const options = wrap({ ...provider, ...change }, { templates: { t: { balance: "anyrouter" } } });
     assert.equal(L.validateAll(options).length === 0, valid);
     assert.equal(await serverAccepts(options), valid);
