@@ -1,33 +1,172 @@
+// 自用配置示例：演示 global、模板复用和多个供应商预设的组合。
+// 这是 JSONC（带注释的 JSON），不能直接传给 Magpie 的严格 JSON 参数。
+// 请按 README 的 PowerShell 7+ 命令解析、去掉注释后再导入。
+// 使用前替换所有 replace-with-... 占位符；不需要的供应商可删除或设为 "enabled": false。
+// 未填写 protocol 的供应商默认使用 responses；如上游要求 chat 或 anthropic，请自行补充。
+// 真实密钥、签到令牌、Cookie、账号和口令只保存在本地，不要提交到版本库。
 {
+  // 所有供应商共享的设置；单个供应商中的同名选项优先覆盖。
   "global": {
-    "enableWebsocket": false,
-    "maxMessages": 200,
-    "maxRequests": 100,
-    "compactionTargetRatio": 0.2,
-    "maxRetainedRatio": 0.8,
-    "compactionNotice": true,
-    "contextWindowPrompt": true,
+    // 默认余额查询方式："openai" / "sub2api" / "newapi" / "anyrouter" / "none"。
+    // 下方 agentrouter 使用 newapi，zenshi 使用 openai，其余供应商继承此处的 sub2api。
+    "balance": "sub2api",
+
+    // 记录请求结构和压缩诊断到 stateDir/diagnostics.jsonl，不记录正文或密钥。
+    "diagnostics": true,
+
+    // 启用搜索支持：Responses 与 Anthropic Messages 生效。
     "enableSearch": true,
-    "enablePack": false,
-    "timeoutMs": 0,
+
+    // WebSocket 传输开关，默认 false；仅 Responses 协议支持。
+    // 注意字段名大小写：enableWebSocket。
+    "enableWebSocket": false,
+
+    // 固定的上游请求头示例。按上游要求修改或删除；不要在这里填写 Authorization。
     "headers": {
       "User-Agent": "codex_cli_rs/0.172.0 (Windows; x86_64) WindowsTerminal"
     },
-    "responses": {
-      "maxInputChars": 0,
-      "timeoutMs": 0
-    },
-    "summary": {
-      "maxInputChars": 0,
-      "maxTokens": 0,
-      "timeoutMs": 0
+
+    // 请求级静默超时（毫秒）；0 表示不启用这一层超时。
+    "timeoutMs": 0
+  },
+
+  // 可复用配置片段。provider.templates 按数组顺序覆盖，provider 自身配置优先级最高。
+  "templates": {
+    // 自动压缩策略示例。仅引用此模板的 omniai 和 xingchi 会启用自动压缩。
+    "压缩": {
+      // 有效消息数超过 200 时触发压缩；工具调用和结果也计数。
+      "maxMessages": 200,
+
+      // 每 100 次成功推理后轮换上游会话 ID；0 或省略表示不轮换。
+      "maxRequests": 100,
+
+      // 压缩后目标保留 200 × 0.2 = 40 条消息；安全边界可能使实际结果更多。
+      "compactionTargetRatio": 0.2,
+
+      // 安全切分无法降到 200 × 0.8 = 160 条以内时，允许强制压缩。
+      "maxRetainedRatio": 0.8,
+
+      // 压缩完成后先向用户显示提示，再继续生成回复。
+      "compactionNotice": true,
+
+      // true 使用内置节约上下文提示词；也可填写自定义字符串，{n} 会替换为 maxMessages。
+      "contextWindowPrompt": true,
+
+      // 关闭打包阶段；保留 Responses 原生压缩和摘要阶段。
+      "enablePack": false,
+
+      // Responses 原生压缩限制；0 表示不限。
+      "responses": {
+        "maxInputChars": 0,
+        "timeoutMs": 0
+      },
+
+      // 摘要阶段限制；maxTokens 为 0 表示不限制输出 token。
+      "summary": {
+        "maxInputChars": 0,
+        "maxTokens": 0,
+        "timeoutMs": 0
+      }
     }
   },
+
   "providers": {
-    "example": {
-      "baseURL": "https://api.example.com/v1",
-      "key": "sk-example",
-      "name": "Example Provider"
+    // AgentRouter：账号登录签到，使用 NewAPI 风格余额查询。
+    "agentrouter": {
+      "name": "AgentRouter",
+      "baseURL": "https://agentrouter.org/v1",
+      "balance": "newapi",
+      "checkin": {
+        "type": "preset",
+        "preset": "agentrouter-account"
+      },
+      "key": {
+        "key": "replace-with-agentrouter-api-key",
+        // AgentRouter 签到凭据：站点登录账号和口令（JSON 字符串），不是推理 API key。
+        "cred": "{\"username\":\"user@example.com\",\"secret\":\"replace-with-site-password\"}",
+        // NewAPI 余额查询凭据：系统访问令牌和用户 ID（JSON 字符串）。
+        "balance_key": "{\"key\":\"replace-with-newapi-access-token\",\"user_id\":12345}"
+      }
+    },
+
+    // apikey.casa：使用网页 refresh token 签到。
+    "apikey-casa": {
+      "name": "apikey.casa",
+      "baseURL": "https://apikey.casa/v1",
+      "checkin": {
+        "type": "preset",
+        "preset": "apikey-casa"
+      },
+      "key": {
+        "key": "replace-with-apikey-casa-api-key",
+        // 对应网页 refresh token，不是推理 API key。
+        "cred": "replace-with-apikey-casa-refresh-token"
+      }
+    },
+
+    // ChatflowsAI：key 数组会为同一供应商注册多个独立账号；这里保留单项示例。
+    "chatflowsai": {
+      "name": "ChatflowsAI",
+      "baseURL": "https://ai.chatflowsai.com/v1",
+      "checkin": {
+        "type": "preset",
+        "preset": "chatflowsai"
+      },
+      "key": [
+        {
+          "key": "replace-with-chatflowsai-api-key",
+          "cred": "replace-with-chatflowsai-refresh-token"
+        }
+      ]
+    },
+
+    // OmniAI：引用“压缩”模板，使用 refresh token 签到。
+    "omniai": {
+      "name": "OmniAI",
+      "baseURL": "https://sub.omniai.cc/v1",
+      "templates": ["压缩"],
+      "checkin": {
+        "type": "preset",
+        "preset": "omniai"
+      },
+      "key": {
+        "key": "replace-with-omniai-api-key",
+        "cred": "replace-with-omniai-refresh-token"
+      }
+    },
+
+    // 星驰：baseURL 数组提供同供应商多地址 fallback，先尝试所有地址再切换 key。
+    "xingchi": {
+      "name": "星驰",
+      "baseURL": [
+        "https://xingchiapi.com/v1",
+        "https://api.xingchiapi.com/v1"
+      ],
+      "templates": ["压缩"],
+      "checkin": {
+        "type": "preset",
+        "preset": "xingchi"
+      },
+      "key": {
+        "key": "replace-with-xingchi-api-key",
+        "cred": "replace-with-xingchi-refresh-token"
+      }
+    },
+
+    // Zenshi：使用 zenshi_session 网页 Cookie 签到，余额使用 OpenAI 风格查询。
+    "zenshi": {
+      "name": "Zenshi",
+      "baseURL": "https://zenshi.cc.cd/v1",
+      "balance": "openai",
+      "checkin": {
+        "type": "preset",
+        "preset": "zenshi"
+      },
+      "key": {
+        "key": "replace-with-zenshi-api-key",
+        // zenshi_session 网页 Cookie，不是推理 API key。
+        "cred": "zenshi_session=replace-with-zenshi-session-cookie"
+      }
     }
   }
 }
