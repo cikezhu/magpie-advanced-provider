@@ -1,6 +1,6 @@
 import { DiscoveryError } from "./provider-runtime.ts";
 import type { ServiceState } from "./service-config.ts";
-import { staleMessage } from "./service-contract.ts";
+import { serviceVersion, staleMessage } from "./service-contract.ts";
 
 function error(status: number, code: string, message: string) {
   return Response.json({ error: { code, message } }, { status, headers: { "Cache-Control": "no-store" } });
@@ -8,7 +8,7 @@ function error(status: number, code: string, message: string) {
 
 export async function handleServiceRequest(request: Request, state: ServiceState): Promise<Response> {
   const url = new URL(request.url);
-  if (url.pathname === "/internal/health" && request.method === "GET") return Response.json({ service: "advanced-provider", version: 2 }, { headers: { "Cache-Control": "no-store" } });
+  if (url.pathname === "/internal/health" && request.method === "GET") return Response.json({ service: "advanced-provider", version: serviceVersion }, { headers: { "Cache-Control": "no-store" } });
   if (url.pathname === "/internal/manifest" && request.method === "GET") {
     const { registrationRevision, runtime } = state.current;
     return Response.json({ registrationRevision, slots: runtime.slots }, { headers: { "Cache-Control": "no-store" } });

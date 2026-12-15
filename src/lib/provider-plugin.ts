@@ -63,13 +63,12 @@ export interface ProviderHooks {
   };
 }
 
-// A host load shares one handshake across every slot. Slot zero begins the next
-// load; an out-of-order nonzero slot can also establish the initial connection.
+// Every slot in one real host process load shares the same lifecycle handshake.
 const connections = new WeakMap<object, Promise<ServiceClient>>();
 
 export async function providerSlot(slot: number, input: HostInput, options?: { pagePort?: unknown; _pageServicePort?: unknown }): Promise<ProviderHooks> {
   const key = options ?? input;
-  let pending = slot === 0 ? undefined : connections.get(key);
+  let pending = connections.get(key);
   if (!pending) {
     pending = connectService(globalThis.AutocompactTelegramConfig.pagePort(options?.pagePort));
     connections.set(key, pending);

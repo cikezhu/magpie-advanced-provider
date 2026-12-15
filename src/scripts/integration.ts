@@ -65,6 +65,7 @@ interface SessionOptions {
   summary?: { provider: string; model: string; prompt: string };
 }
 type ExpectedStatus = number | number[];
+interface LifecycleSnapshot { token: string; registrationRevision: string }
 
 const sandbox = await mkdtemp(join(tmpdir(), "magpie-autocompact-integration-"));
 // Reuse installed runtime binaries without sharing settings or mutable state.
@@ -87,6 +88,7 @@ const upstreamSessions: SessionObservation[] = [], compactSessions: SessionObser
 const nativeSearchRequests: { body: JsonObject; headers: IncomingHttpHeaders }[] = [];
 let summaryCalls = 0, compactCalls = 0, rejectSummary = false, logs = "";
 let gateway: ChildProcessWithoutNullStreams | undefined;
+let gatewayError: Error | undefined;
 let service: ChildProcessWithoutNullStreams | undefined;
 let serviceExit: Promise<[number | null, NodeJS.Signals | null]> | undefined;
 const secrets = new Set<string>();
@@ -99,8 +101,21 @@ const storedResponses = new Map<string, { reply: ResponseBody; history: JsonObje
 const storedConversations = new Map<string, JsonObject[]>([["conv_integration", []]]);
 let responseNumber = 0;
 const editBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff, 0x80]);
+let lifecycleStreamStarted = Promise.withResolvers<{ closed: Promise<void> }>();
+const lifecycleCheckinStarted = Promise.withResolvers<{ closed: Promise<void> }>();
+let lifecycleStreamClosed = false, lifecycleCheckinClosed = false, lifecycleCheckinCalls = 0;
 const upstream = createServer(async (req, res) => {
   upstreamWire.push({ path: req.url!, headers: { ...req.headers } });
+  if (req.url === "/lifecycle-hold/checkin") {
+    if (++lifecycleCheckinCalls === 1) {
+      const closed = Promise.withResolvers<void>();
+      res.once("close", () => { lifecycleCheckinClosed = true; closed.resolve(); });
+      lifecycleCheckinStarted.resolve({ closed: closed.promise });
+      // No headers or completion: retiring a service with an active scheduler
+      // task must cross the real process-exit boundary, not await this fetch.
+    } else res.setHeader("content-type", "application/json").end(JSON.stringify({ ok: true }));
+    return;
+  }
   if (req.url === "/v1/images/edits") {
     // Node's fetch accepts an async iterable body, unlike the DOM BodyInit type.
     const form = await new Response(req as unknown as BodyInit, { headers: req.headers as HeadersInit }).formData();
@@ -122,6 +137,21 @@ const upstream = createServer(async (req, res) => {
     res.end(JSON.stringify({ object: "list", data: [{ id: "test", object: "model" }] })); return;
   }
   const body = JSON.parse(raw);
+  if (req.url === "/lifecycle-hold/v1/responses") {
+    assert.equal(body.stream, true);
+    assert.equal(req.headers.authorization, "Bearer local-lifecycle-key-b");
+    const closed = Promise.withResolvers<void>();
+    res.once("close", () => { lifecycleStreamClosed = true; closed.resolve(); });
+    res.setHeader("content-type", "text/event-stream");
+    res.write(`event: response.created\ndata: ${JSON.stringify({ type: "response.created", response: {
+      id: "resp_lifecycle_hold", object: "response", model: "test", status: "in_progress", output: [],
+    } })}\n\n`);
+    // The host SDK starts downstream output on its first content delta.
+    res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta",
+      item_id: "msg_lifecycle_hold", output_index: 0, content_index: 0, delta: "held reply" })}\n\n`);
+    lifecycleStreamStarted.resolve({ closed: closed.promise });
+    return;
+  }
   if (req.url === "/v1/images/generations") {
     if (req.headers.authorization !== "Bearer configured-key-a" || body.model !== "canvas") {
       res.writeHead(400).end("unexpected image credentials or model"); return;
@@ -368,6 +398,7 @@ billingUpstream.listen(0, "127.0.0.1"); await once(billingUpstream, "listening")
 const billingURL = `http://127.0.0.1:${(billingUpstream.address() as AddressInfo).port}`;
 // Reserve together so gateway, independent service and browser never collide.
 const browserOnly = process.argv.includes("--browser-only");
+const lifecycleOnly = process.argv.includes("--lifecycle-only");
 const probes = Array.from({ length: browserOnly ? 3 : 2 }, () => createServer());
 await Promise.all(probes.map((server) => once(server.listen(0, "127.0.0.1"), "listening")));
 const [gatewayPort, pagePort, webPort] = probes.map((server) => (server.address() as AddressInfo).port);
@@ -394,24 +425,31 @@ const env = { ...launchEnv, ...(process.platform === "win32" ? { MAGPIE_COM: "1"
   MAGPIE_ADDR: addr, MAGPIE_NO_ACCOUNTS: "1", ...(browserOnly ? { MAGPIE_WEB_KEY: "isolated-browser-integration-key" } : {}) };
 
 let expectedProviders: string[] = [];
-function command(args: string[], input = "", expectedCode = 0) {
-  return new Promise<string>((resolveCommand, reject) => {
-    const child = spawn(magpie, args, { env, stdio: ["pipe", "pipe", "pipe"] });
-    child.stdin.end(input);
-    let out = "", errors = "";
-    child.stdout.on("data", (b) => out += b);
-    child.stderr.on("data", (b) => { errors += b; logs += b; });
-    const timer = setTimeout(() => child.kill("SIGKILL"), 60000);
-    child.on("error", reject);
-    child.on("exit", (code) => {
-      clearTimeout(timer);
-      // Plugin hosts may inherit a CLI pipe after the CLI itself exits. Keep
-      // collecting output without letting those inherited handles pin Node.
-      (child.stdout as Socket).unref?.(); (child.stderr as Socket).unref?.();
-      if (code === expectedCode) resolveCommand(out);
-      else reject(new Error(`magpie ${args.slice(0, 2).join(" ")} failed: ${errors}${out}`));
-    });
+// Magpie ignores cross-process saves of identical effective options. Both forms
+// normalize to the same listener port but change its actual host input.
+let lifecyclePagePort: number | string = pagePort;
+function command(args: string[], input = "", expectedCode = 0, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const { promise, resolve: resolveCommand, reject } = Promise.withResolvers<string>();
+  const child = spawn(magpie, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+  const abort = () => { child.kill("SIGKILL"); };
+  signal?.addEventListener("abort", abort, { once: true });
+  child.stdin.end(input);
+  let out = "", errors = "";
+  child.stdout.on("data", (b) => out += b);
+  child.stderr.on("data", (b) => { errors += b; logs += b; });
+  const timer = setTimeout(() => child.kill("SIGKILL"), 60000);
+  child.on("error", (error) => { clearTimeout(timer); signal?.removeEventListener("abort", abort); reject(error); });
+  child.on("exit", (code) => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+    // Plugin hosts may inherit a CLI pipe after the CLI itself exits. Keep
+    // collecting output without letting those inherited handles pin Node.
+    (child.stdout as Socket).unref?.(); (child.stderr as Socket).unref?.();
+    if (code === expectedCode) resolveCommand(out);
+    else reject(new Error(`magpie ${args.slice(0, 2).join(" ")} failed: ${errors}${out}`));
   });
+  return promise;
 }
 
 const serviceURL = `http://127.0.0.1:${pagePort}`;
@@ -473,24 +511,26 @@ async function setOptions(options: { providers: Record<string, JsonObject>; glob
   expectedProviders = Object.entries(options.providers).filter(([, config]) => config.enabled !== false).map(([id]) => id);
 }
 
-async function waitService() {
+async function waitService(signal?: AbortSignal) {
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
+    signal?.throwIfAborted();
     if (service && (service.exitCode !== null || service.signalCode !== null)) throw new Error(`standalone service exited: ${logs}`);
     try {
       const connection = JSON.parse(await readFile(connectionPath, "utf8"));
       assert.equal(connection.port, pagePort, "host loading must retain the explicitly configured connection port");
       secrets.add(connection.token);
-      const response = await fetch(serviceURL + "/internal/health", { redirect: "error", signal: AbortSignal.timeout(500) });
+      const response = await fetch(serviceURL + "/internal/health", { redirect: "error", signal: AbortSignal.any([AbortSignal.timeout(500), ...(signal ? [signal] : [])]) });
       if (response.status === 200) {
-        assert.deepEqual(await response.json(), { service: "advanced-provider", version: 2 });
+        assert.deepEqual(await response.json(), { service: "advanced-provider", version: 3 });
         return;
       }
       await response.body?.cancel();
     } catch (error) {
+      signal?.throwIfAborted();
       if (!(error instanceof TypeError) && (error as NodeJS.ErrnoException).code !== "ENOENT" && (error as Error).name !== "TimeoutError") throw error;
     }
-    await delay(100);
+    await delay(100, undefined, { signal });
   }
   throw new Error(`standalone service did not become ready: ${logs}`);
 }
@@ -520,7 +560,7 @@ async function stopService() {
   try {
     const health = await fetch(publishedURL + "/internal/health", { redirect: "error", signal: AbortSignal.timeout(500) });
     assert.equal(health.status, 200);
-    assert.deepEqual(await health.json(), { service: "advanced-provider", version: 2 });
+    assert.deepEqual(await health.json(), { service: "advanced-provider", version: 3 });
   } catch (error) {
     if (((error as Error).cause as NodeJS.ErrnoException)?.code !== "ECONNREFUSED") throw error;
     listening = false;
@@ -560,7 +600,13 @@ async function startService() {
   serviceExit.catch(() => {});
   service.stdout.on("data", (chunk) => logs += chunk);
   service.stderr.on("data", (chunk) => logs += chunk);
-  await waitService();
+  try { await waitService(); }
+  catch (error) {
+    if (service.exitCode === null && service.signalCode === null) service.kill("SIGKILL");
+    await serviceExit.catch(() => {});
+    service = undefined; serviceExit = undefined;
+    throw error;
+  }
 }
 
 async function restartService() {
@@ -581,32 +627,285 @@ async function assertPrivateHostState() {
 
 async function stopGateway() {
   if (!gateway) return;
-  if (gateway.exitCode === null && gateway.signalCode === null) {
+  if (gateway.pid !== undefined && gateway.exitCode === null && gateway.signalCode === null) {
     gateway.kill("SIGTERM");
     const kill = setTimeout(() => gateway!.kill("SIGKILL"), 3000);
     await once(gateway, "exit"); clearTimeout(kill);
   }
   // As with short-lived CLI commands, a plugin may retain the gateway's pipes.
   (gateway.stdout as Socket).unref?.(); (gateway.stderr as Socket).unref?.();
+  gateway = undefined;
 }
 
 async function startGateway() {
+  gatewayError = undefined;
   gateway = spawn(magpie, ["serve", ...(browserOnly ? [`--web=127.0.0.1:${webPort}`] : [])], { env, stdio: ["pipe", "pipe", "pipe"] });
+  gateway.once("error", (error) => { gatewayError = error; });
   gateway.stdout.on("data", (b) => logs += b); gateway.stderr.on("data", (b) => logs += b);
-  let ready = false;
+  await waitGateway();
+}
+
+async function waitGateway(signal?: AbortSignal, providers = expectedProviders) {
+  assert.ok(gateway, "gateway must already be running");
   for (let i = 0; i < 100; i++) {
-    if (gateway.exitCode !== null) throw new Error(`gateway exited: ${logs}`);
+    signal?.throwIfAborted();
+    if (gatewayError) throw gatewayError;
+    if (gateway.exitCode !== null || gateway.signalCode !== null) throw new Error(`gateway exited: ${logs}`);
     try {
-      const res = await fetch(`http://${addr}/v1/models`, { headers: { authorization: "Bearer magpie" }, signal: AbortSignal.timeout(500) });
-      // The built-in provider can be ready before the asynchronous plugin host.
+      const res = await fetch(`http://${addr}/v1/models`, { headers: { authorization: "Bearer magpie" },
+        signal: AbortSignal.any([AbortSignal.timeout(500), ...(signal ? [signal] : [])]) });
+      // Catalogs can survive a host reload. Inference below, not this catalog,
+      // proves that the replacement host actually acquired a usable service.
       if (res.ok) {
         const models: { id: string }[] = (await res.json()).data ?? [];
-        if (expectedProviders.every((id) => models.some((model) => model.id.startsWith(id + "/")))) { ready = true; break; }
-      }
-    } catch {}
-    await new Promise((r) => setTimeout(r, 100));
+        if (providers.length ? providers.every((id) => models.some((model) => model.id.startsWith(id + "/")))
+          : !models.some((model) => expectedProviders.some((id) => model.id.startsWith(id + "/")))) return;
+      } else await res.body?.cancel();
+    } catch { signal?.throwIfAborted(); }
+    await delay(100, undefined, { signal });
   }
-  assert.ok(ready, logs);
+  assert.fail(`gateway did not become ready: ${logs}`);
+}
+
+async function within<T>(work: Promise<T>, milliseconds: number, description: string): Promise<T> {
+  const deadline = Promise.withResolvers<never>();
+  const timer = setTimeout(() => deadline.reject(new Error(description)), milliseconds);
+  try { return await Promise.race([work, deadline.promise]); }
+  finally { clearTimeout(timer); }
+}
+
+async function lifecycleSnapshot() {
+  const connection = JSON.parse(await readFile(connectionPath, "utf8")) as { port: number; token: string };
+  assert.equal(connection.port, pagePort);
+  secrets.add(connection.token);
+  const response = await fetch(serviceURL + "/internal/manifest", { headers: { "X-Service-Token": connection.token },
+    redirect: "error", signal: AbortSignal.timeout(5000) });
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  const manifest = JSON.parse(text) as { registrationRevision: string };
+  assert.equal(typeof manifest.registrationRevision, "string");
+  return { token: connection.token, registrationRevision: manifest.registrationRevision };
+}
+
+async function lifecycleInference(signal?: AbortSignal) {
+  const ready = AbortSignal.any([AbortSignal.timeout(18000), ...(signal ? [signal] : [])]);
+  for (;;) {
+    const response = await fetch(`http://${addr}/v1/responses`, { method: "POST",
+      headers: { authorization: "Bearer magpie", "content-type": "application/json" },
+      body: JSON.stringify({ model: "lifecycle_a/test", input: "lifecycle inference", store: false, stream: false }), signal: ready });
+    const text = await response.text();
+    // The gateway keeps cached models while its new host is starting. A stale
+    // catalog can briefly route without the retired host's authentication hook.
+    if (response.status === 503 || response.status === 403 && text.includes("服务令牌无效")) {
+      await delay(100, undefined, { signal: ready });
+      continue;
+    }
+    assert.equal(response.status, 200, text);
+    assert.match(text, /native reply/);
+    assert.equal(upstreamCredentials.at(-1), "Bearer local-lifecycle-key");
+    return;
+  }
+}
+
+async function waitServiceGone() {
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) {
+    let absent = false, refused = false;
+    try { await readFile(connectionPath, "utf8"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; absent = true; }
+    try {
+      const response = await fetch(serviceURL + "/internal/health", { redirect: "error", signal: AbortSignal.timeout(500) });
+      await response.body?.cancel();
+    } catch (error) {
+      refused = ((error as Error).cause as NodeJS.ErrnoException)?.code === "ECONNREFUSED";
+      if (!refused && (error as Error).name !== "TimeoutError") throw error;
+    }
+    if (absent && refused) return;
+    await delay(100);
+  }
+  assert.fail("managed service must release its listener and remove discovery after the last host exits");
+}
+
+async function reloadLifecycle(previous: LifecycleSnapshot, closed: Promise<void>[] = []) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(new Error("managed host reload timed out")), 18000);
+  // Arm the old-connection deadline before options can begin retiring a host.
+  const disconnected = closed.length ? within(Promise.all(closed), 5000, "reload did not abort the old stream/upstream within five seconds") : Promise.resolve();
+  const replacement = (async () => {
+    lifecyclePagePort = typeof lifecyclePagePort === "number" ? String(pagePort) : pagePort;
+    await command(["plugin", "options", pluginDir, JSON.stringify({ pagePort: lifecyclePagePort })], "", 0, abort.signal);
+    // During Magpie's host-churn backoff the retiring host can still answer.
+    // Wait for actual publication rotation before probing the replacement.
+    for (;;) {
+      abort.signal.throwIfAborted();
+      let published: { token: string } | undefined;
+      try { published = JSON.parse(await readFile(connectionPath, "utf8")); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      if (published && published.token !== previous.token) break;
+      await delay(100, undefined, { signal: abort.signal });
+    }
+    await waitGateway(abort.signal);
+    await lifecycleInference(abort.signal);
+    await waitService(abort.signal);
+    return await lifecycleSnapshot();
+  })();
+  try {
+    const [next] = await Promise.all([replacement, disconnected]);
+    assert.ok(next.token !== previous.token, "each new host replaces the managed service token");
+    assert.notEqual(next.registrationRevision, previous.registrationRevision, "replacement invalidates old host registration");
+    return next;
+  } finally {
+    clearTimeout(timer);
+    abort.abort();
+    await replacement.catch(() => {});
+    await disconnected.catch(() => {});
+  }
+}
+
+async function holdLifecycleStream() {
+  lifecycleStreamStarted = Promise.withResolvers<{ closed: Promise<void> }>();
+  lifecycleStreamClosed = false;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(new Error("held lifecycle SSE did not open")), 10000);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let finished: Promise<void> | undefined;
+  let downstreamClosed = false;
+  const close = async () => {
+    abort.abort();
+    await finished;
+    await reader?.cancel().catch(() => {});
+    reader?.releaseLock();
+  };
+  try {
+    const response = await fetch(`http://${addr}/v1/responses`, { method: "POST",
+      headers: { authorization: "Bearer magpie", "content-type": "application/json" },
+      body: JSON.stringify({ model: "lifecycle_b/test", input: "hold old host open", store: false, stream: true }), signal: abort.signal });
+    assert.equal(response.status, 200);
+    assert.ok(response.body);
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let firstEvent = "";
+    while (!firstEvent.includes("\n\n")) {
+      const part = await reader.read();
+      assert.equal(part.done, false, "held SSE must emit an event without completing");
+      firstEvent += decoder.decode(part.value, { stream: true });
+    }
+    assert.match(firstEvent, /response.created/);
+    const upstreamHeld = await lifecycleStreamStarted.promise;
+    finished = (async () => {
+      try { while (!(await reader!.read()).done) {} }
+      catch { /* Forced replacement may fail or end the old SSE. Both retire it. */ }
+      finally { downstreamClosed = true; }
+    })();
+    return { closed: [upstreamHeld.closed, finished],
+      assertOpen() {
+        assert.equal(lifecycleStreamClosed, false, "upstream remains active when replacement begins");
+        assert.equal(downstreamClosed, false, "old host remains busy when replacement begins");
+      }, close };
+  } catch (error) {
+    await close();
+    throw error;
+  } finally { clearTimeout(timer); }
+}
+
+async function testLifecycle() {
+  const providers = {
+    lifecycle_a: { protocol: "responses", baseURL: `${upstreamURL}/v1`, key: { id: "main", key: "local-lifecycle-key", cred: "lifecycle-checkin" },
+      models: ["test"], balance: false, http1Only: true, stateDir: join(sandbox, "lifecycle-a-state") },
+    lifecycle_b: { protocol: "responses", baseURL: `${upstreamURL}/lifecycle-hold/v1`, key: { id: "main", key: "local-lifecycle-key-b" },
+      models: ["test"], balance: false, http1Only: true, stateDir: join(sandbox, "lifecycle-b-state") },
+  };
+  // setOptions deliberately exercises CLI options/off/on only while the
+  // explicitly independent service makes extra short-lived hosts harmless.
+  await setOptions({ providers });
+  const independent = await lifecycleSnapshot(), editor = await pageToken();
+  await startGateway();
+  await lifecycleInference();
+  lifecyclePagePort = String(pagePort);
+  await command(["plugin", "options", pluginDir, JSON.stringify({ pagePort: lifecyclePagePort })]);
+  await waitGateway();
+  await lifecycleInference();
+  assert.deepEqual(await lifecycleSnapshot(), independent, "manual service survives an options reload unchanged");
+  assert.equal(await pageToken(), editor, "direct editor remains usable across host reload");
+  await command(["plugin", "off", pluginDir]);
+  await waitGateway(undefined, []);
+  assert.deepEqual(await lifecycleSnapshot(), independent, "plugin off cannot retire a manual service");
+  assert.equal(await pageToken(), editor, "direct editor remains usable while plugin is off");
+  await command(["plugin", "on", pluginDir]);
+  await waitGateway();
+  await lifecycleInference();
+  assert.deepEqual(await lifecycleSnapshot(), independent, "manual service survives off/on unchanged");
+  assert.equal(await pageToken(), editor);
+  await stopGateway();
+  await stopService();
+  await waitServiceGone();
+  console.log("PASS: manual service preserves token, registration and direct editor across real host options reload and off/on.");
+
+  await startGateway();
+  await waitService();
+  await lifecycleInference();
+  let managed = await lifecycleSnapshot();
+  assert.notEqual(managed.token, independent.token);
+  console.log("PASS: real production host automatically starts a managed service with persisted provider configuration.");
+
+  const stream = await holdLifecycleStream();
+  try {
+    stream.assertOpen();
+    assert.deepEqual(await lifecycleSnapshot(), managed, "slot zero and the nonzero slot share one live managed instance");
+    stream.assertOpen();
+    console.log("PASS: slot zero inference and nonzero-slot SSE both use the same managed service.");
+    managed = await reloadLifecycle(managed, stream.closed);
+    console.log("PASS: overlapping real host reload force-replaces token/registration and closes old SSE plus upstream within five seconds.");
+  } finally { await stream.close(); }
+
+  for (let reload = 0; reload < 2; reload++) {
+    managed = await reloadLifecycle(managed);
+    assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { providers }, "consecutive replacements preserve private providers");
+  }
+  console.log("PASS: two consecutive real host reloads each rotate managed token/registration and retain both providers.");
+
+  // The scheduler-exit case gets a fresh real gateway, independent of Magpie's
+  // increasing backoff for repeated young hosts in the preceding reload case.
+  await stopGateway();
+  await waitServiceGone();
+  await startGateway();
+  await waitService();
+  await lifecycleInference();
+  managed = await lifecycleSnapshot();
+  const token = await pageToken(), current = await configRequest("get", token, {});
+  const runtimeOptions = { providers: { ...providers, lifecycle_a: { ...providers.lifecycle_a, checkinCron: "* * * * *",
+    checkin: { type: "code", timeoutMs: 60000, source: 'await ctx.fetch("/lifecycle-hold/checkin"); return { outcome: "claimed" };' } } } };
+  const saved = await configRequest("set", token, { revision: current.revision, options: runtimeOptions });
+  assert.equal(saved.registrationChanged, false, "stable account credential makes checkin activation runtime-only");
+  assert.deepEqual(await lifecycleSnapshot(), managed, "activating a scheduled task does not reload the host");
+  const checkinHeld = await within(lifecycleCheckinStarted.promise, 10000, "runtime checkin did not begin");
+  assert.equal(lifecycleCheckinClosed, false, "old service has an active unfinished scheduler fetch");
+  // Keep the old real host leased so this exercises authenticated force
+  // replacement, rather than last-lease ordinary shutdown before restart.
+  const checkinStream = await holdLifecycleStream();
+  try {
+    checkinStream.assertOpen();
+    managed = await reloadLifecycle(managed, [checkinHeld.closed, ...checkinStream.closed]);
+  } finally { await checkinStream.close(); }
+  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, runtimeOptions);
+  console.log("PASS: forced replacement exits an old service with active scheduled checkin, closes its upstream within five seconds and restores inference.");
+
+  await command(["plugin", "off", pluginDir]);
+  await waitGateway(undefined, []);
+  await waitServiceGone();
+  console.log("PASS: plugin off releases the last real host lease, listener and discovery.");
+  await command(["plugin", "on", pluginDir]);
+  await waitGateway();
+  await lifecycleInference();
+  await waitService();
+  const reenabled = await lifecycleSnapshot();
+  assert.notEqual(reenabled.token, managed.token);
+  assert.notEqual(reenabled.registrationRevision, managed.registrationRevision);
+  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, runtimeOptions);
+  console.log("PASS: plugin on starts a fresh managed service and restores saved-provider inference.");
+  await stopGateway();
+  await waitServiceGone();
+  console.log("PASS: gateway exit releases the final host lease; no managed service listener or discovery remains.");
 }
 
 const messages = Array.from({ length: 8 }, (_, i) => [{ role: "user", content: `question ${i}: ${"history ".repeat(30)}` }, ...(i === 7 ? [] : [{ role: "assistant", content: `answer ${i}` }])]).flat();
@@ -1363,21 +1662,21 @@ try {
   const hostConfig = join(env.XDG_CONFIG_HOME, "magpie");
   await mkdir(hostConfig, { recursive: true });
   await writeFile(join(hostConfig, "plugins.json"), JSON.stringify({ plugins: [{ spec: pluginDir, options: { pagePort } }] }));
+  // Even short-lived CLI commands load real plugin hosts. Bootstrap with an
+  // independent service so their exit cannot race configuration preparation.
+  await startService();
   await command(["plugin", "add", pluginDir]);
   await command(["plugin", "options", pluginDir, JSON.stringify({ pagePort })]);
   await command(["accounts", "discovery", "on"]);
   env.MAGPIE_NO_ACCOUNTS = "0";
   await waitService();
-  const automaticConnection = await readFile(connectionPath, "utf8");
   const fresh: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(fresh.loaded.find((p) => p.spec === pluginDir)!.provides ?? [], []);
-  await waitService();
-  assert.equal(await readFile(connectionPath, "utf8"), automaticConnection, "auto-started service survives the CLI that loaded the empty plugin");
   assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { providers: {} });
-  await stopService();
-  await startService();
-  console.log("PASS: first plugin load auto-starts an empty standalone service on the sandbox port; service survives CLI exit and stops independently.");
-  if (browserOnly) {
+  console.log("PASS: isolated bootstrap starts an explicit independent service before any plugin-host CLI load.");
+  if (lifecycleOnly) {
+    await testLifecycle();
+  } else if (browserOnly) {
     await setOptions({ global: { baseURL: `${upstreamURL}/v1`, balance: false, http1Only: true, models: { test: {} },
       icon: `${upstreamURL}/favicon.ico`, checkinCron: "0 0 31 2 *", checkin: { type: "code", source: 'return { outcome: "claimed", credit: 2.5, streak: 3, until: "2099-01-01", message: "Browser checkin complete" };' } },
       providers: { browser_qa: { name: "Browser QA", key: [

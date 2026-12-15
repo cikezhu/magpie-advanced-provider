@@ -1,20 +1,23 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { request } from "node:http";
-import { serviceDirectory } from "./lib/service-contract.ts";
+import { serviceDirectory, serviceVersion } from "./lib/service-contract.ts";
 import { startService } from "./lib/page-service.ts";
 
 function parseArguments(args: string[]) {
   let port: number | undefined;
   let stop = false;
+  let managed = false;
   for (const argument of args) {
     if (argument === "--stop") { stop = true; continue; }
+    if (argument === "--managed") { managed = true; continue; }
     const match = /^--port=(\d+)$/.exec(argument);
     if (match && port === undefined) { port = Number(match[1]); continue; }
-    throw new Error("用法：service [--port=端口] [--stop]");
+    throw new Error("用法：service [--port=端口] [--managed] [--stop]");
   }
   if (stop && port !== undefined) throw new Error("--stop 不能与 --port 同时使用");
-  return { port, stop };
+  if (stop && managed) throw new Error("--stop 不能与 --managed 同时使用");
+  return { port, stop, managed };
 }
 
 async function localRequest(port: number, path: string, method: string, token?: string) {
@@ -46,18 +49,27 @@ async function stopService(directory: string) {
   try {
     const health = await localRequest(connection.port, "/internal/health", "GET");
     const identity = JSON.parse(health.body);
-    if (health.status !== 200 || identity.service !== "advanced-provider" || identity.version !== 2) throw new Error("服务身份无效");
+    if (health.status !== 200 || identity.service !== "advanced-provider" || identity.version !== serviceVersion) throw new Error("服务身份无效");
     const response = await localRequest(connection.port, "/internal/stop", "POST", connection.token);
     if (response.status !== 202) throw new Error("服务未运行");
   } catch { throw new Error("服务未运行"); }
 }
 
 async function main() {
-  const { port, stop } = parseArguments(process.argv.slice(2));
+  const { port, stop, managed } = parseArguments(process.argv.slice(2));
   const directory = serviceDirectory();
   if (stop) { await stopService(directory); return; }
   const requestedPort = globalThis.AutocompactTelegramConfig.pagePort(port);
-  const service = await startService(directory, requestedPort);
+  let deadline: NodeJS.Timeout | undefined;
+  let exitAt = Infinity;
+  const service = await startService(directory, requestedPort, managed, force => {
+    if (!force && !managed) return;
+    const next = Date.now() + (force ? 1000 : 10_000);
+    if (next >= exitAt) return;
+    exitAt = next;
+    clearTimeout(deadline);
+    deadline = setTimeout(() => process.exit(0), Math.max(0, next - Date.now()));
+  });
   console.log(`[advanced-provider] 服务监听 127.0.0.1:${service.port}`);
   let closing = false;
   const close = () => {
@@ -69,6 +81,7 @@ async function main() {
   process.once("SIGTERM", close);
   try { await service.closed; }
   finally {
+    clearTimeout(deadline);
     process.off("SIGINT", close);
     process.off("SIGTERM", close);
   }

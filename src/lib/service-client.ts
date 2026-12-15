@@ -1,18 +1,20 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http";
 import { resolve } from "node:path";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { serviceDirectory, unavailableMessage, type ProviderDescriptor, type ServiceClient } from "./service-contract.ts";
+import { serviceDirectory, serviceVersion, unavailableMessage, type ProviderDescriptor, type ServiceClient } from "./service-contract.ts";
 import { ensurePrivateDirectory } from "./private-files.ts";
 import { SessionLocks } from "./session-store.ts";
 
 interface Connection { port: number; token: string }
 const pending = new Map<string, Promise<ServiceClient>>();
+interface ServiceLease { promise: Promise<void>; request?: ClientRequest; response?: IncomingMessage }
+const leases = new Map<string, ServiceLease>();
 const entry = fileURLToPath(new URL("../service.ts", import.meta.url));
 
 // WMI owns the resulting process, so closing a Magpie Windows job cannot kill
@@ -26,7 +28,7 @@ $executable = (Get-Command -Name $executable -CommandType Application -ErrorActi
 Remove-Item Env:ADVANCED_PROVIDER_EXEC, Env:ADVANCED_PROVIDER_ENTRY, Env:ADVANCED_PROVIDER_PORT
 $vars = [string[]](Get-ChildItem Env: | ForEach-Object { $_.Name + '=' + $_.Value })
 $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=[uint16]0;EnvironmentVariables=$vars}
-$line = '"' + $executable + '" "' + $entry + '" --port=' + $port
+$line = '"' + $executable + '" "' + $entry + '" --port=' + $port + ' --managed'
 $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$line;ProcessStartupInformation=$startup}
 if ($result.ReturnValue -ne 0) { exit 1 }
 `;
@@ -51,10 +53,51 @@ async function localFetch(input: Request): Promise<Response> {
   return result.promise;
 }
 
-async function controlRequest(port: number, path: string, token?: string) {
+async function controlRequest(port: number, path: string, token?: string, method = "GET", signal?: AbortSignal): Promise<Response> {
+  const timeout = AbortSignal.timeout(1000);
   return localFetch(new Request(`http://127.0.0.1:${port}${path}`, {
-    headers: token ? { "x-service-token": token } : {}, signal: AbortSignal.timeout(1000),
+    method, headers: token ? { "x-service-token": token } : {}, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   }));
+}
+
+async function ensureServiceLease(config: Connection, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const key = `${config.port}\0${config.token}`;
+  const old = leases.get(key);
+  if (old) return old.promise;
+  const result = Promise.withResolvers<void>();
+  const lease: ServiceLease = { promise: result.promise };
+  leases.set(key, lease);
+  const forget = () => { if (leases.get(key) === lease) leases.delete(key); };
+  const detach = () => { clearTimeout(timer); signal.removeEventListener("abort", abort); };
+  const fail = (error: Error) => { detach(); forget(); result.reject(error); };
+  const req = httpRequest({ hostname: "127.0.0.1", port: config.port, path: "/internal/lease", agent: false,
+    headers: { "x-service-token": config.token } }, res => {
+    lease.response = res;
+    res.once("error", fail);
+    res.once("end", forget);
+    res.once("close", forget);
+    detach();
+    if (res.statusCode === 200) {
+      req.setTimeout(0);
+      res.socket?.setTimeout(0);
+      res.socket?.unref();
+      res.resume();
+      result.resolve();
+    } else {
+      forget();
+      res.resume();
+      if (res.statusCode === 204) result.resolve();
+      else result.reject(new Error("服务令牌无效或版本不匹配，请重启服务"));
+    }
+  });
+  lease.request = req;
+  const abort = () => req.destroy(new Error("高级供应商服务租约握手失败或超时"));
+  const timer = setTimeout(abort, 1000);
+  signal.addEventListener("abort", abort, { once: true });
+  req.on("error", fail);
+  req.end();
+  return result.promise;
 }
 
 async function connection(): Promise<Connection | undefined> {
@@ -67,9 +110,9 @@ async function connection(): Promise<Connection | undefined> {
   return value;
 }
 
-async function health(port: number): Promise<"ready" | "starting" | "refused"> {
+async function health(port: number, signal: AbortSignal): Promise<"ready" | "starting" | "refused"> {
   let response: Response;
-  try { response = await controlRequest(port, "/internal/health"); }
+  try { response = await controlRequest(port, "/internal/health", undefined, "GET", signal); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ECONNREFUSED") return "refused";
     throw new Error("服务健康检查失败或超时");
@@ -79,12 +122,13 @@ async function health(port: number): Promise<"ready" | "starting" | "refused"> {
   let identity: { service?: string; version?: number };
   try { identity = await response.json(); } catch { throw new Error("端口被其他程序占用"); }
   if (identity.service !== "advanced-provider") throw new Error("端口被其他程序占用");
-  if (identity.version !== 2) throw new Error("高级供应商服务版本不匹配，请重启服务");
+  if (identity.version !== serviceVersion) throw new Error("高级供应商服务版本不匹配，请重启服务");
   return "ready";
 }
 
-async function connectExisting(config: Connection): Promise<ServiceClient> {
-  const response = await controlRequest(config.port, "/internal/manifest", config.token);
+async function connectExisting(config: Connection, signal: AbortSignal): Promise<ServiceClient> {
+  await ensureServiceLease(config, signal);
+  const response = await controlRequest(config.port, "/internal/manifest", config.token, "GET", signal);
   if (!response.ok) { await response.body?.cancel(); throw new Error("服务令牌无效或版本不匹配，请重启服务"); }
   const manifest = await response.json() as ServiceClient["manifest"];
   if (typeof manifest.registrationRevision !== "string" || !Array.isArray(manifest.slots)) throw new Error("服务清单无效");
@@ -107,42 +151,58 @@ export async function connectService(port: number): Promise<ServiceClient> {
   const old = pending.get(key);
   if (old) return old;
   const operation = (async () => {
+    const signal = AbortSignal.timeout(18_000);
     await ensurePrivateDirectory(serviceDirectory());
-    return new SessionLocks(serviceDirectory()).run("provider-startup", AbortSignal.timeout(20_000), async () => {
-      const target = await health(port);
-      const config = await connection();
-      if (config && config.port !== port) {
-        const other = await health(config.port);
-        if (other !== "refused") throw new Error("服务已在其他端口运行，请统一 pagePort");
-      }
-      if (target === "ready" && config?.port === port) return connectExisting(config);
-      let spawnError = false;
-      if (target === "refused") {
+    const locks = new SessionLocks(serviceDirectory());
+    return locks.run("provider-startup", signal, async () => {
+      let started = false, spawnError = false;
+      const launch = () => {
+        started = true;
         const env = { ...process.env };
         for (const name of Object.keys(env)) if (/^MAGPIE_/i.test(name) || /^(?:NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE|BUN_INTERNAL_IPC_FD|VSCODE_IPC_HOOK)$/i.test(name)) delete env[name];
         const executable = globalThis.Bun ? process.execPath : "bun";
         const windows = process.platform === "win32";
         const child = spawn(windows ? "powershell.exe" : executable,
           windows ? ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(windowsLaunch, "utf16le").toString("base64")]
-            : [entry, `--port=${port}`], {
+            : [entry, `--port=${port}`, "--managed"], {
             detached: !windows, windowsHide: true, stdio: "ignore",
             env: windows ? { ...env, ADVANCED_PROVIDER_EXEC: executable, ADVANCED_PROVIDER_ENTRY: entry, ADVANCED_PROVIDER_PORT: String(port) } : env,
           });
         child.on("error", () => { spawnError = true; });
         child.on("exit", code => { if (code !== 0) spawnError = true; });
         child.unref();
-      }
-      const deadline = Date.now() + 8000;
-      while (Date.now() < deadline && !spawnError) {
-        const published = await connection();
-        if (published) {
-          if (published.port !== port) {
-            if (await health(published.port) !== "refused") throw new Error("服务已在其他端口运行，请统一 pagePort");
-          } else if (await health(port) === "ready") return connectExisting(published);
+      };
+      for (;;) {
+        signal.throwIfAborted();
+        if (spawnError) throw new Error("高级供应商服务启动失败，请手动运行 npm run service 检查配置和端口");
+        const target = await health(port, signal);
+        const config = await connection();
+        if (config && config.port !== port && await health(config.port, signal) !== "refused") throw new Error("服务已在其他端口运行，请统一 pagePort");
+        if (target === "ready" && config?.port === port) {
+          if (started) return connectExisting(config, signal);
+          const response = await controlRequest(port, "/internal/restart", config.token, "POST", signal);
+          const status = response.status;
+          await response.body?.cancel();
+          if (status === 204) return connectExisting(config, signal);
+          if (status !== 202) throw new Error("高级供应商服务重启失败，请手动停止服务后重新加载插件");
+          // Acknowledgement precedes shutdown. The SQLite lock is released only
+          // after retirement, or by the OS when the entry's hard deadline fires.
+          await locks.run("provider-service", signal, () => {});
+          continue;
         }
-        await delay(100);
+        if (target === "refused" && !started) {
+          if (config) {
+            await locks.run("provider-service", signal, () => {});
+            // Closing can outlive the listener; never race its lock or reuse a
+            // stale token. Recheck both identity and publication at the barrier.
+            if (await health(port, signal) !== "refused") continue;
+            const published = await connection();
+            if (published && published.port !== port && await health(published.port, signal) !== "refused") throw new Error("服务已在其他端口运行，请统一 pagePort");
+          }
+          launch();
+        }
+        await delay(100, undefined, { signal });
       }
-      throw new Error("高级供应商服务启动失败，请手动运行 npm run service 检查配置和端口");
     });
   })();
   pending.set(key, operation);

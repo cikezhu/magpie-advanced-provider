@@ -133,12 +133,14 @@ interface ServerLifecycle {
   closing: boolean;
   controllers: Set<AbortController>;
   requests: Set<Promise<void>>;
+  leases: Set<ServerResponse>;
+  firstLeaseTimer?: NodeJS.Timeout;
 }
 const lifecycles = new WeakMap<Server, ServerLifecycle>();
 
-export function createPageServer(logins: TelegramLogins, state: ServiceState, serviceToken: string): Server {
+export function createPageServer(logins: TelegramLogins, state: ServiceState, serviceToken: string, managed = false): Server {
   let token: string, host: string, origin: string;
-  const lifecycle: ServerLifecycle = { ready: true, closing: false, controllers: new Set(), requests: new Set() };
+  const lifecycle: ServerLifecycle = { ready: true, closing: false, controllers: new Set(), requests: new Set(), leases: new Set() };
   const server = createServer((req, res) => {
     const controller = new AbortController();
     lifecycle.controllers.add(controller);
@@ -165,7 +167,30 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
         if (path === "/internal/stop") {
           if (req.method !== "POST") return fail(res, 405);
           json(res, 202, { accepted: true });
-          setImmediate(() => server.emit("service-stop"));
+          setImmediate(() => server.emit("service-stop", false));
+          return;
+        }
+        if (path === "/internal/lease") {
+          if (req.method !== "GET") return fail(res, 405);
+          if (!managed) { res.writeHead(204); return res.end(); }
+          clearTimeout(lifecycle.firstLeaseTimer);
+          lifecycle.firstLeaseTimer = undefined;
+          lifecycle.leases.add(res);
+          // A lease ends with the response/socket, not the incoming GET body.
+          res.once("close", () => {
+            lifecycle.leases.delete(res);
+            if (!lifecycle.leases.size && !lifecycle.closing) server.emit("service-stop", false);
+          });
+          lifecycle.controllers.delete(controller);
+          res.writeHead(200, { "Content-Type": "application/octet-stream" });
+          res.flushHeaders();
+          return;
+        }
+        if (path === "/internal/restart") {
+          if (req.method !== "POST") return fail(res, 405);
+          if (!managed) { res.writeHead(204); return res.end(); }
+          json(res, 202, { accepted: true });
+          setImmediate(() => server.emit("service-stop", true));
           return;
         }
         const headers = internalHeaders(req.headers);
@@ -244,9 +269,9 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
   return server;
 }
 
-export interface StartedService { port: number; close(): Promise<void>; closed: Promise<void> }
+export interface StartedService { port: number; close(force?: boolean): Promise<void>; closed: Promise<void> }
 
-export async function startService(directory: string, port: number): Promise<StartedService> {
+export async function startService(directory: string, port: number, managed = false, onStopping?: (force: boolean) => void): Promise<StartedService> {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError("服务端口无效");
   await ensurePrivateDirectory(directory);
   const locks = new SessionLocks(directory);
@@ -256,37 +281,53 @@ export async function startService(directory: string, port: number): Promise<Sta
     const logins = new TelegramLogins();
     const state = await createServiceState(directory, logins);
     const serviceToken = randomBytes(32).toString("base64url");
-    const server = createPageServer(logins, state, serviceToken);
+    const server = createPageServer(logins, state, serviceToken, managed);
     const lifecycle = lifecycles.get(server)!;
     lifecycle.ready = false;
     const connectionPath = join(directory, "service.json");
     let published = false;
     let closing: Promise<void> | undefined;
-    const close = () => closing ??= (async () => {
-      lifecycle.closing = true;
-      const stopped = Promise.withResolvers<void>();
-      server.close((error) => error ? stopped.reject(error) : stopped.resolve());
-      const timeout = setTimeout(() => {
-        for (const controller of lifecycle.controllers) controller.abort();
-        server.closeAllConnections();
-      }, 10_000);
-      try {
-        await Promise.all([state.close(), stopped.promise, ...lifecycle.requests]);
-      } finally {
-        clearTimeout(timeout);
-        try {
-          if (published) {
-            try {
-              const record = JSON.parse(await readFile(connectionPath, "utf8"));
-              if (record.token === serviceToken) await rm(connectionPath, { force: true });
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-            }
-          }
-        } finally { release(); }
+    let forced = false;
+    const forceClose = () => {
+      for (const controller of lifecycle.controllers) controller.abort();
+      server.closeAllConnections();
+    };
+    const close = (force = false): Promise<void> => {
+      const upgrade = force && !forced;
+      forced ||= force;
+      if (closing) {
+        if (upgrade) { onStopping?.(true); forceClose(); }
+        return closing;
       }
-    })();
-    server.on("service-stop", () => { void close().catch(() => console.error("[advanced-provider] 服务关闭失败")); });
+      lifecycle.closing = true;
+      clearTimeout(lifecycle.firstLeaseTimer);
+      for (const lease of lifecycle.leases) lease.end();
+      lifecycle.leases.clear();
+      onStopping?.(force);
+      closing = (async () => {
+        const stopped = Promise.withResolvers<void>();
+        server.close((error) => error ? stopped.reject(error) : stopped.resolve());
+        const timeout = force ? undefined : setTimeout(forceClose, 10_000);
+        if (force) forceClose();
+        try {
+          await Promise.all([state.close(), stopped.promise, ...lifecycle.requests]);
+        } finally {
+          clearTimeout(timeout);
+          try {
+            if (published) {
+              try {
+                const record = JSON.parse(await readFile(connectionPath, "utf8"));
+                if (record.token === serviceToken) await rm(connectionPath, { force: true });
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+              }
+            }
+          } finally { release(); }
+        }
+      })();
+      return closing;
+    };
+    server.on("service-stop", (force = false) => { void close(force).catch(() => console.error("[advanced-provider] 服务关闭失败")); });
     const ready = once(server, "listening");
     server.listen(port, "127.0.0.1");
     try {
@@ -299,6 +340,7 @@ export async function startService(directory: string, port: number): Promise<Sta
       published = true;
       state.activate();
       lifecycle.ready = true;
+      if (managed) lifecycle.firstLeaseTimer = setTimeout(() => { void close().catch(() => console.error("[advanced-provider] 服务关闭失败")); }, 8000);
       acquired.resolve({ port: actualPort, close });
       await held;
     } catch (error) {
@@ -310,7 +352,11 @@ export async function startService(directory: string, port: number): Promise<Sta
   try {
     const service = await acquired.promise;
     const close = service.close;
-    return { ...service, closed: lockTask.then(() => {}), close: async () => { try { await close(); } finally { await lockTask; } } };
+    let shutdown: Promise<void> | undefined;
+    return { ...service, closed: lockTask.then(() => {}), close(force = false) {
+      const stopping = close(force);
+      return shutdown ??= stopping.finally(() => lockTask);
+    } };
   } catch (error) {
     release();
     await lockTask.catch(() => {});

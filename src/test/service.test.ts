@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createServer, request as httpRequest, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { startService, type StartedService } from "../lib/page-service.ts";
 import { connectService } from "../lib/service-client.ts";
 import { createHooks, type HostConfig } from "../lib/provider-plugin.ts";
 import { modelHeader, serviceDirectory } from "../lib/service-contract.ts";
+import { ensurePrivateDirectory } from "../lib/private-files.ts";
+import { writePrivateFile } from "../lib/session-store.ts";
 
 // Exercise the actual loopback listener, client, adapter and upstream transport.
 test("independent service owns secrets, revision, streaming and restart identity", async t => {
@@ -193,4 +197,281 @@ test("independent service owns secrets, revision, streaming and restart identity
   const stop = await restarted.request(new Request(restarted.origin + "/internal/stop", { method: "POST" }));
   assert.equal(stop.status, 202);
   await service.closed;
+});
+
+async function closeListener(server: Server) {
+  server.closeAllConnections();
+  if (!server.listening) return;
+  const closed = Promise.withResolvers<void>();
+  server.close(error => error ? closed.reject(error) : closed.resolve());
+  await closed.promise;
+}
+
+// Real control-plane HTTP and discovery, without loading a plugin or upstream.
+async function connectionFixture(t: TestContext) {
+  const parent = await mkdtemp(join(tmpdir(), "provider-connection-"));
+  const previous = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = parent;
+  const directory = serviceDirectory();
+  const file = join(directory, "service.json");
+  const token = randomBytes(32).toString("base64url");
+  const requests: { path: string; method: string; token?: string }[] = [];
+  const errors: unknown[] = [];
+  let handler: ((req: IncomingMessage, res: ServerResponse) => boolean | Promise<boolean>) | undefined;
+  let cleanup: (() => Promise<void>) | undefined;
+  const server = createServer((req, res) => {
+    void (async () => {
+      requests.push({ path: req.url!, method: req.method!, token: req.headers["x-service-token"] as string | undefined });
+      if (await handler?.(req, res)) return;
+      if (req.url === "/internal/health") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ service: "advanced-provider", version: 3 }));
+      } else if (req.headers["x-service-token"] !== token) {
+        res.writeHead(403).end();
+      } else if (req.url === "/internal/restart" || req.url === "/internal/lease") {
+        res.writeHead(204).end();
+      } else if (req.url === "/internal/manifest") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ registrationRevision: "fixture-revision", slots: [] }));
+      } else {
+        res.writeHead(404).end();
+      }
+    })().catch(error => { errors.push(error); res.destroy(); });
+  });
+  t.after(async () => {
+    try { await cleanup?.(); }
+    finally {
+      await closeListener(server);
+      if (previous === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previous;
+      await rm(parent, { recursive: true, force: true });
+    }
+    assert.deepEqual(errors, [], "the control-plane fixture handled every request");
+  });
+  // Create the private child rather than securing mkdtemp's inherited owner on Windows.
+  await ensurePrivateDirectory(directory);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const port = address.port;
+  const publish = (text = JSON.stringify({ port, token })) => writePrivateFile(file, text);
+  await publish();
+  return { directory, file, token, port, server, requests, publish,
+    handle: (next: NonNullable<typeof handler>) => { handler = next; },
+    onCleanup: (next: NonNullable<typeof cleanup>) => { cleanup = next; } };
+}
+
+test("connectService waits through 503 readiness before authenticating an independent service", async t => {
+  const fixture = await connectionFixture(t);
+  let checks = 0;
+  fixture.handle((req, res) => {
+    if (req.url !== "/internal/health") return false;
+    if (++checks > 2) return false;
+    res.writeHead(503).end("starting");
+    return true;
+  });
+  const before = await readFile(fixture.file, "utf8");
+  const client = await connectService(fixture.port);
+  assert.deepEqual(client.manifest, { registrationRevision: "fixture-revision", slots: [] });
+  assert.equal(await readFile(fixture.file, "utf8"), before);
+  assert.deepEqual(fixture.requests.map(({ path }) => path), [
+    "/internal/health", "/internal/health", "/internal/health",
+    "/internal/restart", "/internal/lease", "/internal/manifest",
+  ]);
+  assert.deepEqual(fixture.requests.slice(3), [
+    { path: "/internal/restart", method: "POST", token: fixture.token },
+    { path: "/internal/lease", method: "GET", token: fixture.token },
+    { path: "/internal/manifest", method: "GET", token: fixture.token },
+  ]);
+});
+
+test("connectService rechecks when discovery disappears after a ready response", async t => {
+  const fixture = await connectionFixture(t);
+  const staleToken = randomBytes(32).toString("base64url");
+  await fixture.publish(JSON.stringify({ port: fixture.port, token: staleToken }));
+  let checks = 0;
+  fixture.handle(async (req, res) => {
+    if (req.url !== "/internal/health") return false;
+    if (++checks === 1) await rm(fixture.file);
+    else await fixture.publish();
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ service: "advanced-provider", version: 3 }));
+    return true;
+  });
+  const client = await connectService(fixture.port);
+  assert.equal(client.manifest.registrationRevision, "fixture-revision");
+  assert.equal(checks, 2);
+  assert.deepEqual(fixture.requests.map(({ path }) => path), [
+    "/internal/health", "/internal/health", "/internal/restart", "/internal/lease", "/internal/manifest",
+  ]);
+  assert.ok(fixture.requests.slice(2).every(request => request.token === fixture.token), "no control request uses vanished discovery's token");
+  assert.deepEqual(JSON.parse(await readFile(fixture.file, "utf8")), { port: fixture.port, token: fixture.token });
+});
+
+test("connectService rejects foreign identity and obsolete versions without touching discovery", async t => {
+  for (const scenario of [
+    { name: "foreign identity", body: { service: "foreign-service", version: 3 }, error: /端口被其他程序占用/ },
+    { name: "version two", body: { service: "advanced-provider", version: 2 }, error: /版本不匹配/ },
+  ]) await t.test(scenario.name, async t => {
+    const fixture = await connectionFixture(t);
+    fixture.handle((req, res) => {
+      if (req.url !== "/internal/health") return false;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(scenario.body));
+      return true;
+    });
+    const before = await readFile(fixture.file, "utf8");
+    await assert.rejects(connectService(fixture.port), scenario.error);
+    assert.equal(await readFile(fixture.file, "utf8"), before);
+    assert.deepEqual(fixture.requests.map(({ path }) => path), ["/internal/health"]);
+  });
+});
+
+test("connectService rejects malformed discovery without rewriting it or calling controls", async t => {
+  for (const [name, text] of [
+    ["invalid JSON", "{not-json"],
+    ["invalid port", JSON.stringify({ port: 0, token: "a".repeat(43) })],
+    ["invalid token", JSON.stringify({ port: 12345, token: "not-a-service-token" })],
+  ] as const) await t.test(name, async t => {
+    const fixture = await connectionFixture(t);
+    await fixture.publish(text);
+    await assert.rejects(connectService(fixture.port), /服务连接信息无效/);
+    assert.equal(await readFile(fixture.file, "utf8"), text);
+    assert.deepEqual(fixture.requests.map(({ path }) => path), ["/internal/health"]);
+  });
+});
+
+test("connectService rejects discovery at another live port without retiring either listener", async t => {
+  const fixture = await connectionFixture(t);
+  const otherRequests: string[] = [];
+  const other = createServer((req, res) => {
+    otherRequests.push(req.url!);
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ service: "advanced-provider", version: 3 }));
+  });
+  // Keep teardown inside the fixture's cleanup, before its isolated home is removed.
+  fixture.onCleanup(() => closeListener(other));
+  other.listen(0, "127.0.0.1");
+  await once(other, "listening");
+  const address = other.address();
+  assert.ok(address && typeof address === "object");
+  const before = JSON.stringify({ port: address.port, token: fixture.token });
+  await fixture.publish(before);
+  await assert.rejects(connectService(fixture.port), /服务已在其他端口运行/);
+  assert.equal(await readFile(fixture.file, "utf8"), before);
+  assert.deepEqual(fixture.requests.map(({ path }) => path), ["/internal/health"]);
+  assert.deepEqual(otherRequests, ["/internal/health"]);
+  assert.equal(other.listening, true);
+  assert.equal(fixture.server.listening, true);
+});
+
+test("connectService rejects unexpected restart status without leasing or changing discovery", async t => {
+  for (const status of [200, 301, 403, 503]) await t.test(String(status), async t => {
+    const fixture = await connectionFixture(t);
+    fixture.handle((req, res) => {
+      if (req.url !== "/internal/restart") return false;
+      res.writeHead(status, { location: "/internal/lease" }).end("not accepted");
+      return true;
+    });
+    const before = await readFile(fixture.file, "utf8");
+    await assert.rejects(connectService(fixture.port), /服务重启失败，请手动停止服务后重新加载插件/);
+    assert.equal(await readFile(fixture.file, "utf8"), before);
+    assert.deepEqual(fixture.requests, [
+      { path: "/internal/health", method: "GET", token: undefined },
+      { path: "/internal/restart", method: "POST", token: fixture.token },
+    ]);
+    assert.equal(fixture.server.listening, true);
+  });
+});
+
+function directControl(port: number, path: string, token?: string, method = "GET") {
+  const result = Promise.withResolvers<{ status: number; body: string }>();
+  const req = httpRequest({ hostname: "127.0.0.1", port, path, method, agent: false,
+    headers: token ? { "x-service-token": token } : {} }, res => {
+    let body = "";
+    res.setEncoding("utf8");
+    res.on("data", chunk => { body += chunk; });
+    res.once("error", result.reject);
+    res.once("end", () => result.resolve({ status: res.statusCode!, body }));
+  });
+  req.setTimeout(1000, () => req.destroy(new Error("control request timed out")));
+  req.once("error", result.reject);
+  req.end();
+  return result.promise;
+}
+
+async function stopPublishedService(file: string, port: number) {
+  const deadline = Date.now() + 5000;
+  let stopping = false;
+  for (;;) {
+    let config: { port: number; token: string } | undefined;
+    try { config = JSON.parse(await readFile(file, "utf8")); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    if (config) assert.equal(config.port, port, "cleanup only stops this test's listener");
+    let refused = false;
+    try {
+      // Reread publication on each attempt: failure may occur while the child is
+      // still replacing stale discovery, before connectService gets its lease.
+      if (!stopping && config) {
+        const response = await directControl(port, "/internal/stop", config.token, "POST");
+        if (response.status === 202) stopping = true;
+        else assert.ok(response.status === 403 || response.status === 503, "only a publication race or startup can defer cleanup stop");
+      } else {
+        await directControl(port, "/internal/health");
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ECONNREFUSED") throw error;
+      refused = true;
+    }
+    if (refused && !config) return;
+    assert.ok(Date.now() < deadline, "the auto-started service releases its listener and discovery during cleanup");
+    // This observes an external Bun process; local fake timers cannot advance it.
+    await delay(20);
+  }
+}
+
+test("503 then refused starts a managed replacement whose lease outlives the total abort signal", async t => {
+  const fixture = await connectionFixture(t);
+  fixture.handle((req, res) => {
+    if (req.url !== "/internal/health") return false;
+    // Close acceptance after delivering 503, but leave the stale discovery in place.
+    // The next readiness iteration must switch from waiting to the launch path.
+    res.once("finish", () => { fixture.server.close(); });
+    res.writeHead(503).end("retiring");
+    return true;
+  });
+  const total = new AbortController();
+  const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+  let totalSignals = 0;
+  t.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    if (milliseconds !== 18_000) return originalTimeout(milliseconds);
+    totalSignals++;
+    return total.signal;
+  });
+  // Bound startup failures independently of the controlled 18-second signal.
+  const deadline = setTimeout(() => total.abort(new Error("test service startup exceeded eight seconds")), 8000);
+  fixture.onCleanup(async () => {
+    clearTimeout(deadline);
+    total.abort();
+    await stopPublishedService(fixture.file, fixture.port);
+  });
+  const client = await connectService(fixture.port);
+  clearTimeout(deadline);
+  assert.equal(totalSignals, 1);
+  const before = await readFile(fixture.file, "utf8");
+  const replacement = JSON.parse(before) as { port: number; token: string };
+  assert.equal(replacement.port, fixture.port);
+  assert.notEqual(replacement.token, fixture.token);
+  assert.deepEqual(fixture.requests, [{ path: "/internal/health", method: "GET", token: undefined }]);
+  total.abort(new Error("the handshake deadline has elapsed"));
+  // This crosses a separate Bun process: fake timers cannot drive its OS socket-close
+  // notification if the client incorrectly retained the handshake's abort listener.
+  await delay(50);
+  const health = await directControl(fixture.port, "/internal/health");
+  assert.equal(health.status, 200);
+  assert.deepEqual(JSON.parse(health.body), { service: "advanced-provider", version: 3 });
+  const response = await client.request(new Request(client.origin + "/internal/manifest"));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), client.manifest);
+  assert.equal(await readFile(fixture.file, "utf8"), before);
 });
