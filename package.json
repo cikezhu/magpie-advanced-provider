@@ -1,6 +1,6 @@
 {
   "name": "magpie-advanced-provider",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/originalFactor/magpie-advanced-provider.git"
@@ -60,7 +60,10 @@
         "en": "Advanced Provider"
       },
       "file": "page/boot.html",
-      "service": { "port": 37461, "option": "pagePort" }
+      "service": {
+        "port": 37461,
+        "option": "pagePort"
+      }
     }
   },
   "devDependencies": {
