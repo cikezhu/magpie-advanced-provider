@@ -4,13 +4,18 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promise
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test, { type TestContext } from "node:test";
+import test, { after, type TestContext } from "node:test";
 import QRCode from "qrcode";
 import type { TelegramClient } from "teleproto";
 import type { ApiCredentials, QrCodeAuthParams } from "teleproto/client/auth";
 import { createClient, type TelegramBinding } from "../lib/telegram/client.ts";
 import { LoginError, TelegramLogins } from "../lib/telegram/login.ts";
 import { TelegramSessions } from "../lib/telegram/session.ts";
+
+const proxyVariables = ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+const proxies = proxyVariables.map(name => [name, process.env[name]] as const);
+for (const name of proxyVariables) delete process.env[name];
+after(() => { for (const [name, value] of proxies) if (value === undefined) delete process.env[name]; else process.env[name] = value; });
 
 const app = { apiId: 12345, apiHash: "0123456789abcdef0123456789abcdef" };
 const personal = { ...app, id: "personal" }, work = { ...app, id: "work" };
@@ -69,12 +74,12 @@ test("real SDK construction is silent and leaves the empty client disconnected",
   assert.deepEqual(logs, []);
 });
 
-test("login uses Magpie's authenticated tunnel and never exposes invalid proxy credentials", async t => {
-  const previous = process.env.MAGPIE_ALL_PROXY;
+test("login uses the service proxy and never exposes invalid proxy credentials", async t => {
+  const previous = process.env.ALL_PROXY;
   const proxy = createServer();
   t.after(() => {
-    if (previous === undefined) delete process.env.MAGPIE_ALL_PROXY;
-    else process.env.MAGPIE_ALL_PROXY = previous;
+    if (previous === undefined) delete process.env.ALL_PROXY;
+    else process.env.ALL_PROXY = previous;
     proxy.close();
   });
   const requests: unknown[] = [];
@@ -90,16 +95,16 @@ test("login uses Magpie's authenticated tunnel and never exposes invalid proxy c
     client.session.setDC(2, "127.0.0.1", 443);
     return client;
   });
-  process.env.MAGPIE_ALL_PROXY = `http://a%40b:private%3Apass@127.0.0.1:${address.port}`;
+  process.env.ALL_PROXY = `http://a%40b:private%3Apass@127.0.0.1:${address.port}`;
   const first = logins.start(personal);
   await settled();
   assert.deepEqual(requests, [["127.0.0.1:443", `Basic ${Buffer.from("a@b:private:pass").toString("base64")}`]]);
   assert.equal(logins.poll(first.flowId).state, "failed");
 
-  process.env.MAGPIE_ALL_PROXY = "http://user:private@invalid:port";
+  process.env.ALL_PROXY = "http://user:private@invalid:port";
   const second = logins.start(personal);
   await settled();
-  assert.deepEqual(logins.poll(second.flowId), { state: "failed", error: "请检查 Magpie 的代理设置" });
+  assert.deepEqual(logins.poll(second.flowId), { state: "failed", error: "请检查服务的代理设置" });
 });
 
 test("QR refresh, expiration, one-use password and successful replacement reveal only public progress", async (t) => {

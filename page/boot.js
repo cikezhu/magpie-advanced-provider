@@ -4,7 +4,7 @@
   const retry = document.querySelector("button");
   retry.onclick = () => location.reload();
   const failed = () => {
-    status.textContent = "无法打开高级供应商，请检查插件是否运行及配置页端口是否可用。";
+    status.textContent = "无法打开高级供应商，请检查独立服务和 pagePort。";
     retry.hidden = false;
   };
   setTimeout(failed, 10000);

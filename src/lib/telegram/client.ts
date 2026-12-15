@@ -7,14 +7,12 @@ export interface TelegramBinding {
 }
 
 export class TelegramProxyError extends Error {
-  constructor() { super("请检查 Magpie 的代理设置"); }
+  constructor() { super("请检查服务的代理设置"); }
 }
 
 function proxyTransport({ HttpProxyTransport, SocksTransport }: typeof Teleproto) {
-  // Magpie scopes proxy variables to its host and can bridge SOCKS to local HTTP.
   const env = process.env;
-  const address = env.MAGPIE_ALL_PROXY || env.MAGPIE_all_proxy || env.MAGPIE_HTTPS_PROXY || env.MAGPIE_https_proxy
-    || env.MAGPIE_HTTP_PROXY || env.MAGPIE_http_proxy;
+  const address = env.ALL_PROXY || env.all_proxy || env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy;
   if (!address) return;
 
   let url: URL, username: string | undefined, password: string | undefined;

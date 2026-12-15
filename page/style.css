@@ -6,6 +6,15 @@
   --card: color-mix(in srgb, var(--bg) 94%, var(--fg));
   --danger: #c62828;
   --ok: #2e7d32;
+  --button-fg: #fff;
+}
+:root[data-theme="dark"] {
+  --magpie-fg: #e8eaed;
+  --magpie-bg: #202124;
+  --magpie-accent: #c4b5fd;
+  --danger: #ff938c;
+  --ok: #82d49a;
+  --button-fg: var(--bg);
 }
 * { box-sizing: border-box; }
 body { margin: 0; color: var(--fg); background: var(--bg); font: 14px/1.55 system-ui, sans-serif; }
@@ -13,9 +22,8 @@ h1, h2, h3, p { margin: 0; }
 
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--bg); }
 h1 { font-size: 20px; letter-spacing: -.02em; }
-.eyebrow { color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: .12em; }
 .top-actions { display: flex; align-items: center; gap: 10px; min-width: 0; }
-output { min-height: 1.5em; max-width: 46ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; opacity: .85; }
+output { min-height: 1.5em; max-width: 46ch; font-size: 13px; opacity: .85; overflow-wrap: anywhere; }
 output.error { color: var(--danger); opacity: 1; }
 output.ok { color: var(--ok); opacity: 1; }
 
@@ -39,6 +47,7 @@ output.ok { color: var(--ok); opacity: 1; }
 .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 h2 { font-size: 22px; letter-spacing: -.02em; }
 .intro { margin-top: 4px; opacity: .7; }
+.config-notices { margin-bottom: 16px; }
 .actions { display: flex; flex: none; gap: 8px; }
 
 .card { margin-bottom: 14px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
@@ -81,7 +90,7 @@ input[type="file"]::file-selector-button { margin-right: 10px; padding: 6px 12px
 textarea.bad { border-color: var(--danger); }
 input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-button { padding: 8px 16px; border: 0; border-radius: 8px; color: #fff; background: var(--accent); font: inherit; font-weight: 650; cursor: pointer; }
+button { padding: 8px 16px; border: 0; border-radius: 8px; color: var(--button-fg); background: var(--accent); font: inherit; font-weight: 650; cursor: pointer; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 button.secondary { color: var(--fg); background: transparent; border: 1px solid var(--line); }
 button.danger { color: var(--danger); background: transparent; border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent); }

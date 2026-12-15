@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import plugin from "../autocompact.provider.ts";
+import plugin from "./runtime-fixture.ts";
 import { providerSettings, resolveSummaryProvider } from "../lib/provider-config.ts";
 import { createSessionTransport, type SessionTransport } from "../lib/session-transport.ts";
 import type { UpstreamInit } from "../lib/upstream-fallback.ts";

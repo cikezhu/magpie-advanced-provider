@@ -8,8 +8,12 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import { presets } from "../lib/checkin/registry.ts";
-import { closePageService, createPageServer, ensurePageService } from "../lib/page-service.ts";
-import { providerSlot } from "../lib/provider-plugin.ts";
+import { createPageServer, startService, type StartedService } from "../lib/page-service.ts";
+import { ensurePageRelay } from "../lib/page-relay.ts";
+import { createServiceState } from "../lib/service-config.ts";
+import { ensurePrivateDirectory } from "../lib/private-files.ts";
+import { writePrivateFile } from "../lib/session-store.ts";
+import { BODY_LIMIT } from "../lib/session-http.ts";
 import { TelegramLogins } from "../lib/telegram/login.ts";
 import { TelegramSessions } from "../lib/telegram/session.ts";
 
@@ -34,23 +38,58 @@ async function pageToken(base: string) {
 async function fixture(t: TestContext, factory: ConstructorParameters<typeof TelegramLogins>[1] = async () => {
   throw new Error("synthetic private error");
 }) {
-  const directory = await mkdtemp(join(tmpdir(), "telegram-page-"));
+  const root = await mkdtemp(join(tmpdir(), "telegram-page-"));
+  const directory = join(root, "private");
+  await ensurePrivateDirectory(directory);
+  await writePrivateFile(join(directory, "options.json"), JSON.stringify({ providers: {}, global: { telegramAccounts: registry } }));
   const sessions = new TelegramSessions(directory);
   const logins = new TelegramLogins(sessions, factory);
-  logins.configure(registry);
-  const server = createPageServer(logins);
+  const state = await createServiceState(directory, logins);
+  const server = createPageServer(logins, state, "service-token-fixture");
   const base = `http://127.0.0.1:${await listen(server)}/`;
   t.after(async () => {
     await close(server);
-    await rm(directory, { force: true, recursive: true });
+    await state.close();
+    await rm(root, { force: true, recursive: true });
   });
   const token = await pageToken(base);
   const headers = { Origin: "null", "X-Page-Token": token, "Content-Type": "application/json" };
   const api = (action: string, body: unknown = binding, overrides = {}) => fetch(`${base}api/telegram/${action}`, {
     method: "POST", headers: { ...headers, ...overrides }, body: JSON.stringify(body),
   });
-  return { base, token, api, headers, sessions, logins };
+  const config = (action: string, body: unknown = {}, overrides = {}) => fetch(`${base}api/config/${action}`, {
+    method: "POST", headers: { ...headers, ...overrides }, body: JSON.stringify(body),
+  });
+  return { base, token, api, config, headers, sessions, logins };
 }
+
+test("host-assigned page port relays the editor and APIs without exposing internal routes", async (t) => {
+  const { base } = await fixture(t);
+  const reservation = createServer();
+  const port = await listen(reservation);
+  await close(reservation);
+  const server = await ensurePageRelay(port, base);
+  assert.ok(server);
+  t.after(() => close(server));
+  const relay = `http://127.0.0.1:${port}`;
+  const token = await pageToken(relay);
+  assert.equal((await fetch(relay + "/app.js")).status, 200);
+  for (const origin of ["null", relay, "https://other.example"]) {
+    const response = await fetch(relay + "/api/config/get", {
+      method: "POST", headers: { Origin: origin, "X-Page-Token": token, "Content-Type": "application/json" }, body: "{}",
+    });
+    assert.equal(response.status, origin === "https://other.example" ? 403 : 200);
+    await response.body?.cancel();
+  }
+  for (const path of ["/internal/health", "/internal/manifest", "/private.json", "/api/../internal/health"]) {
+    assert.equal((await fetch(relay + path)).status, 403);
+  }
+  const req = request(relay, { headers: { Host: "127.0.0.1:1" } });
+  req.end();
+  const [response] = await once(req, "response");
+  assert.equal(response.statusCode, 403);
+  response.resume();
+});
 
 test("editor serves only relative, typed assets under a restricted policy and a listener-specific token", async (t) => {
   const { base, token } = await fixture(t);
@@ -97,7 +136,7 @@ test("editor initializes from the host catalog without exposing executable prese
   assert.equal((await fetch(`${base}presets/${catalog[0].id}/index.ts`)).status, 404);
 });
 
-test("sandbox preflight only allows the login API, no credentials, exact origin, nonce and saved binding required", async (t) => {
+test("sandbox preflight only allows authorized page APIs, no credentials, exact origin, nonce and saved binding required", async (t) => {
   const { base, api, headers, logins } = await fixture(t);
   const url = base + "api/telegram/status";
   const preflight = (origin: string, names: string) => fetch(url, { method: "OPTIONS", headers: { Origin: origin,
@@ -160,6 +199,64 @@ test("login requests cap both declared and streamed JSON, and never echo a secre
   assert.ok(!JSON.stringify(result).includes("synthetic private error"));
 });
 
+test("private config endpoints enforce page authorization, revision conflicts and saved Telegram bindings", async t => {
+  const { base, api, config, headers } = await fixture(t);
+  const initialResponse = await config("get");
+  assert.equal(initialResponse.status, 200);
+  assert.equal(initialResponse.headers.get("cache-control"), "no-store");
+  const initial = await initialResponse.json();
+  assert.deepEqual(initial.options, { providers: {}, global: { telegramAccounts: registry } });
+  assert.equal(typeof initial.revision, "string");
+  assert.equal((await config("get", { extra: true })).status, 400);
+  assert.equal((await config("get", {}, { "X-Page-Token": "expired" })).status, 403);
+  assert.equal((await config("get", {}, { Origin: "https://other.example" })).status, 403);
+  assert.equal((await config("get", {}, { "Content-Type": "text/plain" })).status, 415);
+  assert.equal((await fetch(`${base}api/config/get`, { headers })).status, 405);
+  assert.equal((await config("set", { options: {} })).status, 400);
+  assert.equal((await fetch(`${base}api/config/set`, { method: "POST", headers, body: "{" })).status, 400);
+  const huge = request(`${base}api/config/set`, { method: "POST", headers: { ...headers, "Content-Length": String(BODY_LIMIT + 1) } });
+  huge.end();
+  const [tooLarge] = await once(huge, "response");
+  assert.equal(tooLarge.statusCode, 413);
+  tooLarge.resume();
+  assert.equal((await fetch(`${base}internal/manifest`, { headers: { "X-Service-Token": headers["X-Page-Token"] } })).status, 403);
+  assert.equal((await fetch(`${base}internal/manifest`, { headers: { Origin: "null", "X-Service-Token": "service-token-fixture" } })).status, 403);
+  assert.equal((await config("get", {}, { "X-Page-Token": "service-token-fixture" })).status, 403);
+  const invalid = await config("set", { revision: initial.revision, options: { providers: { main: { baseURL: "https://example.test/v1" } } } });
+  assert.equal(invalid.status, 422);
+  assert.deepEqual(await invalid.json(), { error: "配置校验失败，请检查配置" });
+  assert.deepEqual(await (await config("get")).json(), initial);
+  assert.equal((await api("status")).status, 200);
+  const options = { providers: {}, pagePort: 45001 };
+  const saves = await Promise.all([config("set", { options, revision: initial.revision }), config("set", { options, revision: initial.revision })]);
+  assert.deepEqual(saves.map(response => response.status).sort(), [200, 409]);
+  const saved = await saves.find(response => response.ok).json();
+  assert.deepEqual(saved.options, { providers: {} });
+  assert.notEqual(saved.revision, initial.revision);
+  assert.deepEqual(await saves.find(response => response.status === 409).json(), { error: "配置已被修改，请复制草稿后刷新页面" });
+  assert.deepEqual(await (await config("get")).json(), saved);
+  assert.equal((await api("status")).status, 403);
+});
+
+test("independent service publishes an editor and releases its listener and lock on close", async t => {
+  const root = await mkdtemp(join(tmpdir(), "independent-page-"));
+  const directory = join(root, "private");
+  let service: StartedService | undefined;
+  t.after(async () => { await service?.close(); await rm(root, { recursive: true, force: true }); });
+  service = await startService(directory, 0);
+  const base = `http://127.0.0.1:${service.port}/`;
+  const firstToken = await pageToken(base);
+  const config = await fetch(`${base}api/config/get`, { method: "POST", headers: {
+    Origin: new URL(base).origin, "X-Page-Token": firstToken, "Content-Type": "application/json",
+  }, body: "{}" });
+  assert.deepEqual((await config.json()).options, { providers: {} });
+  const port = service.port;
+  await service.close();
+  await service.closed;
+  service = await startService(directory, port);
+  assert.notEqual(await pageToken(base), firstToken);
+});
+
 test("one active scan per binding and no removal during login", async (t) => {
   const started = Promise.withResolvers<void>();
   const pending = Promise.withResolvers<never>();
@@ -173,60 +270,4 @@ test("one active scan per binding and no removal during login", async (t) => {
   assert.deepEqual(await (await api("cancel", { flowId })).json(), { state: "cancelled" });
   pending.reject(new Error("cancelled"));
   assert.deepEqual(await (await api("forget")).json(), { state: "empty" });
-});
-
-test("slot zero publishes only validated accounts even with no active providers", async (t) => {
-  const probe = createServer();
-  const pagePort = await listen(probe);
-  await close(probe);
-  const dir = await mkdtemp(join(tmpdir(), "telegram-slot-"));
-  const previous = process.env.XDG_STATE_HOME;
-  const bun = globalThis.Bun;
-  t.after(async () => {
-    globalThis.Bun = bun;
-    if (previous === undefined) delete process.env.XDG_STATE_HOME;
-    else process.env.XDG_STATE_HOME = previous;
-    await closePageService();
-    await rm(dir, { recursive: true, force: true });
-  });
-  globalThis.Bun = {};
-  process.env.XDG_STATE_HOME = dir;
-  const options = { pagePort, global: { telegramAccounts: registry } };
-  const base = `http://127.0.0.1:${pagePort}/`;
-  await providerSlot(0, {}, options);
-  const token = await pageToken(base);
-  const status = () => fetch(base + "api/telegram/status", { method: "POST", body: JSON.stringify(binding),
-    headers: { Origin: "null", "Content-Type": "application/json", "X-Page-Token": token } });
-  assert.deepEqual(await (await status()).json(), { state: "empty" });
-  await providerSlot(1, {}, { pagePort });
-  assert.equal((await status()).status, 200);
-  await assert.rejects(providerSlot(0, {}, { ...options, providers: { first: { enabled: false, telegramAccounts: registry } } }), /只能配置在 global/);
-  assert.equal((await status()).status, 403);
-  await providerSlot(0, {}, { ...options, providers: { first: { enabled: false } } });
-  assert.equal((await status()).status, 200);
-});
-
-test("pagePort uses decimal ports and singleton listeners survive conflicts and configuration reload", async (t) => {
-  const { pagePort } = globalThis.AutocompactTelegramConfig;
-  for (const invalid of [0, 65536, -1, 1.5, null, undefined, true, "", "3.4", "1e3", "0xff", "80a"]) assert.equal(pagePort(invalid), 37461);
-  assert.equal(pagePort(" 00001 "), 1);
-  assert.equal(pagePort(65535), 65535);
-  const held = createServer();
-  const port = await listen(held);
-  t.after(closePageService);
-  const warnings: string[] = [];
-  const warn = t.mock.method(console, "warn", (message: string) => warnings.push(message));
-  try { await ensurePageService({ pagePort: port, global: { telegramAccounts: registry } }); }
-  finally { warn.mock.restore(); await close(held); }
-  assert.deepEqual(warnings, [`配置页端口 ${port}：EADDRINUSE`]);
-  const base = `http://127.0.0.1:${port}/`;
-  await ensurePageService({ pagePort: port });
-  const token = await pageToken(base);
-  await Promise.all([ensurePageService({ pagePort: port }), ensurePageService({ pagePort: String(port) })]);
-  assert.equal(await pageToken(base), token);
-  const other = await listen(held);
-  await close(held);
-  await ensurePageService({ pagePort: other });
-  assert.notEqual(await pageToken(`http://127.0.0.1:${other}/`), token);
-  await assert.rejects(fetch(base));
 });

@@ -1,5 +1,5 @@
 // 配置页的纯逻辑：合并、路径读写与校验。校验规则与 lib/provider-config.ts、
-// lib/provider-plugin.ts 保持一致；test/page-logic.test.ts 会交叉验证两者。
+// lib/provider-runtime.ts 保持一致；test/page-logic.test.ts 会交叉验证两者。
 type PageScope = "global" | "root" | `template:${string}` | `provider:${string}`;
 interface PageProblem { field: string; message: string }
 interface PageError extends PageProblem { scope: PageScope }

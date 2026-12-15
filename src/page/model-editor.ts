@@ -99,7 +99,7 @@ globalThis.AutocompactModelEditor = function(deps) {
   }
   
   // ---------- pi catalog ----------
-  // 页面运行在 connect-src 'none' 的沙箱里不能联网，所以读取随包发布的离线快照 catalog.js
+  // 使用随包发布的离线快照 catalog.js，配置页无需联网读取公开目录。
   // （由 scripts/update-catalog.mjs 从公开目录生成）。保持 async，调用处无需改动。
   async function loadCatalog(): Promise<PiCatalogData> {
     const snapshot = globalThis.PiCatalog;
@@ -252,8 +252,10 @@ globalThis.AutocompactModelEditor = function(deps) {
           num("缓存读取价格", ["cost", "cache", "read"], "any"), num("缓存写入价格", ["cost", "cache", "write"], "any")),
         h("p", { class: "hint" }, "价格为每百万 token 的美元数。"),
         variants,
-        h("div", { class: "stack" }, h("span", { class: "inline-title" }, "请求头（headers）"), headers),
-        h("div", { class: "stack" }, h("span", { class: "inline-title" }, "选项（options）"), options),
+        h("div", { class: "stack" }, h("span", { class: "inline-title" }, "请求头（headers）"),
+          h("p", { class: "hint" }, "请求头仅由服务发送给上游，不交给 Magpie。"), headers),
+        h("div", { class: "stack" }, h("span", { class: "inline-title" }, "选项（options）"),
+          h("p", { class: "hint warn" }, "模型选项、档位和其他元数据对 Magpie 可见，密钥请填账号或请求头。"), options),
         h("details", {}, h("summary", {}, "其他元数据"), extraFields),
         h("div", { class: "row model-actions" },
           h("button", { type: "button", class: "secondary small", onclick(e) {

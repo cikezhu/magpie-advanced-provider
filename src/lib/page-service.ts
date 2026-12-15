@@ -1,106 +1,58 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
+import * as nodeModule from "node:module";
+import { join } from "node:path";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import "../../page/telegram-config.js";
 import { presets } from "./checkin/registry.ts";
-import type { ProviderOptions } from "./provider-plugin.ts";
+import { ConfigurationError, createServiceState, type ServiceState } from "./service-config.ts";
+import { handleServiceRequest } from "./service-api.ts";
+import { pageAssets as assets } from "./service-contract.ts";
+import { ensurePrivateDirectory } from "./private-files.ts";
+import { PrivateWriteError, SessionLocks, writePrivateFile } from "./session-store.ts";
+import { BODY_LIMIT, headersFrom } from "./session-http.ts";
+import type { ProviderOptions } from "./provider-runtime.ts";
 import { LoginError, TelegramLogins } from "./telegram/login.ts";
 
-let active: { port: number; server: Server; logins: TelegramLogins } | undefined;
-let changing = Promise.resolve();
-
-export function configurePageLogins(accounts: TelegramAccounts | undefined) {
-  active?.logins.configure(accounts);
-}
-
-async function stop() {
-  if (!active) return;
-  const { server, logins } = active;
-  active = undefined;
-  logins.close();
-  const closed = once(server, "close");
-  server.close();
-  server.closeAllConnections();
-  await closed;
-}
-
-export function closePageService(): Promise<void> {
-  return changing = changing.then(stop);
-}
-
-export function ensurePageService(options: ProviderOptions): Promise<void> {
-  const port = globalThis.AutocompactTelegramConfig.pagePort(options.pagePort);
-  return changing = changing.then(async () => {
-    if (active?.port === port) return;
-    await stop();
-    const logins = new TelegramLogins();
-    const server = createPageServer(logins);
-    const listening = once(server, "listening");
-    server.listen(port, "127.0.0.1");
-    await listening;
-    server.unref();
-    active = { port, server, logins };
-  }).catch((error: NodeJS.ErrnoException) => {
-    console.warn(`配置页端口 ${port}：${error.code ?? "EUNKNOWN"}`);
-  });
-}
-
-const assets: Record<string, string> = {
-  "/index.html": "text/html",
-  "/style.css": "text/css",
-  "/service-bridge.js": "text/javascript",
-  "/presets.js": "text/javascript",
-  "/checkin-cron.js": "text/javascript",
-  "/telegram-config.js": "text/javascript",
-  "/logic.js": "text/javascript",
-  "/catalog.js": "text/javascript",
-  "/model-editor.js": "text/javascript",
-  "/app.js": "text/javascript",
-};
 const endpoints = /^\/api\/telegram\/(status|start|poll|password|cancel|forget)$/;
-const maxBody = 16 * 1024;
+const configEndpoints: Record<string, true> = { "/api/config/get": true, "/api/config/set": true };
+const maxLoginBody = 16 * 1024;
 
 function json(res: ServerResponse, status: number, body: unknown) {
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
   res.end(JSON.stringify(body));
 }
+function fail(res: ServerResponse, status: number, error = "请求无效") { json(res, status, { error }); }
 
-function fail(res: ServerResponse, status: number, error = "请求无效") {
-  json(res, status, { error });
-}
-
-async function loginRequest(req: IncomingMessage, res: ServerResponse, logins: TelegramLogins, action: string, token: string, origin: string) {
-  const sandbox = req.headers.origin === "null";
-  if (!sandbox && req.headers.origin !== origin) return fail(res, 403, "来源无效");
-  if (sandbox) res.setHeader("Access-Control-Allow-Origin", "null");
-  if (req.method === "OPTIONS" && sandbox) {
-    const headers = req.headers["access-control-request-headers"]?.toLowerCase().split(",").map((name) => name.trim());
-    if (req.headers["access-control-request-method"] !== "POST" || !headers?.includes("x-page-token") || !headers.includes("content-type")
-      || headers.some((name) => name !== "x-page-token" && name !== "content-type")) return fail(res, 403, "预检请求无效");
-    res.writeHead(204, { "Access-Control-Allow-Methods": "POST", "Access-Control-Allow-Headers": "Content-Type, X-Page-Token" });
-    return res.end();
-  }
-  if (req.method !== "POST") return fail(res, 405);
-  if (req.headers["x-page-token"] !== token) return fail(res, 403, "请从 Magpie 重新打开配置页");
-  if (req.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !== "application/json") return fail(res, 415, "请提交 JSON");
-  if (Number(req.headers["content-length"]) > maxBody) return fail(res, 413, "请求过大");
+async function readJson(req: IncomingMessage, res: ServerResponse, limit: number): Promise<Record<string, unknown> | undefined> {
+  if (Number(req.headers["content-length"] ?? 0) > limit) { fail(res, 413, "请求过大"); return; }
+  if (req.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !== "application/json") { fail(res, 415, "请提交 JSON"); return; }
   let size = 0;
   const chunks: Buffer[] = [];
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > maxBody) return fail(res, 413, "请求过大");
+    if (size > limit) { fail(res, 413, "请求过大"); req.resume(); return; }
     chunks.push(chunk);
   }
-  let body;
-  try { body = JSON.parse(Buffer.concat(chunks, size).toString("utf8")); }
-  catch { return fail(res, 400); }
-  if (!body || typeof body !== "object" || Array.isArray(body)) return fail(res, 400);
+  let value: unknown;
+  try { value = JSON.parse(Buffer.concat(chunks, size).toString("utf8")); }
+  catch { fail(res, 400); return; }
+  if (!value || typeof value !== "object" || Array.isArray(value)) { fail(res, 400); return; }
+  return value as Record<string, unknown>;
+}
+
+async function loginRequest(req: IncomingMessage, res: ServerResponse, logins: TelegramLogins, action: string) {
+  const body = await readJson(req, res, maxLoginBody);
+  if (!body) return;
   const count = Object.keys(body).length;
   if (action === "status" || action === "start" || action === "forget") {
     const { id, apiId, apiHash } = body;
     if (count !== 3 || typeof id !== "string" || !id || !Number.isInteger(apiId) || typeof apiHash !== "string") return fail(res, 400);
-    return json(res, action === "start" ? 202 : 200, await logins[action]({ id, apiId, apiHash }));
+    return json(res, action === "start" ? 202 : 200, await logins[action]({ id, apiId: apiId as number, apiHash }));
   }
   const { flowId, password } = body;
   if (typeof flowId !== "string" || !flowId) return fail(res, 400);
@@ -112,6 +64,28 @@ async function loginRequest(req: IncomingMessage, res: ServerResponse, logins: T
   json(res, 200, await (action === "poll" ? logins.poll(flowId) : logins.cancel(flowId)));
 }
 
+async function configRequest(req: IncomingMessage, res: ServerResponse, state: ServiceState, action: "get" | "set") {
+  if (req.method !== "POST") return fail(res, 405);
+  const body = await readJson(req, res, BODY_LIMIT);
+  if (!body) return;
+  if (action === "get") {
+    if (Object.keys(body).length !== 0) return fail(res, 400);
+    const { options, revision } = state.current;
+    return json(res, 200, { options, revision });
+  }
+  if (Object.keys(body).length !== 2 || !("options" in body) || typeof body.revision !== "string") return fail(res, 400);
+  try {
+    const saved = await state.save(body.options as ProviderOptions, body.revision);
+    json(res, 200, saved);
+  } catch (error) {
+    if (error instanceof ConfigurationError) {
+      const message = error.status === 409 ? "配置已被修改，请复制草稿后刷新页面" : error.status === 422 ? "配置校验失败，请检查配置" : "私有配置保存失败";
+      return fail(res, error.status, message);
+    }
+    fail(res, 500, "私有配置保存失败");
+  }
+}
+
 // The boot page is static. The editor's classic scripts are served directly from TS sources.
 const scripts = new Map<string, string>();
 async function editorScript(path: string) {
@@ -119,51 +93,206 @@ async function editorScript(path: string) {
   if (cached !== undefined) return cached;
   const source = await readFile(new URL(`../page${path.slice(0, -3)}.ts`, import.meta.url), "utf8");
   const Transpiler = globalThis.Bun?.Transpiler;
-  const code = Transpiler
-    ? new Transpiler({ loader: "ts", target: "browser" }).transformSync(source)
-    : (await import("node:module")).stripTypeScriptTypes(source);
+  const code = Transpiler ? new Transpiler({ loader: "ts", target: "browser" }).transformSync(source)
+    : nodeModule.stripTypeScriptTypes(source);
   scripts.set(path, code);
   return code;
 }
 
-export function createPageServer(logins: TelegramLogins): Server {
+function internalHeaders(headers: IncomingMessage["headers"]) {
+  const result = new Headers();
+  for (const [name, raw] of Object.entries(headers)) {
+    if (raw === undefined) continue;
+    if (Array.isArray(raw)) for (const value of raw) result.append(name, value);
+    else result.set(name, raw);
+  }
+  return result;
+}
+
+interface ServerLifecycle {
+  ready: boolean;
+  closing: boolean;
+  controllers: Set<AbortController>;
+  requests: Set<Promise<void>>;
+}
+const lifecycles = new WeakMap<Server, ServerLifecycle>();
+
+export function createPageServer(logins: TelegramLogins, state: ServiceState, serviceToken: string): Server {
   let token: string, host: string, origin: string;
-  const server = createServer(async (req, res) => {
+  const lifecycle: ServerLifecycle = { ready: true, closing: false, controllers: new Set(), requests: new Set() };
+  const server = createServer((req, res) => {
+    const controller = new AbortController();
+    lifecycle.controllers.add(controller);
+    const abort = () => { if (!res.writableFinished) controller.abort(); };
+    req.once("aborted", abort);
+    res.once("close", abort);
+    const handling = (async () => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("Content-Security-Policy", `default-src 'none'; script-src 'self' ${origin}; style-src 'self' ${origin} 'unsafe-inline'; connect-src 'self' ${origin}; img-src 'self' data:; base-uri 'none'; form-action 'none'`);
     if (req.headers.host !== host && !(host === "127.0.0.1:80" && req.headers.host === "127.0.0.1")) return fail(res, 403, "来源无效");
-    const path = req.url === "/" ? "/index.html" : req.url!;
+    if (!lifecycle.ready || lifecycle.closing) return fail(res, 503, "服务尚未就绪");
+    const rawPath = req.url ?? "/";
+    const path = rawPath === "/" ? "/index.html" : rawPath;
     try {
+      if (path.startsWith("/internal/")) {
+        if (path === "/internal/health" && req.method === "GET") {
+          const response = await handleServiceRequest(new Request(`http://127.0.0.1${path}`), state);
+          res.writeHead(response.status, Object.fromEntries(response.headers));
+          return res.end(Buffer.from(await response.arrayBuffer()));
+        }
+        if (req.headers.origin !== undefined || req.headers["x-service-token"] !== serviceToken) return fail(res, 403, "服务令牌无效");
+        if (path === "/internal/stop") {
+          if (req.method !== "POST") return fail(res, 405);
+          json(res, 202, { accepted: true });
+          setImmediate(() => server.emit("service-stop"));
+          return;
+        }
+        const headers = internalHeaders(req.headers);
+        const hasBody = !["GET", "HEAD"].includes(req.method ?? "GET");
+        const request = new Request(`http://127.0.0.1${rawPath}`, {
+          method: req.method, headers, body: hasBody ? Readable.toWeb(req) as ReadableStream<Uint8Array> : undefined,
+          signal: controller.signal, ...(hasBody ? { duplex: "half" as const } : {}),
+        });
+        const response = await handleServiceRequest(request, state);
+        const outgoing = headersFrom(response.headers);
+        for (const name of ["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-authenticate", "proxy-authorization", "trailer", "te", "x-service-token", "x-service-revision", "x-advanced-provider-model"]) outgoing.delete(name);
+        outgoing.set("cache-control", "no-store");
+        if (response.status >= 400 && !req.complete) {
+          outgoing.set("connection", "close");
+          req.resume();
+        }
+        res.writeHead(response.status, Object.fromEntries(outgoing));
+        if (!response.body) return res.end();
+        try { await pipeline(Readable.fromWeb(response.body as NodeReadableStream), res, { signal: controller.signal }); }
+        catch { res.destroy(); }
+        return;
+      }
+
       const endpoint = endpoints.exec(path);
-      if (endpoint) return await loginRequest(req, res, logins, endpoint[1], token, origin);
+      const isConfig = Object.hasOwn(configEndpoints, path);
+      if (endpoint || isConfig) {
+        const sandbox = req.headers.origin === "null";
+        if (!sandbox && req.headers.origin !== origin) return fail(res, 403, "来源无效");
+        if (sandbox) res.setHeader("Access-Control-Allow-Origin", "null");
+        if (req.method === "OPTIONS" && sandbox) {
+          const headers = req.headers["access-control-request-headers"]?.toLowerCase().split(",").map((name) => name.trim());
+          if (req.headers["access-control-request-method"] !== "POST" || !headers?.includes("x-page-token") || !headers.includes("content-type") || headers.some((name) => name !== "x-page-token" && name !== "content-type")) return fail(res, 403, "预检请求无效");
+          res.writeHead(204, { "Access-Control-Allow-Methods": "POST", "Access-Control-Allow-Headers": "Content-Type, X-Page-Token" });
+          return res.end();
+        }
+        if (req.method !== "POST") return fail(res, 405);
+        if (req.headers["x-page-token"] !== token) return fail(res, 403, "配置页已失效，请刷新页面");
+        if (isConfig) return await configRequest(req, res, state, path.endsWith("/get") ? "get" : "set");
+        return await loginRequest(req, res, logins, endpoint![1]);
+      }
       if (path.includes("?")) return fail(res, 400);
       if (!Object.hasOwn(assets, path)) return fail(res, 404, "页面不存在");
       if (req.method !== "GET") return fail(res, 405);
       res.setHeader("Content-Type", `${assets[path]}; charset=utf-8`);
       if (path === "/presets.js") {
-        const metadata = Array.from(presets.values(), preset => preset.metadata);
+        const metadata = Array.from(presets.values(), (preset) => preset.metadata);
         return res.end(`globalThis.CheckinPresets = ${JSON.stringify(metadata)};`);
       }
-      if (path.endsWith(".js") && path !== "/catalog.js" && path !== "/telegram-config.js") {
-        return res.end(await editorScript(path));
-      }
+      if (path.endsWith(".js") && path !== "/catalog.js" && path !== "/telegram-config.js") return res.end(await editorScript(path));
       const data = await readFile(new URL(`../../page${path}`, import.meta.url));
-      const html = path === "/index.html";
-      res.end(html ? data.toString().replace('name="page-token" content=""', `name="page-token" content="${token}"`) : data);
+      res.end(path === "/index.html" ? data.toString().replace('name="page-token" content=""', `name="page-token" content="${token}"`) : data);
     } catch (error) {
-      if (error instanceof LoginError) fail(res, error.status, error.message);
-      else fail(res, 500, "配置页服务异常");
+      if (res.headersSent || res.destroyed) { res.destroy(); return; }
+      if (error instanceof LoginError) return fail(res, error.status, error.message);
+      fail(res, 500, "配置页服务异常");
     }
+    })().then(() => {});
+    lifecycle.requests.add(handling);
+    void handling.catch(() => res.destroy()).finally(() => {
+      lifecycle.requests.delete(handling);
+      lifecycle.controllers.delete(controller);
+      req.off("aborted", abort);
+      res.off("close", abort);
+    });
   });
   server.on("listening", () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("配置页需要 TCP 端口");
     host = `127.0.0.1:${address.port}`;
-    origin = new URL(`http://${host}`).origin;
+    origin = `http://${host}`;
     token = randomBytes(32).toString("base64url");
   });
-  server.on("close", () => logins.close());
+  lifecycles.set(server, lifecycle);
   return server;
+}
+
+export interface StartedService { port: number; close(): Promise<void>; closed: Promise<void> }
+
+export async function startService(directory: string, port: number): Promise<StartedService> {
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError("服务端口无效");
+  await ensurePrivateDirectory(directory);
+  const locks = new SessionLocks(directory);
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  const acquired = Promise.withResolvers<Omit<StartedService, "closed">>();
+  const lockTask = locks.run("provider-service", AbortSignal.timeout(1000), async () => {
+    const logins = new TelegramLogins();
+    const state = await createServiceState(directory, logins);
+    const serviceToken = randomBytes(32).toString("base64url");
+    const server = createPageServer(logins, state, serviceToken);
+    const lifecycle = lifecycles.get(server)!;
+    lifecycle.ready = false;
+    const connectionPath = join(directory, "service.json");
+    let published = false;
+    let closing: Promise<void> | undefined;
+    const close = () => closing ??= (async () => {
+      lifecycle.closing = true;
+      const stopped = Promise.withResolvers<void>();
+      server.close((error) => error ? stopped.reject(error) : stopped.resolve());
+      const timeout = setTimeout(() => {
+        for (const controller of lifecycle.controllers) controller.abort();
+        server.closeAllConnections();
+      }, 10_000);
+      try {
+        await Promise.all([state.close(), stopped.promise, ...lifecycle.requests]);
+      } finally {
+        clearTimeout(timeout);
+        try {
+          if (published) {
+            try {
+              const record = JSON.parse(await readFile(connectionPath, "utf8"));
+              if (record.token === serviceToken) await rm(connectionPath, { force: true });
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+            }
+          }
+        } finally { release(); }
+      }
+    })();
+    server.on("service-stop", () => { void close().catch(() => console.error("[advanced-provider] 服务关闭失败")); });
+    const ready = once(server, "listening");
+    server.listen(port, "127.0.0.1");
+    try {
+      await ready;
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("服务需要 TCP 端口");
+      const actualPort = address.port;
+      try { await writePrivateFile(connectionPath, JSON.stringify({ port: actualPort, token: serviceToken })); }
+      catch (error) { published = error instanceof PrivateWriteError && error.committed; throw error; }
+      published = true;
+      state.activate();
+      lifecycle.ready = true;
+      acquired.resolve({ port: actualPort, close });
+      await held;
+    } catch (error) {
+      await close().catch(() => {});
+      acquired.reject(error);
+      throw error;
+    }
+  }).catch((error) => acquired.reject(error));
+  try {
+    const service = await acquired.promise;
+    const close = service.close;
+    return { ...service, closed: lockTask.then(() => {}), close: async () => { try { await close(); } finally { await lockTask; } } };
+  } catch (error) {
+    release();
+    await lockTask.catch(() => {});
+    throw error;
+  }
 }

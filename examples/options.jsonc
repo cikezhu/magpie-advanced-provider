@@ -1,17 +1,16 @@
 // 高级供应商（magpie-advanced-provider）完整配置示例：所有供应商统一放在 providers 中。
-// 这是 JSONC（带注释的 JSON），不能原样传给 Magpie 的严格 JSON 参数。
+// 这是 JSONC（带注释的 JSON），转为严格 JSON 后粘贴到服务配置页，不写入 Magpie options。
 // 请按 README 的 PowerShell 7+ 命令解析、去掉注释后再导入。
 // 首先修改 responses-main 的地址、密钥和模型；其他条目默认禁用，按需启用或删除。
 // 供应商 API 密钥写在账号中；不使用旧的顶层 provider。
 {
-  // 编辑器仅监听宿主 127.0.0.1，默认 37461；冲突时从 Magpie 修改顶层端口并重载。
-  // "pagePort": 37462,
+  // 独立服务仅监听 127.0.0.1，默认 37461；pagePort 只写在 Magpie 插件 options 中。
   // 可选：所有供应商共用的设置。单个供应商中的同名选项优先于此处；未设置时使用插件默认值。
   // 适合放置压缩策略、超时、诊断等通用选项；不要在此配置 baseURL、key/apiKey、models、name 或 icon。
   "global": {
     // 仅限全局：个人账号共用来自 my.telegram.org 的应用凭据。账号 ID 不是手机号，API Hash 会写入配置。
     // "telegramAccounts": { "apiId": 12345, "apiHash": "0123456789abcdef0123456789abcdef", "accounts": ["personal", "work"] },
-    // 保存并重载后，在 Telegram Accounts 点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
+    // 保存后，在 Telegram Accounts 点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
     // 明文 HTTP 会暴露配置、二维码和两步验证密码；仅在可信网络使用，建议 HTTPS。不要把会话或密码写进配置。
     // 会话明文保存在宿主 $XDG_STATE_HOME/magpie-autocompact/_telegram/（默认 ~/.local/state 下），迁移后重新扫码。
     // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 的 telegramAccount 或自定义签到的 cred。
@@ -115,7 +114,7 @@
       "compactionNotice": false,
 
       // 可选诊断日志：记录输入项结构、缓存命中、压缩结果、耗时和失败类别，不记录正文或凭据。
-      // 默认关闭；开启后写入 Magpie 日志，由 Magpie 统一清理。
+      // 默认关闭；开启后写入服务的标准错误输出。请在终端前台运行服务查看。
       "diagnostics": false,
 
       // 与压缩独立：省略或 0 表示永不更换 session ID。
@@ -139,11 +138,6 @@
       // Responses：与 enableAlphaSearch 效果相同，启用 /alpha/search 路由。
       // Anthropic：声明搜索能力，注册 searches: true；实际搜索通过工具调用实现。
       "enableSearch": false,
-
-      // 可选的 WebSocket 传输支持，默认 false，仅支持 Responses。
-      // true 时向 Magpie 注册 webSocket: true，声明本供应商支持 WebSocket 传输。
-      // 实际传输协议由 Magpie 客户端和上游协商；启用此项不影响现有的 HTTP/SSE 传输。
-      "enableWebSocket": false,
 
       // Magpie 原生余额获取方式："openai"（默认）/ "sub2api" / "newapi" / "anyrouter" / "none"（不获取，不注册 auth.usage）。
       // 兼容旧布尔配置：true = "openai"，false = "none"；支持全局、模板及供应商覆盖。

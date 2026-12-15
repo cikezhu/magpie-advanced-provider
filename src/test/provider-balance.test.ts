@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import plugin, { Provider02, Provider03 } from "../autocompact.provider.ts";
+import plugin, { Provider02, Provider03 } from "./runtime-fixture.ts";
 import { providerUsage } from "../lib/provider-balance.ts";
 import { providerAccounts, providerBalanceCredentials, providerSettings } from "../lib/provider-config.ts";
 import { createUpstreamFallback, type UpstreamFetch } from "../lib/upstream-fallback.ts";
@@ -15,7 +15,7 @@ function mockFetch(t: TestContext, implementation: UpstreamFetch) {
 }
 
 const windowFor = (balance: number) => ({ windows: [{ name: "余额", balance, aside: true }] });
-const authFor = (key: string) => async () => ({ type: "api", key });
+const authFor = (keyId: string) => async () => ({ type: "api", key: `advanced-provider:billing:${keyId}` });
 
 
 test("native usage is lazy and sums every normalized key with its own Bearer credentials", async (t) => {
@@ -45,7 +45,7 @@ test("native usage is lazy and sums every normalized key with its own Bearer cre
     headers: { "x-custom": "billing-header", authorization: "Bearer stale-header", "x-api-key": "stale-header", "api-key": "stale-header" } };
   const hooks = await plugin(client, { providers: { billing: config } });
   assert.equal(requests, 0, "registration must not fetch balance");
-  assert.deepEqual(await hooks.auth.usage(authFor(base.key)), windowFor(28.03));
+  assert.deepEqual(await hooks.auth.usage(authFor("pool")), windowFor(28.03));
   assert.equal(requests, 4);
   assert.deepEqual(credentials.sort(), ["Bearer configured-key", "Bearer configured-key", "Bearer second-key", "Bearer second-key"]);
 });
@@ -62,8 +62,8 @@ test("separate API key accounts receive isolated balance windows", async (t) => 
   ] } } };
   const hooks = await plugin(client, options);
   assert.equal(hooks.auth.provider, "billing");
-  assert.deepEqual(await hooks.auth.usage(authFor("account-a")), windowFor(8));
-  assert.deepEqual(await hooks.auth.usage(authFor("account-b")), windowFor(15));
+  assert.deepEqual(await hooks.auth.usage(authFor("key-1")), windowFor(8));
+  assert.deepEqual(await hooks.auth.usage(authFor("key-2")), windowFor(15));
 });
 
 test("balance modes accept legacy booleans and omit usage when disabled", async (t) => {
@@ -144,8 +144,8 @@ test("NewAPI isolates API key alias account identities and preserves JSON string
     { key: "model-b", cred: "checkin-b", balance_key: JSON.stringify({ key: "shared-token", user_id: "073" }) }];
   const options = { providers: { billing: { ...config, balance: "newapi", apiKey } } };
   const first = await plugin(client, options);
-  assert.deepEqual(await first.auth.usage(authFor("model-a")), windowFor(1));
-  assert.deepEqual(await first.auth.usage(authFor("model-b")), windowFor(2));
+  assert.deepEqual(await first.auth.usage(authFor("key-1")), windowFor(1));
+  assert.deepEqual(await first.auth.usage(authFor("key-2")), windowFor(2));
   assert.deepEqual(calls, [["shared-token", "42"], ["shared-token", "73"]]);
   const accounts = providerAccounts(options.providers.billing, base.id);
   assert.deepEqual(accounts.map(({ config: account }) => account.accountBalanceKey), apiKey.map(({ balance_key }) => balance_key));
@@ -248,8 +248,8 @@ test("NewAPI pool account balance strings override binding identities in native 
     { id: "pool-b", balance_key: JSON.stringify({ key: "shared-token", user_id: 73 }), keys: ["model-c"] },
   ] } } };
   const first = await plugin(client, options);
-  assert.deepEqual(await first.auth.usage(authFor("model-a")), windowFor(1));
-  assert.deepEqual(await first.auth.usage(authFor("model-c")), windowFor(1));
+  assert.deepEqual(await first.auth.usage(authFor("pool-a")), windowFor(1));
+  assert.deepEqual(await first.auth.usage(authFor("pool-b")), windowFor(1));
   assert.deepEqual(calls, [["shared-token", "42"], ["shared-token", "73"]]);
 });
 

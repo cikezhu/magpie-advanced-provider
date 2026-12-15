@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import plugin, { Provider02 } from "../autocompact.provider.ts";
+import plugin, { Provider02 } from "./runtime-fixture.ts";
 import { providerUsage } from "../lib/provider-balance.ts";
 import { providerSettings } from "../lib/provider-config.ts";
 
@@ -32,7 +32,7 @@ test("accounts without cred or balance_key fall back to the API key for balance"
   assert.deepEqual(await Provider02(client, options()), {});
   assert.equal(typeof first.auth.checkin, "function");
   assert.equal(typeof first.auth.usage, "function");
-  const bare = async () => ({ type: "api", key: "without-credentials" });
+  const bare = async () => ({ type: "api", key: "advanced-provider:partial:key-2" });
   assert.deepEqual(await first.auth.checkin(bare), { outcome: "ineligible", message: "此账号未配置签到凭据" });
   assert.deepEqual(await first.auth.usage(bare), { windows: [{ name: "余额", balance: 9, aside: true }] });
   assert.deepEqual(requests, [
@@ -40,7 +40,7 @@ test("accounts without cred or balance_key fall back to the API key for balance"
     ["/v1/dashboard/billing/usage", "Bearer without-credentials"],
   ]);
   requests.length = 0;
-  const withCredentials = async () => ({ type: "api", key: "with-credentials" });
+  const withCredentials = async () => ({ type: "api", key: "advanced-provider:partial:key-1" });
   assert.deepEqual(await first.auth.usage(withCredentials), { windows: [{ name: "余额", balance: 9, aside: true }] });
   assert.deepEqual(requests, [
     ["/v1/dashboard/billing/subscription", "Bearer balance-credential"],

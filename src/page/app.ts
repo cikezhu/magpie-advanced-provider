@@ -1,6 +1,4 @@
 (async function init() {
-  if (typeof magpie === "undefined") return;
-  await magpie.ready;
   const L = globalThis.AutocompactLogic;
   const { ID_RE, isObj, clone, getPath, setPath, renameKey, asList, mergedFor, validateAll } = L;
 
@@ -35,6 +33,23 @@
   const stash = new WeakMap<PageObject, PageDraft>();
   let errorSlots = new Map<string, HTMLSpanElement>();
   let renderVersion = 0;
+  let revision: string | undefined;
+  let saving = false;
+  const notices = h("div", { class: "stack config-notices" });
+  const portWarning = "pagePort 仅用于启动服务和连接插件，未写入私有配置。";
+
+  function renderNotices() {
+    const legacyLayers = [
+      ["全局", state.options.global] as const,
+      ...Object.entries(isObj(state.options.templates) ? state.options.templates : {}).map(([name, layer]) => [`模板 ${name}`, layer] as const),
+      ...Object.entries(isObj(state.options.providers) ? state.options.providers : {}).map(([name, layer]) => [`供应商 ${name}`, layer] as const),
+    ].filter(([, layer]) => isObj(layer) && layer.enableWebSocket === true).map(([name]) => name);
+    fill(notices,
+      Object.hasOwn(state.options, "pagePort") ? h("p", { class: "hint warn" }, portWarning) : null,
+      legacyLayers.length ? h("p", { class: "hint warn" }, `WebSocket 已停用，使用 HTTP/SSE。配置位置：${legacyLayers.join("、")}。`) : null,
+      !Object.keys(isObj(state.options.providers) ? state.options.providers : {}).length ? h("p", { class: "hint" }, "可在 JSON 源码中粘贴原配置并保存。") : null,
+      h("p", { class: "hint" }, "旧 Magpie 配置和凭据需自行清理。"));
+  }
 
   function showStatus(message: string, kind = "") {
     status.textContent = message;
@@ -69,19 +84,29 @@
     renderSidebar();
     const dirty = dirtyNow();
     if (telegramRows.length) {
-      const unavailable = dirty || state.errors.some((error) => error.scope === "global" && error.field === "telegramAccounts")
-        ? "请先保存配置" : pageToken && globalThis.AutocompactTelegramConfig.pagePort(state.options.pagePort) === loadedPort ? "" : reopenPage;
+      const unavailable = dirty || !revision || state.errors.some((error) => error.scope === "global" && error.field === "telegramAccounts")
+        ? "请先保存配置" : pageToken ? "" : reopenPage;
       for (const row of telegramRows) row.update(unavailable);
     }
-    saveButton.disabled = !dirty;
-    revertButton.disabled = !dirty;
+    saveButton.disabled = !revision || saving || !dirty;
+    revertButton.disabled = !revision || !dirty;
     migrateButton.hidden = !L.hasLegacyCheckinCredentials(state.options);
-    migrateButton.disabled = migrateButton.hidden;
+    migrateButton.disabled = !revision || saving || migrateButton.hidden;
+    renderNotices();
     if (!dirty && status.className === "") showStatus("");
   }
-  const dirtyNow = () => JSON.stringify(pruned(state.options)) !== state.saved;
+  const dirtyNow = () => {
+    if (!revision) return false;
+    let draft = state.options;
+    if (state.sel.kind === "json") {
+      try { draft = JSON.parse(state.jsonText); } catch { return true; }
+      if (!isObj(draft)) return true;
+    }
+    return Object.hasOwn(draft, "pagePort") || JSON.stringify(pruned(draft)) !== state.saved;
+  };
   function pruned(options: PageOptions) {
     const copy = clone(options);
+    delete copy.pagePort;
     if (isObj(copy.global) && !Object.keys(copy.global).length) delete copy.global;
     return copy;
   }
@@ -117,7 +142,7 @@
   function select(sel: PageSelection) {
     if (state.sel.kind === "json" && sel.kind !== "json" && !applyJson()) return;
     state.sel = sel;
-    if (sel.kind === "json") state.jsonText = JSON.stringify(pruned(state.options), null, 2);
+    if (sel.kind === "json") state.jsonText = JSON.stringify(state.options, null, 2);
     renderMain();
     touch();
     main.scrollTop = 0; window.scrollTo(0, 0);
@@ -442,8 +467,24 @@
 
   // ---------- Telegram 登录只在当前页面存活，不写入配置或草稿 ----------
   const pageToken = document.querySelector?.<HTMLMetaElement>('meta[name="page-token"]')?.content;
-  const reopenPage = "请从 Magpie 重新打开配置页";
-  let loadedPort: number;
+  const reopenPage = "配置页已失效，请刷新页面";
+  const connectionError = "无法连接配置服务，请刷新页面";
+
+  async function configRequest(action: "get" | "set", body: PageObject): Promise<{ options: PageOptions; revision: string }> {
+    if (!pageToken) throw new Error(reopenPage);
+    let response: Response;
+    let reply: unknown;
+    try {
+      response = await fetch(`api/config/${action}`, {
+        method: "POST", credentials: "omit", redirect: "error",
+        headers: { "Content-Type": "application/json", "X-Page-Token": pageToken }, body: JSON.stringify(body),
+      });
+      reply = await response.json();
+    } catch { throw new Error(connectionError); }
+    if (!response.ok) throw new Error(isObj(reply) && typeof reply.error === "string" ? reply.error : connectionError);
+    if (!isObj(reply) || !isObj(reply.options) || typeof reply.revision !== "string" || !reply.revision) throw new Error(connectionError);
+    return { options: reply.options, revision: reply.revision };
+  }
   type TelegramDraft = Omit<TelegramAccounts, "apiId"> & { apiId?: number };
   const telegramRows: { update(reason: string): void; pause(): void; stop(): void }[] = [];
   let refreshGlobalCredentials: (() => void) | undefined;
@@ -521,7 +562,7 @@
       const countdown = h("span", { class: "telegram-countdown" });
       fill(panel, h("img", { src: image, alt: "Telegram 登录二维码", width: 240, height: 240 }),
         h("div", { class: "stack" }, h("strong", {}, "Telegram → 设置 → 设备 → 连接桌面设备"),
-          h("p", {}, "用手机扫描二维码，仅授权你信任的宿主。"), countdown));
+          h("p", {}, "用手机扫描二维码，仅授权你信任的服务进程。"), countdown));
       notice.textContent = "等待扫码";
       const tick = () => {
         const left = expires - Date.now();
@@ -981,9 +1022,9 @@
           legacy ? h("option", { value: "legacy", selected: true, disabled: true }, "旧配置（请上传文件替换）") : null)) : null,
       custom ? h("div", { class: "stack" },
         h("label", { class: "inline" }, "上传签到文件", fileInput),
-        h("p", { class: "hint" }, "选择 .js / .mjs 文件会替换 source 并切换为模块代码；仅在浏览器读取，保存配置后由宿主执行。"),
+        h("p", { class: "hint" }, "选择 .js / .mjs 文件会替换 source 并切换为模块代码；仅在浏览器读取，保存配置后由独立服务执行。"),
         legacy ? h("p", { class: "hint warn" }, "当前配置仍引用旧本地模块，未修改时继续兼容。页面不再编辑文件路径，请上传文件替换，或切换到代码方式。") : null) : null,
-      custom ? h("p", { class: "hint warn" }, "仅运行你信任的代码：签到在 Magpie 宿主执行，不是沙箱，可访问凭据及宿主资源。配置页只做语法高亮，不导入或执行代码。") : null,
+      custom ? h("p", { class: "hint warn" }, "仅运行你信任的代码：签到在独立服务进程执行，不是沙箱，可访问凭据及服务用户的本机资源。能打开配置页的用户可读取密钥并配置签到代码。配置页只做语法高亮，不导入或执行代码。") : null,
       custom ? h("p", { class: "hint" }, "在全局 Telegram Accounts 扫码登录后，将账号或密钥池外层的 cred 设为对应账号 ID。脚本可通过 ctx.telegram 操作该个人账号，连接和等待回复都计入签到总超时。") : null,
       active ? h("p", { class: "hint" }, "签到凭据从每个 API key 配置的 cred 字段读取；同一供应商有账号填写 cred 时注册签到，未填写的账号不发起请求。预设需要填写对应账号的网页 refresh token、Cookie 或登录凭据。") : null,
       active && !preset ? field(ctx, { path: ["checkin", "refreshToken"], label: "刷新令牌（refreshToken）", wide: true,
@@ -1050,10 +1091,10 @@
       ] },
       { title: "供应商签到", desc: "选择签到方式，账号卡片里的 cred 随所选预设切换。", fields: [
         { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "签到策略可全局或按模板继承；签到凭据需通过每个 API key 对象的 cred 单独绑定，有凭据的账号参与签到。" },
-        B(["advancedAutoCheckin"], "高级自动签到服务", "开启后由插件后台签到，Magpie 的手动和自动签到入口不再可用。需配置签到方式和账号 cred。", { def: false, rerender: true }),
-        ...(advanced ? [{ type: "cron" as const, path: ["checkinCron"], label: "签到 Cron", def: L.checkinCron.defaultExpression, wide: true, hint: "点击各项选择时间，或直接填写五段表达式。按宿主本地时间执行，错过不补，失败不重试。" }] : []),
+        B(["advancedAutoCheckin"], "高级自动签到服务", "开启后由独立服务后台签到，退出 Magpie 后仍继续运行。Magpie 的手动和自动签到入口不再可用。需配置签到方式和账号 cred。", { def: false, rerender: true }),
+        ...(advanced ? [{ type: "cron" as const, path: ["checkinCron"], label: "签到 Cron", def: L.checkinCron.defaultExpression, wide: true, hint: "点击各项选择时间，或直接填写五段表达式。按服务进程本地时间执行，错过不补，失败不重试。" }] : []),
       ] },
-      ...(ctx.kind === "global" ? [{ title: "Telegram Accounts", desc: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在宿主本机。", fields: [
+      ...(ctx.kind === "global" ? [{ title: "Telegram Accounts", desc: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。代理使用服务进程的 ALL_PROXY、HTTPS_PROXY 或 HTTP_PROXY 设置（按此顺序）；修改后需重启服务。", fields: [
         { type: "telegramAccounts" as const, path: ["telegramAccounts"], label: "应用凭据与账号", wide: true },
       ] }] : []),
       { title: "账号与密钥", desc: "同一供应商下的每个 API key / 池注册为独立 Magpie auth 账号。", fields: [
@@ -1083,13 +1124,12 @@
         { type: "int", path: ["responses", "timeoutMs"], label: "单次尝试超时（ms）", min: 0, def: 25000, hint: "0 为不限。" },
         { type: "int", path: ["responses", "maxInputChars"], label: "历史前缀字符上限", min: 0, def: 2000000, hint: "0 为不限。" },
       ] },
-      { title: "搜索与传输", desc: "联网搜索与 WebSocket 能力声明。", collapsed: true, fields: [
+      { title: "搜索与传输", desc: "联网搜索能力；传输使用 HTTP/SSE，WebSocket 已停用。", collapsed: true, fields: [
         B(["enableSearch"], "通用搜索", "向 Magpie 注册搜索能力，支持 responses 和 anthropic。", { def: false, disabled: protocol === "chat" }),
         B(["enableAlphaSearch"], "Alpha 搜索", "仅 responses；宿主可能不转发，详见 README。", { def: false, disabled: responsesOnly() }),
-        B(["enableWebSocket"], "WebSocket 传输", "仅 responses；声明支持 WebSocket 传输。", { def: false, disabled: responsesOnly() }),
       ] },
       { title: "诊断与存储", desc: "诊断日志与对话状态目录。", collapsed: true, fields: [
-        B(["diagnostics"], "诊断日志", "将请求结构和压缩结果写入 Magpie 日志，由 Magpie 统一清理。不记录正文或凭据。", { def: false }),
+        B(["diagnostics"], "诊断日志", "将请求结构和压缩结果写入独立服务日志，不记录正文或凭据。显式启动时查看服务终端输出；自动启动不写入 Magpie 日志，排查时请手动运行 npm run service。", { def: false }),
         { type: "text", path: ["stateDir"], label: "状态目录", wide: true, hint: "存放对话状态，每个供应商需使用独立目录；同一供应商的后续账号自动使用子目录。留空使用默认位置。" },
       ] },
     ];
@@ -1146,6 +1186,7 @@
       : h("section", { class: "card", id: ids[index] }, head(s), body(s));
     fill(main, 
       h("div", { class: "page-head" }, h("div", {}, h("h2", {}, title), h("p", { class: "intro" }, intro)), h("div", { class: "actions" }, actions)),
+      notices,
       h("nav", { class: "jump", "aria-label": "页内导航" }, defs.map((s, index) => h("button", { type: "button", class: "chip-link", onclick: () => jump(index) }, s.title))),
       identityRow ? h("section", { class: "card" }, h("h3", {}, kind === "provider" ? "标识" : "名称"), h("div", { class: "grid" }, identityRow)) : null,
       defs.map(card));
@@ -1210,7 +1251,8 @@
     paint();
     fill(main,
       h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "JSON 源码"), h("p", { class: "intro" }, "直接编辑完整配置，仅支持严格 JSON（不含注释）。")),
-        h("div", { class: "actions" }, h("button", { type: "button", class: "secondary", onclick() { if (applyJson()) { state.jsonText = JSON.stringify(pruned(state.options), null, 2); area.value = state.jsonText; paint(); showStatus("已载入表单。"); touch(); } } }, "应用"))),
+        h("div", { class: "actions" }, h("button", { type: "button", class: "secondary", onclick() { if (applyJson()) { state.jsonText = JSON.stringify(state.options, null, 2); area.value = state.jsonText; paint(); showStatus("已载入表单。"); touch(); } } }, "应用"))),
+      notices,
       h("section", { class: "card" }, h("div", { class: "json-editor" }, pre, area)));
   }
   function applyJson() {
@@ -1240,6 +1282,7 @@
 
   // ---------- 保存 / 还原 ----------
   async function save() {
+    if (!revision || saving) return;
     if (state.sel.kind === "json" && !applyJson()) return;
     touch();
     if (state.errors.length) {
@@ -1249,29 +1292,39 @@
       if (kind !== "root" && state.sel.kind !== "json" && scopeOf(state.sel) !== first.scope) select(kind === "global" ? { kind } : { kind: kind as PageEntryKind, name });
       return;
     }
-    saveButton.disabled = true;
+    const payload = pruned(state.options);
+    const draft = JSON.stringify(state.options);
+    const jsonDraft = state.sel.kind === "json" ? state.jsonText : undefined;
+    const importedPort = Object.hasOwn(state.options, "pagePort");
+    saving = true;
+    touch();
     showStatus("正在保存…");
     try {
-      const payload = pruned(state.options);
-      const saved = await magpie.options.set(payload);
-      state.options = clone(saved ?? payload);
-      state.saved = JSON.stringify(pruned(state.options));
-      ensureSelection();
-      if (state.sel.kind === "json") state.jsonText = JSON.stringify(pruned(state.options), null, 2);
-      renderMain(); touch();
-      showStatus(globalThis.AutocompactTelegramConfig.pagePort(state.options.pagePort) === loadedPort
-        ? "已保存，重新加载插件后生效。" : `已保存，端口已更改。${reopenPage}。`, "ok");
+      const saved = await configRequest("set", { options: payload, revision });
+      revision = saved.revision;
+      state.saved = JSON.stringify(pruned(saved.options));
+      const edited = JSON.stringify(state.options) !== draft || (state.sel.kind === "json" && state.jsonText !== jsonDraft);
+      if (!edited) {
+        state.options = clone(saved.options);
+        ensureSelection();
+        if (state.sel.kind === "json") state.jsonText = JSON.stringify(pruned(state.options), null, 2);
+        renderMain();
+      }
+      showStatus(`已保存到私有配置，请重新加载 Magpie 插件后继续使用。${edited ? "当前新草稿尚未保存。" : ""}${importedPort ? portWarning : ""}`, "ok");
     } catch (error) {
       showStatus(`保存失败：${(error as Error).message ?? error}`, "error");
+    } finally {
+      saving = false;
       touch();
     }
   }
   async function migrateAndSave() {
+    if (!revision || saving) return;
     if (state.sel.kind === "json" && !applyJson()) return;
     try {
       const result = L.migrateLegacyCheckinCredentials(state.options);
       state.options = result.options;
-      if (state.sel.kind === "json") state.jsonText = JSON.stringify(pruned(state.options), null, 2);
+      if (state.sel.kind === "json") state.jsonText = JSON.stringify(state.options, null, 2);
       renderMain(); touch();
       showStatus(`已迁移 ${result.accounts} 个 API key 账号的签到凭据，正在保存…`);
       await save();
@@ -1292,13 +1345,14 @@
   addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); if (!saveButton.disabled) save(); } });
   addEventListener("beforeunload", (e) => { if (dirtyNow()) { e.preventDefault(); e.returnValue = ""; } });
   addEventListener("magpie-hide", () => { for (const row of telegramRows) row.pause(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) for (const row of telegramRows) row.pause(); });
   addEventListener("pagehide", () => { for (const row of telegramRows) row.stop(); });
   addEventListener("pageshow", (e) => { if (e.persisted) { renderMain(); touch(); } });
 
   try {
-    const loaded = await magpie.options.get();
-    state.options = isObj(loaded) ? clone(loaded) : {};
-    loadedPort = globalThis.AutocompactTelegramConfig.pagePort(state.options.pagePort);
+    const loaded = await configRequest("get", {});
+    state.options = clone(loaded.options);
+    revision = loaded.revision;
     state.saved = JSON.stringify(pruned(state.options));
   } catch (error) {
     showStatus(`读取配置失败：${(error as Error).message ?? error}`, "error");

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { configurations, providerSlot, type ProviderOptions } from "../lib/provider-plugin.ts";
+import { configurations, prepareRuntime, type ProviderOptions } from "../lib/provider-runtime.ts";
+import { accountModels } from "../lib/provider-plugin.ts";
 import { providerAccounts, type ModelConfig } from "../lib/provider-config.ts";
 import { presets } from "../lib/checkin/registry.ts";
 import { runInNewContext } from "node:vm";
@@ -24,13 +25,10 @@ const base = { baseURL: "https://example.test/v1", key: "k" };
 
 type TestOptions = ProviderOptions & { providers: Record<string, PageObject> };
 
-// 服务端是否接受该配置（所有槽位逐一加载）。
+// 只准备配置，不启动服务、发现请求或签到调度。
 async function serverAccepts(options: TestOptions) {
-  try {
-    const count = Object.keys(options.providers ?? {}).length;
-    for (let slot = 0; slot < Math.max(count, 1); slot++) await providerSlot(slot, {}, options);
-    return true;
-  } catch { return false; }
+  try { prepareRuntime(options); return true; }
+  catch { return false; }
 }
 
 const wrap = (provider: PageObject, extra: Pick<ProviderOptions, "global" | "templates"> = {}): TestOptions => ({ providers: { main: provider }, ...extra });
@@ -376,12 +374,42 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
   }
   const roots = Object.fromEntries(["sidebar", "main", "status", "save", "revert", "migrate"].map((id) => [id, new Element("div")]));
   let saved: TestOptions | undefined;
-  const sandbox = { URL, Node: Element, AutocompactLogic: L, AutocompactTelegramConfig: globalThis.AutocompactTelegramConfig, setTimeout, clearTimeout,
-    addEventListener() {}, window: { scrollTo() {}, location: { protocol: "http:" } }, ...runtime,
-    document: { querySelector: runtime?.fetch ? () => ({ content: "page-token-fixture" }) : undefined,
-      getElementById: (id: string) => roots[id], createElement: (tag: string) => new Element(tag), createTextNode: (text: string) => { const el = new Element("#text"); el.textContent = text; return el; } },
-    magpie: { ready: Promise.resolve(), options: { get: async () => options, set: async (value: TestOptions) => { saved = L.clone(value); return value; } } },
+  let version = 0, revision = "fixture-revision-0", staleNextSave = false;
+  const requests: { action: string; body: PageObject }[] = [];
+  const fetch = async (url: string, init: RequestInit = {}) => {
+    if (url.startsWith("api/config/")) {
+      assert.equal(init.method, "POST");
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.redirect, "error");
+      assert.equal(new Headers(init.headers).get("x-page-token"), "page-token-fixture");
+      const body = JSON.parse(String(init.body));
+      const action = url.slice("api/config/".length);
+      requests.push({ action, body });
+      if (action === "get") {
+        assert.deepEqual(body, {});
+        return runtime?.loadResponse ?? Response.json({ options: L.clone(options), revision });
+      }
+      assert.equal(action, "set");
+      assert.deepEqual(Object.keys(body).sort(), ["options", "revision"]);
+      if (runtime?.beforeSave) await runtime.beforeSave();
+      if (staleNextSave || body.revision !== revision) {
+        staleNextSave = false;
+        return Response.json({ error: "配置已被修改，请复制草稿后刷新页面" }, { status: 409 });
+      }
+      saved = L.clone(body.options);
+      revision = `fixture-revision-${++version}`;
+      return Response.json({ options: saved, revision });
+    }
+    if (runtime?.fetch) return runtime.fetch(url, init);
+    if (url === "api/telegram/status") return Response.json({ state: "empty" });
+    throw new Error(`unexpected request: ${url}`);
   };
+  const documentEvents: Record<string, () => void> = {};
+  const document = { hidden: false, querySelector: () => ({ content: "page-token-fixture" }),
+    addEventListener(name: string, callback: () => void) { documentEvents[name] = callback; },
+    getElementById: (id: string) => roots[id], createElement: (tag: string) => new Element(tag), createTextNode: (text: string) => { const el = new Element("#text"); el.textContent = text; return el; } };
+  const sandbox = { URL, Node: Element, AutocompactLogic: L, AutocompactTelegramConfig: globalThis.AutocompactTelegramConfig, setTimeout, clearTimeout,
+    addEventListener() {}, window: { scrollTo() {}, location: { protocol: "http:" } }, ...runtime, fetch, document };
   await runInNewContext(modelEditor, sandbox);
   await runInNewContext(app, sandbox);
   assert.doesNotMatch(roots.status.textContent, /初始化失败/);
@@ -390,7 +418,9 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
   const field = (label: string) => all().find((el) => el.children[0]?.className === "field-head" && el.children[0].children[0]?.textContent === label);
   const nav = (name: string) => all(roots.sidebar).find((el) => el.tag === "button" && el.children.some((child) => child.className === "nav-label" && child.textContent === name));
   const json = (): TestOptions => { nav("JSON 源码").fire("click"); return JSON.parse(all().find((el) => el.attrs.id === "json").value as string); };
-  return { roots, all, byLabel, field, nav, json, saved: () => saved };
+  return { roots, all, byLabel, field, nav, json, requests, saved: () => saved,
+    makeNextSaveStale() { staleNextSave = true; },
+    visibility(hidden: boolean) { document.hidden = hidden; documentEvents.visibilitychange?.(); } };
 }
 
 
@@ -847,8 +877,8 @@ const clickButton = (page: Awaited<ReturnType<typeof loadPage>>, text: string) =
   return button.fire("click");
 };
 
-test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON 往返不改 cred 或端口", async () => {
-  const options = { ...wrap({ ...base, key: { key: "k", cred: "personal" } }, { templates: { t: {} } }), pagePort: " 45001 " };
+test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON 往返不改 cred", async () => {
+  const options = wrap({ ...base, key: { key: "k", cred: "personal" } }, { templates: { t: {} } });
   const page = await loadPage(options);
   assert.equal(page.field("应用凭据与账号"), undefined);
   page.nav("t").fire("click");
@@ -889,13 +919,62 @@ test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON
   assert.deepEqual(page.saved(), options);
 });
 
-test("JSON 保存新服务端口后提示重开配置页", async () => {
+test("JSON 导入端口不会写入私有配置，成功保存更新 revision 并提示重载插件", async () => {
   const page = await loadPage({ providers: {} });
   page.nav("JSON 源码").fire("click");
   page.byLabel("JSON 源码").fire("input", JSON.stringify({ providers: {}, pagePort: " 45001 " }));
   await page.roots.save.fire("click");
-  assert.equal(page.saved().pagePort, " 45001 ");
-  assert.match(page.roots.status.textContent, /请从 Magpie 重新打开配置页/);
+  assert.deepEqual(page.saved(), { providers: {} });
+  assert.match(page.roots.status.textContent, /已保存到私有配置，请重新加载 Magpie 插件/);
+  assert.match(page.roots.status.textContent, /pagePort 仅用于启动服务和连接插件，未写入私有配置/);
+  page.byLabel("JSON 源码").fire("input", JSON.stringify({ providers: {}, global: { maxMessages: 10 } }));
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.requests.filter(request => request.action === "set").map(request => request.body.revision), ["fixture-revision-0", "fixture-revision-1"]);
+  assert.equal(page.saved().global.maxMessages, 10);
+});
+
+test("首次读取失败保持保存禁用，不把配置请求交给宿主", async () => {
+  const page = await loadPage({ providers: {} }, { loadResponse: new Response("unavailable", { status: 503 }) });
+  assert.match(page.roots.status.textContent, /读取配置失败：无法连接配置服务，请刷新页面/);
+  assert.equal(page.roots.save.disabled, true);
+  await page.roots.save.fire("click");
+  assert.equal(page.saved(), undefined);
+  assert.deepEqual(page.requests.map(request => request.action), ["get"]);
+});
+
+test("保存冲突保留当前 JSON 草稿和原 revision", async () => {
+  const page = await loadPage(wrap(base));
+  page.nav("JSON 源码").fire("click");
+  const draft = { ...wrap(base), global: { maxMessages: 20 } };
+  page.byLabel("JSON 源码").fire("input", JSON.stringify(draft));
+  page.makeNextSaveStale();
+  await page.roots.save.fire("click");
+  assert.equal(page.saved(), undefined);
+  assert.match(page.roots.status.textContent, /配置已被修改，请复制草稿后刷新页面/);
+  assert.deepEqual(JSON.parse(String(page.byLabel("JSON 源码").value)), draft);
+  assert.equal(page.roots.save.disabled, false);
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved(), draft);
+  assert.deepEqual(page.requests.filter(request => request.action === "set").map(request => request.body.revision), ["fixture-revision-0", "fixture-revision-0"]);
+});
+
+test("保存期间编辑保留新草稿，阻止重复提交并以已提交快照还原", async () => {
+  const gate = Promise.withResolvers<void>();
+  const page = await loadPage(wrap(base), { beforeSave: () => gate.promise });
+  const name = () => page.field("显示名称").children.find(element => element.tag === "input");
+  name().fire("input", "saved name");
+  const pending = page.roots.save.fire("click");
+  await page.roots.save.fire("click");
+  name().fire("input", "new draft");
+  gate.resolve();
+  await pending;
+  assert.equal(page.requests.filter(request => request.action === "set").length, 1);
+  assert.equal(page.saved().providers.main.name, "saved name");
+  assert.equal(name().value, "new draft");
+  assert.match(page.roots.status.textContent, /当前新草稿尚未保存/);
+  assert.equal(page.roots.save.disabled, false);
+  await page.roots.revert.fire("click");
+  assert.equal(name().value, "saved name");
 });
 
 test("Telegram 非法 JSON 结构可见且不重写，经明确重置后才可保存", async () => {
@@ -995,6 +1074,7 @@ test("宿主隐藏配置页或编辑表单时取消迟到的扫码任务，不�
   const next = clickButton(page, "重新扫码");
   start.resolve(Response.json({ state: "starting", flowId: "active-flow" }));
   await next;
+  page.visibility(true);
   page.byLabel("Telegram 账号 1 ID").fire("input", "other");
   assert.deepEqual(cancelled, [{ flowId: "late-flow" }, { flowId: "active-flow" }]);
   assert.match(page.roots.main.textContent, /请先保存配置/);
@@ -1004,7 +1084,7 @@ test("宿主隐藏配置页或编辑表单时取消迟到的扫码任务，不�
   const stale = clickButton(page, "重新扫码");
   start.resolve(Response.json({ error: "forbidden" }, { status: 403 }));
   await stale;
-  assert.match(page.roots.main.textContent, /请从 Magpie 重新打开配置页/);
+  assert.match(page.roots.main.textContent, /配置页已失效，请刷新页面/);
   assert.doesNotMatch(page.roots.main.textContent, /forbidden/);
 });
 
@@ -1352,7 +1432,7 @@ test("插件图标引用随包发布的 logo.svg", () => {
 
 // ---------- 手动模型元数据与 pi catalog ----------
 import { CATALOG_URL, LEVELS, enrichModels } from "../lib/model-metadata.ts";
-import { accountModels, providerSettings } from "../lib/provider-config.ts";
+import { providerSettings } from "../lib/provider-config.ts";
 
 const catalog = {
   openai: {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { HostConfig } from "../lib/provider-plugin.ts";
-import plugin from "../autocompact.provider.ts";
+import plugin from "./runtime-fixture.ts";
 import { providerUsage } from "../lib/provider-balance.ts";
 
 type RecordedRequest = { url: string; key?: string | null; userId?: string | null };
@@ -149,7 +149,7 @@ test("multiple independent accounts each fetch their own models", async (t) => {
 
   // 首个账号的 models 进入供应商声明；第二个账号独立获取自己的 models
   assert.deepEqual(Object.keys(cfg.provider.service.models), ["model-a"]);
-  const second = await hooks.provider.models({ models: cfg.provider.service.models }, { auth: { key: "account-2-key" } });
+  const second = await hooks.provider.models({ models: cfg.provider.service.models }, { auth: { key: "advanced-provider:service:account2" } });
   assert.deepEqual(Object.keys(second), ["model-b"]);
 
   // 验证每个账号只用自己的 key

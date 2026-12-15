@@ -50,6 +50,7 @@ export class CheckinScheduler {
   private readonly jobs;
   private readonly controller = new AbortController();
   private timer?: NodeJS.Timeout;
+  private readonly active = new Set<Promise<void>>();
 
   constructor(jobs: readonly ScheduledCheckin[]) {
     this.jobs = jobs.map(prepare);
@@ -77,6 +78,13 @@ export class CheckinScheduler {
     const due = this.jobs.filter((job) => job.matches(date));
     if (!due.length) return;
     const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(minuteMs - now % minuteMs)]);
-    await Promise.all(due.map((job) => job.run(minute, signal)));
+    const task = Promise.all(due.map((job) => job.run(minute, signal))).then(() => {});
+    this.active.add(task);
+    try { await task; } finally { this.active.delete(task); }
+  }
+
+  async close(): Promise<void> {
+    this.stop();
+    await Promise.allSettled(this.active);
   }
 }

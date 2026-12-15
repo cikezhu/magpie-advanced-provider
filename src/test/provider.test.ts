@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { before, after, test } from "node:test";
-import plugin, { Provider02, Provider03, clearFaviconCache } from "../autocompact.provider.ts";
+import plugin, { Provider02, Provider03 } from "./runtime-fixture.ts";
+import { configurations, clearFaviconCache } from "../lib/provider-runtime.ts";
 import { apiBase, providerAccounts, providerSettings, accountHeaders } from "../lib/provider-config.ts";
-import { configurations, type HostConfig, type HostInput } from "../lib/provider-plugin.ts";
+import { type HostConfig, type HostInput } from "../lib/provider-plugin.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { UpstreamInit } from "../lib/upstream-fallback.ts";
 
-type AuthWrite = Parameters<HostInput["client"]["auth"]["set"]>[0];
+type AuthWrite = Parameters<NonNullable<NonNullable<NonNullable<HostInput["client"]>["auth"]>["set"]>>[0];
 type MockInit = UpstreamInit & { headers?: Headers };
 
 const inputs = { baseURL: "https://a.example/v1/" };
@@ -74,7 +75,7 @@ test("Agent headers pass through and configured headers override in global-templ
     providers: { test: { templates: ["base"], baseURL: inputs.baseURL, key: "configured-key", models: ["test"],
       headers: { "x-layer": "provider", "x-provider": "provider" } } } });
   const loader = await hooks.auth.loader();
-  const response = await loader.fetch("https://a.example/v1/models", { headers: { "x-agent": "agent", "x-layer": "agent" } });
+  const response = await loader.fetch(loader.baseURL + "/models", { headers: { "x-agent": "agent", "x-layer": "agent" } });
   assert.equal(response.status, 200);
   assert.equal(requests[0].headers.get("x-agent"), "agent");
   assert.equal(requests[0].headers.get("x-global"), "global");
@@ -107,14 +108,15 @@ test("configured providers expose no login methods and ignore old account form m
   const cfg: HostConfig = {}; await hooks.config(cfg);
   assert.equal(cfg.provider.configured.name, "configured");
   assert.equal(cfg.provider.configured.models["model-a"].tool_call, true);
-  const loader = await hooks.auth.loader(async () => ({ type: "api", key: "configured-key" }));
-  assert.equal(loader.baseURL, "https://a.example/v1");
+  const loader = await hooks.auth.loader(async () => ({ type: "api", key: "advanced-provider:configured:key-1" }));
+  assert.equal(loader.baseURL, cfg.provider.configured.api);
+  assert.match(loader.baseURL, /^http:\/\/127\.0\.0\.1:\d+\/internal\/providers\/configured\/v1$/);
   const models = await hooks.provider.models({ models: cfg.provider.configured.models }, { auth: {
-    key: "configured-key", metadata: { autocompact: { baseURL: "https://stale.example/v1", models: ["stale-model"] } },
+    key: "advanced-provider:configured:key-1", metadata: { autocompact: { baseURL: "https://stale.example/v1", models: ["stale-model"] } },
   } });
   assert.deepEqual(Object.keys(models), ["model-a"]);
   assert.equal((await loader.fetch("https://stale.example/v1/responses")).status, 400);
-  assert.equal((await loader.fetch("https://a.example/v1evil/responses")).status, 400);
+  assert.equal((await loader.fetch(loader.baseURL + "evil/responses")).status, 400);
 });
 
 test("non-Responses providers select native SDKs without login or retired compression modes", async () => {
@@ -196,8 +198,7 @@ test("icon, enableWebSocket and enableSearch register provider capabilities", as
     const cfg: HostConfig = {}; await hooks.config(cfg);
     const provider = cfg.provider[config.id];
     if (config.icon) assert.equal(provider.icon, config.icon);
-    if (config.enableWebSocket) assert.equal(provider.webSocket, true);
-    else assert.equal(provider.webSocket, undefined);
+    assert.equal(Object.hasOwn(provider, "webSocket"), false);
     if (config.enableSearch || config.enableAlphaSearch) assert.equal(provider.searches, true);
     else assert.equal(provider.searches, false);
   }
@@ -350,9 +351,9 @@ test("multiple explicit providers register independent native hooks and configur
   assert.equal(a.auth.provider, "first"); assert.equal(b.auth.provider, "second");
   const cfg: HostConfig = {}; await a.config(cfg); await b.config(cfg);
   assert.deepEqual(Object.keys(cfg.provider), ["first", "second"]);
-  assert.deepEqual(saved.map((v) => [v.path.id, v.body.key]), [["first", "first-key"], ["second", "second-key"]]);
+  assert.deepEqual(saved.map((v) => [v.path.id, v.body.key]), [["first", "advanced-provider:first:key-1"], ["second", "advanced-provider:second:key-1"]]);
   assert.doesNotMatch(JSON.stringify(cfg), /first-key|second-key/);
-  assert.equal((await b.auth.loader(async () => null)).baseURL, "https://second.example/v1");
+  assert.equal((await b.auth.loader(async () => null)).baseURL, cfg.provider.second.api);
 });
 
 test("each API key entry registers as one auth account of the same Magpie provider", async () => {
@@ -365,7 +366,7 @@ test("each API key entry registers as one auth account of the same Magpie provid
   assert.deepEqual(await Provider03(input, options), {});
   const cfg: HostConfig = {}; await hooks.config(cfg);
   assert.deepEqual(saved.map(({ path, body }) => [path.id, body.key, body.accountId]), [
-    ["main", "first-key", "main (key-1)"], ["main#key-2", "second-key", "main (key-2)"], ["main#pool1", "pool-a", "Pool One"],
+    ["main", "advanced-provider:main:key-1", "main (key-1)"], ["main#key-2", "advanced-provider:main:key-2", "main (key-2)"], ["main#pool1", "advanced-provider:main:pool1", "Pool One"],
   ]);
   assert.deepEqual(Object.keys(cfg.provider), ["main"]);
   assert.equal(cfg.provider.main.name, "main");
@@ -417,7 +418,7 @@ test("omitted models are discovered at startup and refreshed when Magpie request
   const cfg: HostConfig = {}; await hooks.config(cfg);
   assert.deepEqual(Object.keys(cfg.provider.autocompact.models), ["a", "b"]);
   const models = await hooks.provider.models({ models: {} });
-  assert.equal(models.a.api.url, "https://example.com/v1");
+  assert.equal(models.a.api.url, (await hooks.auth.loader()).baseURL);
   assert.equal(calls, 2);
 });
 
@@ -438,7 +439,7 @@ test("each key account discovers its own models and manual models filter by key 
   const hooks = await plugin(client, options);
   const cfg: HostConfig = {}; await hooks.config(cfg);
   assert.deepEqual(Object.keys(cfg.provider.service.models), ["model-a"]);
-  const beta = await hooks.provider.models({ models: cfg.provider.service.models }, { auth: { key: "beta-key" } });
+  const beta = await hooks.provider.models({ models: cfg.provider.service.models }, { auth: { key: "advanced-provider:service:beta" } });
   assert.deepEqual(Object.keys(beta), ["model-b"]);
   assert.deepEqual(requests.map(([, key]) => key), ["Bearer alpha-key", "Bearer beta-key"]);
 
@@ -448,8 +449,8 @@ test("each key account discovers its own models and manual models filter by key 
   const manualHooks = await plugin(client, manual);
   const manualCfg: HostConfig = {}; await manualHooks.config(manualCfg);
   assert.deepEqual(Object.keys(manualCfg.provider.service.models), ["shared", "onlyAlpha", "onlyBeta"]);
-  assert.deepEqual(Object.keys(await manualHooks.provider.models({ models: manualCfg.provider.service.models }, { auth: { key: "alpha-key" } })), ["shared", "onlyAlpha"]);
-  assert.deepEqual(Object.keys(await manualHooks.provider.models({ models: manualCfg.provider.service.models }, { auth: { key: "beta-key" } })), ["shared", "onlyBeta"]);
+  assert.deepEqual(Object.keys(await manualHooks.provider.models({ models: manualCfg.provider.service.models }, { auth: { key: "advanced-provider:service:alpha" } })), ["shared", "onlyAlpha"]);
+  assert.deepEqual(Object.keys(await manualHooks.provider.models({ models: manualCfg.provider.service.models }, { auth: { key: "advanced-provider:service:beta" } })), ["shared", "onlyBeta"]);
 });
 
 test("model discovery retries with configured credentials and treats an unknown stored key as no account", async (t) => {
@@ -467,7 +468,7 @@ test("model discovery retries with configured credentials and treats an unknown 
   const cfg: HostConfig = {}; await assert.rejects(hooks.config(cfg), /HTTP 503/);
   assert.equal(calls, 1);
   assert.deepEqual(cfg.provider.autocompact.models, {});
-  const args = { auth: { type: "api", key: "configured-key" } };
+  const args = { auth: { type: "api", key: "advanced-provider:autocompact:key-1" } };
   assert.equal((await hooks.provider.models({ models: {} }, args)).available.api.id, "available");
   assert.equal(calls, 2);
   assert.deepEqual(await hooks.provider.models({ models: {} }, { auth: { type: "api", key: "stale-login-key" } }), {});
@@ -482,7 +483,7 @@ test("failed startup discovery preserves registration, reports the failure reaso
   const config = { baseURL: "https://example.com/v1", maxTurns: 3, key: "key" };
   const hooks = await plugin.server({ client: { auth: { set: async () => {} } } }, { providers: { autocompact: config } });
   const cfg: HostConfig = {};
-  await assert.rejects(hooks.config(cfg), /至少填写一个模型/);
+  await assert.rejects(hooks.config(cfg), /\/models 未返回可用模型/);
   assert.ok(cfg.provider.autocompact);
   // A dropped connection names its network code, never the upstream's message.
   reply = async () => { throw Object.assign(new Error("fetch failed"), { cause: Object.assign(new Error("secret host detail"), { code: "ECONNRESET" }) }); };
@@ -526,7 +527,7 @@ test("image models use Images API alongside Responses models on discovery and re
   data.push({ id: "new-model", type: "image" });
   const models = await hooks.provider.models(cfg.provider.custom);
   for (const id of ["canvas", "art", "openai/gpt-image-2", "new-model"]) {
-    assert.equal(models[id].api.npm, "@ai-sdk/openai-compatible");
+    assert.equal(models[id].api.npm, "@ai-sdk/openai");
     assert.deepEqual(models[id].capabilities.output, { image: true });
   }
   assert.equal(models.vision.api.npm, "@ai-sdk/openai");
@@ -561,7 +562,7 @@ test("image edits retain multipart bytes, query and headers across Chat upstream
   const form = new FormData();
   form.set("model", "gpt-image-1");
   form.set("image", new Blob([Uint8Array.of(0, 255, 128, 1)], { type: "image/png" }), "input.png");
-  const req = new Request(inputs.baseURL + "images/edits?version=1", { method: "POST", body: form });
+  const req = new Request(loader.baseURL + "/images/edits?version=1", { method: "POST", body: form });
   const bytes = Buffer.from(await req.clone().arrayBuffer());
   const response = await loader.fetch(req);
   assert.equal((await response.json()).data[0].b64_json, "AQI=");
@@ -571,8 +572,8 @@ test("image edits retain multipart bytes, query and headers across Chat upstream
     assert.equal(entry.headers.get("content-type"), req.headers.get("content-type"));
     assert.deepEqual(entry.bytes, bytes);
   }
-  assert.equal((await loader.fetch(inputs.baseURL + "images/generations")).status, 405);
-  assert.equal((await loader.fetch(inputs.baseURL + "images/other", { method: "POST" })).status, 400);
+  assert.equal((await loader.fetch(loader.baseURL + "/images/generations")).status, 405);
+  assert.equal((await loader.fetch(loader.baseURL + "/images/other", { method: "POST" })).status, 400);
   assert.equal(seen.length, 2);
 });
 
@@ -612,7 +613,7 @@ test("the registered provider loader relays native alpha search with configured 
   const cfg: HostConfig = {}; await hooks.config(cfg); assert.equal(cfg.provider.native.searches, true);
   const loader = await hooks.auth.loader();
   const raw = '{ "id":"keep-id", "model":"test", "commands":{"open":[{"ref_id":"https://example.com"}]}, "extra":true }';
-  const response = await loader.fetch("https://a.example/v1/alpha/search", {
+  const response = await loader.fetch(loader.baseURL + "/alpha/search", {
     method: "POST", headers: { "content-type": "application/json", authorization: "Bearer stale-key", "x-openai-actor-authorization": "gateway-only" }, body: raw,
   });
   assert.equal(response.status, 200); assert.equal(await response.text(), answer);

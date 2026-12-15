@@ -1,10 +1,10 @@
-import { providerSlot, clearFaviconCache, type HostInput, type ProviderOptions } from "./lib/provider-plugin.ts";
+import { providerSlot, type HostInput } from "./lib/provider-plugin.ts";
 
 // Use function exports: default {server} makes Magpie ignore all other exports.
 // Each distinct exported function registers one native Magpie Provider.
 // Unused slots return empty hooks; no files are generated at runtime.
 function slot(index: number) {
-  return (input: HostInput, options?: ProviderOptions) => providerSlot(index, input, options);
+  return (input: HostInput, options?: { pagePort?: unknown; _pageServicePort?: unknown }) => providerSlot(index, input, options);
 }
 
 const primary = slot(0);
@@ -72,6 +72,3 @@ export const Provider61 = slot(60);
 export const Provider62 = slot(61);
 export const Provider63 = slot(62);
 export const Provider64 = slot(63);
-
-// Export for testing
-export { clearFaviconCache };

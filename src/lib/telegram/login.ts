@@ -96,7 +96,7 @@ export class TelegramLogins {
   private account(binding: TelegramBinding, expected?: Account) {
     const account = this.accounts.get(binding?.id);
     if (!account || (expected && account !== expected) || account.binding.apiId !== binding.apiId || account.binding.apiHash !== binding.apiHash)
-      throw new LoginError(403, "Telegram 账号配置已失效，请从 Magpie 重新打开配置页");
+      throw new LoginError(403, "Telegram 账号配置已失效，请刷新配置页");
     return account;
   }
 

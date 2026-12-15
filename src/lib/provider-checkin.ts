@@ -11,6 +11,7 @@ import type { JsonObject } from "./types.ts";
 
 type ScriptCheckin = (ctx: CheckinContext) => unknown;
 type Handler = CheckinPreset | ScriptCheckin;
+export type ProviderCheckin = (getAuth?: unknown, provider?: unknown) => Promise<CheckinResult>;
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const AsyncFunction: new (name: string, body: string) => ScriptCheckin = Object.getPrototypeOf(async function () {}).constructor;

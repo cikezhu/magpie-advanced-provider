@@ -398,14 +398,3 @@ export function providerSettings(raw: JsonObject, id: string) {
     config: { ...policyConfig, ...(_key === undefined ? {} : { key: _key }) }, protocol, npm };
 }
 
-export function accountModels(settings: { models: ModelMap; baseURL: string; npm?: string }, id: string) {
-  return Object.fromEntries(Object.entries(settings.models).map(([key, m]) => [key, {
-    id: key, providerID: id, name: m.name,
-    api: { id: m.id ?? key, url: settings.baseURL, npm: m.provider?.npm ?? settings.npm ?? "@ai-sdk/openai" },
-    cost: m.cost ?? { input: 0, output: 0 }, limit: { context: 0, output: 0, ...m.limit },
-    options: m.options ?? {}, headers: m.headers ?? {}, variants: m.variants ?? {},
-    capabilities: { temperature: m.temperature ?? true, reasoning: m.reasoning ?? false, attachment: m.attachment ?? false, toolcall: m.tool_call,
-      input: Object.fromEntries((m.modalities?.input ?? ["text"]).map((v) => [v, true])),
-      output: Object.fromEntries((m.modalities?.output ?? ["text"]).map((v) => [v, true])) },
-  }]));
-}

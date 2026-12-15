@@ -3,7 +3,8 @@ import { test } from "node:test";
 import type { HostConfig } from "../lib/provider-plugin.ts";
 import { createCatalogLoader, enrichModels } from "../lib/model-metadata.ts";
 import { modelMap, PROTOCOLS } from "../lib/provider-config.ts";
-import plugin, { clearFaviconCache } from "../autocompact.provider.ts";
+import plugin from "./runtime-fixture.ts";
+import { clearFaviconCache } from "../lib/provider-runtime.ts";
 
 const source = { id: "reasoner", name: "Reasoner", api: "openai-responses", provider: "openai",
   baseUrl: "https://api.openai.com/v1", reasoning: true, input: ["text", "image"],
@@ -97,7 +98,7 @@ test("array and discovered models expose the same native metadata while object c
     const hooks = await plugin.server(client, { providers: { custom: { baseURL: "https://custom.example/v1", key: "provider-key", models, protocol } } });
     // Models hooks also work before the host's config hook has been called.
     const exposed = await hooks.provider.models({ models: {} });
-    assert.equal(exposed.reasoner.api.id, "reasoner"); assert.equal(exposed.reasoner.api.url, "https://custom.example/v1");
+    assert.equal(exposed.reasoner.api.id, "reasoner"); assert.equal(exposed.reasoner.api.url, (await hooks.auth.loader()).baseURL);
     assert.equal(exposed.reasoner.api.npm, PROTOCOLS[protocol].npm);
     assert.equal(exposed.reasoner.capabilities.temperature, false);
     assert.equal(exposed.reasoner.capabilities.input.image, true);

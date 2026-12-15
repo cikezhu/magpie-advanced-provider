@@ -1,0 +1,598 @@
+import { join } from "node:path";
+import "../page/checkin-cron.ts";
+import "../../page/telegram-config.js";
+import { providerSettings, balanceStyle, providerBalanceCredentials, hasCheckinCredential, modelMap, providerBaseURLs, accountHeaders, providerCredentials, providerAccounts, resolveSummaryProvider, protocolOf } from "./provider-config.ts";
+import type { ModelConfig, ModelMap, ProviderAccount, ProviderConfig } from "./provider-config.ts";
+import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallback.ts";
+import { createSessionTransport, type SessionTransport } from "./session-transport.ts";
+import { enrichModels, loadModelCatalog } from "./model-metadata.ts";
+import { providerUsage, type ProviderUsage } from "./provider-balance.ts";
+import { createProviderCheckin, type ProviderCheckin } from "./provider-checkin.ts";
+import { cleanHeaders, modelHeader, type ProviderDescriptor } from "./service-contract.ts";
+import type { TelegramBinding } from "./telegram/client.ts";
+import { presets } from "./checkin/registry.ts";
+import { CheckinScheduler, type ScheduledCheckin } from "./checkin/scheduler.ts";
+import { failureCode } from "./diagnostics.ts";
+import type { CheckinResult } from "./checkin/types.ts";
+import type { JsonObject, Protocol } from "./types.ts";
+
+const checkinCron = globalThis.AutocompactCheckinCron;
+
+export interface ProviderOptions extends JsonObject {
+  global?: JsonObject;
+  templates?: JsonObject;
+  providers?: JsonObject;
+}
+
+type NamedConfig = ProviderConfig & { id: string };
+
+const faviconCache = new Map<string, string>();
+export function clearFaviconCache() {
+  faviconCache.clear();
+}
+
+function htmlAttributes(tag: string) {
+  const attributes: Record<string, string> = {};
+  for (const match of tag.matchAll(/([^\s=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+    attributes[match[1].toLowerCase()] = (match[2] ?? match[3] ?? match[4]).replace(/&amp;/gi, "&");
+  }
+  return attributes;
+}
+
+async function faviconHTML(response: Response) {
+  if (!response.ok || !/^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
+    await response.body?.cancel();
+    return "";
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let html = "", size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return html + decoder.decode();
+      size += value.byteLength;
+      if (size > 256 * 1024) return "";
+      html += decoder.decode(value, { stream: true });
+    }
+  } finally { await reader.cancel(); }
+}
+
+async function discoverFavicon(baseURL: string, config: ProviderConfig) {
+  const origin = new URL(baseURL).origin;
+  // Keep relaxed TLS/protocol probes separate from normally verified requests.
+  const cacheKey = JSON.stringify([origin, config.http1Only === true, config.rejectUnauthorized !== false]);
+  if (faviconCache.has(cacheKey)) return faviconCache.get(cacheKey);
+  const requestOptions = {
+    signal: AbortSignal.timeout(5000), credentials: "omit" as const,
+    ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
+    ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
+  };
+  // Never use API auth headers for public site discovery, including CDN icons.
+  const probe = async (url: string) => {
+    try {
+      const response = await fetch(url, requestOptions);
+      const isImage = response.ok && /^image\//i.test(response.headers.get("content-type") ?? "");
+      await response.body?.cancel();
+      return isImage ? url : null;
+    } catch { return null; }
+  };
+  try {
+    // GET also works on sites that reject HEAD. A 200 HTML SPA fallback is not an icon.
+    let icon = await probe(new URL("/favicon.ico", origin).href);
+    if (!icon) {
+      const response = await fetch(new URL("/", origin), requestOptions);
+      const html = (await faviconHTML(response)).replace(/<!--[\s\S]*?-->/g, "");
+      let documentURL = response.url || origin + "/";
+      const base = html.match(/<base\b[^>]*>/i);
+      if (base) {
+        try { documentURL = new URL(htmlAttributes(base[0]).href, documentURL).href; } catch { /* Ignore invalid base tags. */ }
+      }
+      const candidates = new Set<string>();
+      for (const link of html.matchAll(/<link\b[^>]*>/gi)) {
+        const attributes = htmlAttributes(link[0]);
+        if (!attributes.rel?.toLowerCase().split(/\s+/).some((rel) => rel === "icon" || rel === "apple-touch-icon") || !attributes.href) continue;
+        try {
+          const url = new URL(attributes.href, documentURL);
+          if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) candidates.add(url.href);
+        } catch { /* Ignore malformed icon URLs. */ }
+        if (candidates.size >= 6) break;
+      }
+      for (const url of candidates) { icon = await probe(url); if (icon) break; }
+    }
+    if (icon) faviconCache.set(cacheKey, icon);
+    return icon;
+  } catch { return null; }
+}
+
+// Magpie requires one module export per auth/provider hook pair.
+export const MAX_PROVIDERS = 64;
+
+function mergeConfig(target: JsonObject, source: JsonObject): JsonObject {
+  for (const [key, value] of Object.entries(source)) {
+    if (value && typeof value === "object" && !Array.isArray(value)
+      && target[key] && typeof target[key] === "object" && !Array.isArray(target[key])) {
+      target[key] = mergeConfig({ ...target[key] }, value);
+    } else target[key] = value;
+  }
+  return target;
+}
+
+function migrateCheckinCredentials(config: NamedConfig, id: string): NamedConfig {
+  const checkin: JsonObject | false | undefined = config.checkin;
+  if (!checkin || typeof checkin !== "object" || Array.isArray(checkin)
+    || (!Object.hasOwn(checkin, "credential") && !Object.hasOwn(checkin, "credentials"))) return config;
+
+  const credentials = Object.hasOwn(checkin, "credentials") ? Array.isArray(checkin.credentials)
+    ? checkin.credentials.map((value) => typeof value === "string" ? value.trim() : value) : null
+    : typeof checkin.credential === "string" ? [checkin.credential] : null;
+  if (!Array.isArray(credentials) || !credentials.length
+    || credentials.some((value) => typeof value !== "string" || !value.trim())) {
+    throw new Error(`${id}.checkin.credential(s) 无法迁移：请提供有效的签到凭据`);
+  }
+
+  const source = config.key ?? config.apiKey;
+  const entries = Array.isArray(source) ? source : source === undefined ? [] : [source];
+  if (!entries.length) throw new Error(`${id}.checkin.credential(s) 无法迁移：请先配置 API key`);
+  const needsMigration = entries.some((entry) => typeof entry === "string" || !entry || typeof entry !== "object" || entry.cred === undefined);
+  if (needsMigration && credentials.length > 1 && credentials.length !== entries.length) {
+    throw new Error(`${id}.checkin.credentials 数量必须为 1 或与 API key 账号数量一致，才能自动迁移`);
+  }
+  const migratedEntries = entries.map((entry, index) => {
+    const credential = credentials.length === 1 ? credentials[0] : credentials[index];
+    if (typeof entry === "string") return { key: entry, cred: credential };
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+    return entry.cred === undefined ? { ...entry, cred: credential } : entry;
+  });
+  const key = Array.isArray(source) ? migratedEntries : migratedEntries[0];
+  const migratedCheckin = { ...checkin };
+  delete migratedCheckin.credential;
+  delete migratedCheckin.credentials;
+  return { ...config, key, ...(config.apiKey === undefined ? {} : { apiKey: key }), checkin: migratedCheckin as ProviderConfig["checkin"] };
+}
+
+export function configurations(options: ProviderOptions = {}): NamedConfig[] {
+  return mergeProviders(options);
+}
+
+function mergeProviders(options: ProviderOptions, expanded?: Map<string, ProviderAccount[]>): NamedConfig[] {
+  if (Object.hasOwn(options, "provider")) throw new Error("顶层 provider 配置已移除，请迁移到 providers: { \"供应商 ID\": { ... } }");
+  const defaults = options.global ?? {};
+  if (typeof defaults !== "object" || Array.isArray(defaults)) throw new Error("global 必须是配置对象");
+  const { telegramAccounts, ...global } = defaults;
+  const problem = globalThis.AutocompactTelegramConfig.problem(telegramAccounts);
+  if (problem) throw new Error(problem);
+  const rejectTelegram = (layer: JsonObject) => {
+    if (Object.hasOwn(layer, "telegramAccounts")) throw new Error("telegramAccounts 只能配置在 global");
+  };
+  rejectTelegram(options);
+  const rejectStandaloneBalanceKey = (config: JsonObject, path: string) => {
+    if (Object.hasOwn(config, "balance_key")) throw new Error(`${path}.balance_key 已移除，请移入 API key 账号对象，与 cred 同级，值为令牌或 JSON 字符串`);
+  };
+  function validateSchedule(config: JsonObject, path: string): void {
+    if (config.advancedAutoCheckin !== undefined && typeof config.advancedAutoCheckin !== "boolean") throw new Error(`${path}.advancedAutoCheckin 必须是布尔值`);
+    if (config.checkinCron !== undefined && !checkinCron.compile(config.checkinCron)) throw new Error(`${path}.checkinCron ${checkinCron.invalidMessage}`);
+  }
+  rejectStandaloneBalanceKey(global, "global");
+  validateSchedule(global, "global");
+  const templates = options.templates ?? {};
+  if (!templates || typeof templates !== "object" || Array.isArray(templates)) throw new Error("templates 必须是以模板 ID 为键的对象");
+  for (const [name, template] of Object.entries(templates)) {
+    if (!name.trim()) throw new Error("template ID 不能为空");
+    if (!template || typeof template !== "object" || Array.isArray(template)) throw new Error(`模板 ${name} 必须是配置对象`);
+    rejectTelegram(template);
+    rejectStandaloneBalanceKey(template, `templates.${name}`);
+    validateSchedule(template, `templates.${name}`);
+  }
+  if (options.providers !== undefined) {
+    if (!options.providers || typeof options.providers !== "object" || Array.isArray(options.providers)) throw new Error("providers 必须是以供应商 ID 为键的对象");
+    const entries = Object.entries(options.providers);
+    const providers: NamedConfig[] = [];
+    for (const [id, config] of entries) {
+      if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("每个 provider 必须是配置对象");
+      rejectTelegram(config);
+      rejectStandaloneBalanceKey(config, `providers.${id}`);
+      if (config.enabled !== false) validateSchedule(config, `providers.${id}`);
+      if (config.id !== undefined && config.id !== id) throw new Error("provider.id 必须与 providers 中的键一致");
+      const references = config.templates ?? [];
+      if (!Array.isArray(references) || references.some((name) => typeof name !== "string" || !Object.hasOwn(templates, name))) {
+        throw new Error(`${id}.templates 必须引用已定义的模板 ID`);
+      }
+      const { templates: _templates, id: _id, ...provider } = config;
+      const inherited = references.reduce((merged, name) => mergeConfig(merged, templates[name]), mergeConfig({}, global));
+      const merged: NamedConfig = { ...mergeConfig(inherited, provider), id };
+      if (merged.enabled === false || (merged.key === undefined && merged.apiKey === undefined)) { providers.push(merged); continue; }
+      const configured = migrateCheckinCredentials(merged, id);
+      // One provider, one or more Magpie auth accounts. Validate every account
+      // and model binding before any credential writes.
+      const accounts = providerAccounts(configured, id);
+      expanded?.set(id, accounts);
+      const keyIds = new Set(accounts.map(({ keyId }) => keyId));
+      if (keyIds.size !== accounts.length) throw new Error(`${id}: key/pool ID 必须唯一`);
+      for (const [model, settings] of Object.entries<ModelConfig | string>(configured.models ?? {})) {
+        if (!settings || typeof settings !== "object" || settings.keys === undefined) continue;
+        const selected = Array.isArray(settings.keys) ? settings.keys : [settings.keys];
+        if (selected.some((keyId) => !keyIds.has(keyId))) throw new Error(`${id}.models.${model}.keys 必须引用已定义的 key/pool ID`);
+      }
+      providers.push(configured);
+    }
+    if (providers.length > MAX_PROVIDERS) throw new Error(`最多支持 ${MAX_PROVIDERS} 个供应商`);
+    return providers;
+  }
+  return [];
+}
+
+function telegramFor(config: ProviderConfig, registry?: TelegramAccounts): TelegramBinding | undefined {
+  if (!registry || !config.checkin) return;
+  const id = config.checkin.type !== "preset" ? config.cred?.trim()
+    : presets.get(config.checkin.preset)!.metadata.telegram ? config.telegramAccount : undefined;
+  if (id && registry.accounts.includes(id)) return { id, apiId: registry.apiId, apiHash: registry.apiHash };
+}
+
+export class DiscoveryError extends Error {}
+
+export interface ProviderRuntime {
+  slots: (ProviderDescriptor | null)[];
+  activate(): void;
+  retire(): Promise<void>;
+  registration(id: string, signal: AbortSignal): Promise<{ models: ModelMap; icon?: string }>;
+  models(id: string, keyId: string, signal: AbortSignal): Promise<ModelMap>;
+  usage(id: string, keyId: string): Promise<ProviderUsage>;
+  checkin(id: string, keyId: string, provider?: unknown): Promise<CheckinResult>;
+  forward(id: string, keyId: string, request: Request): Promise<Response>;
+}
+
+interface RuntimeProvider {
+  descriptor: ProviderDescriptor;
+  registration(signal: AbortSignal): Promise<{ models: ModelMap; icon?: string }>;
+  models(keyId: string, signal: AbortSignal): Promise<ModelMap>;
+  usage(keyId: string): Promise<ProviderUsage>;
+  checkin(keyId: string, provider?: unknown): Promise<CheckinResult>;
+  forward(keyId: string, request: Request): Promise<Response>;
+}
+
+function sameHeaders(left: Headers, right: Headers): boolean {
+  for (const [name, value] of left) if (right.get(name) !== value) return false;
+  for (const [name, value] of right) if (left.get(name) !== value) return false;
+  return true;
+}
+
+function publicModels(models: ModelMap): ModelMap {
+  return Object.fromEntries(Object.entries(models).map(([alias, { keys, headers, ...model }]) => [alias,
+    headers && Object.keys(headers).length ? { ...model, headers: { [modelHeader]: encodeURIComponent(alias) } } : model]));
+}
+
+export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
+  const expanded = new Map<string, ProviderAccount[]>();
+  const configs = mergeProviders(options, expanded);
+  const registry: TelegramAccounts | undefined = options.global?.telegramAccounts;
+  // Validate the whole file before any credential writes or registration. Each
+  // provider owns its accounts; Magpie keeps account 1 under the provider id
+  // and the rest under id#<key id>.
+  const prepared = configs.map((config) => {
+    if (config.enabled === false) return null;
+    const id = config.id;
+    if (typeof id !== "string" || !/^[a-z0-9][a-z0-9_-]*$/.test(id)) throw new Error("provider.id must contain lowercase letters, digits, _ or -");
+    const accounts = (expanded.get(id) ?? providerAccounts(config, id)).map((account) => {
+      const settings = providerSettings(account.config, id);
+      // Every account owns its durable session state even when the provider
+      // names one stateDir: the first account keeps that directory, the others
+      // get a subdirectory named by their key/pool id.
+      if (account.authKey !== id) settings.stateDir = join(settings.stateDir, account.keyId);
+      return { account, settings, upstream: createUpstreamFallback(account.config, id), transport: undefined as Promise<SessionTransport> | undefined };
+    });
+    return { config, id, accounts };
+  });
+  const summaryProviders = Object.fromEntries(configs.map((config) => [config.id, config]));
+  for (const config of configs) if (config.enabled !== false) resolveSummaryProvider(config.summary, config.id, summaryProviders);
+  const jobs: ScheduledCheckin[] = [];
+  const schedules = new Map<string, ScheduledCheckin["matches"]>();
+  for (const provider of prepared) {
+    if (!provider || !provider.config.checkin || provider.config.advancedAutoCheckin !== true) continue;
+    const expression = provider.config.checkinCron ?? checkinCron.defaultExpression;
+    for (const { account, settings } of provider.accounts) {
+      if (!hasCheckinCredential(account.config)) continue;
+      let matches = schedules.get(expression);
+      if (!matches) {
+        matches = checkinCron.compile(expression)!;
+        schedules.set(expression, matches);
+      }
+      jobs.push({ account, baseURL: settings.baseURL, matches, telegram: telegramFor(account.config, registry) });
+    }
+  }
+  const upstreams = new Map<string, UpstreamFallback>();
+  for (const entry of prepared) if (entry) upstreams.set(entry.id, entry.accounts[0].upstream);
+  const providers = new Map<string, RuntimeProvider>();
+  const slots = prepared.map((entry) => {
+    if (!entry) return null;
+    const provider = prepareProvider(entry);
+    providers.set(entry.id, provider);
+    return provider.descriptor;
+  });
+
+  function prepareProvider({ config, id, accounts }: NonNullable<typeof prepared[number]>): RuntimeProvider {
+    const first = accounts[0];
+    const byKeyId = new Map(accounts.map((held) => [held.account.keyId, held]));
+    const descriptor: ProviderDescriptor = {
+      id, name: config.name ?? id, npm: first.settings.npm,
+      searches: config.enableAlphaSearch === true || config.enableSearch === true,
+      manualModels: config.models !== undefined && !Array.isArray(config.models),
+      usage: balanceStyle(config) !== "none" && accounts.some(({ account }) => providerBalanceCredentials(account.config, id).length > 0),
+      checkin: config.advancedAutoCheckin !== true && !!config.checkin && accounts.some(({ account }) => hasCheckinCredential(account.config)),
+      accounts: accounts.map(({ account: { keyId, authKey, config: { name } } }) => ({ keyId, authKey, ...(name ? { name } : {}) })),
+    };
+    const discoverModels = config.models === undefined;
+    const enrichMetadata = discoverModels || Array.isArray(config.models);
+    // The provider-level declaration is the union of every account's models;
+    // each account's provider.models hook narrows it to its own key/pool.
+    const declaredModels: ModelMap = discoverModels ? {} : registerModels(first.settings.models, first.settings.protocol);
+    const hasPrivateModelHeaders = Object.values(declaredModels).some(model => model.headers && Object.keys(model.headers).length > 0);
+    // Share concurrent lookups, but don't retain completed lists: Magpie's model
+    // refresh must observe the current upstream list on every request.
+    const discovering = new Map<string, Promise<ModelMap>>();
+    const discover = (held: typeof first, signal?: AbortSignal) => {
+      const { account } = held;
+      if (!discovering.has(account.authKey)) {
+        const pending = fetchModels(account.config, held.upstream, signal);
+        discovering.set(account.authKey, pending);
+        pending.finally(() => { if (discovering.get(account.authKey) === pending) discovering.delete(account.authKey); }).catch(() => {});
+      }
+      return discovering.get(account.authKey)!;
+    };
+    const availableModels = (models: ModelMap, account: ProviderAccount) => {
+      let filtered: ModelMap | undefined;
+      for (const [name, model] of Object.entries(models)) {
+        if (model.keys === undefined) continue;
+        const keys = Array.isArray(model.keys) ? model.keys : [model.keys];
+        if (keys.includes(account.keyId)) continue;
+        filtered ??= { ...models };
+        delete filtered[name];
+      }
+      return filtered ?? models;
+    };
+    async function registeredModels(held: typeof first, signal?: AbortSignal) {
+      const models = discoverModels ? registerModels(await discover(held, signal), held.settings.protocol) : declaredModels;
+      if (!enrichMetadata) return models;
+      const catalog = await loadModelCatalog((config.catalogCacheHours ?? 24) * 3600000);
+      return enrichModels(models, config, catalog);
+    }
+    const checkinHandlers = new Map<string, ProviderCheckin>();
+    const checkinFor = (account: ProviderAccount) => {
+      let handler = checkinHandlers.get(account.authKey);
+      if (!handler) {
+        handler = createProviderCheckin(account.config, telegramFor(account.config, registry));
+        checkinHandlers.set(account.authKey, handler);
+      }
+      return handler;
+    };
+    return {
+      descriptor,
+      async registration(signal: AbortSignal) {
+        const icon = config.icon ?? await discoverFavicon(first.settings.baseURL, config);
+        return { models: publicModels(await registeredModels(first, signal)), ...(icon ? { icon } : {}) };
+      },
+      async models(keyId: string, signal: AbortSignal) {
+        const held = byKeyId.get(keyId)!;
+        return publicModels(availableModels(await registeredModels(held, signal), held.account));
+      },
+      usage(keyId: string) { return providerUsage(byKeyId.get(keyId)!.account.config); },
+      async checkin(keyId: string, provider?: unknown): Promise<CheckinResult> {
+        const { account } = byKeyId.get(keyId)!;
+        if (!hasCheckinCredential(account.config)) return { outcome: "ineligible", message: "此账号未配置签到凭据" };
+        return checkinFor(account)(undefined, provider);
+      },
+      async forward(keyId: string, request: Request) {
+        const held = byKeyId.get(keyId)!;
+        const { settings, account } = held;
+        const url = new URL(request.url), target = new URL(settings.baseURL + "/");
+        const prefix = "/internal/providers/" + id + "/accounts/" + keyId + "/v1/";
+        target.pathname += url.pathname.slice(prefix.length);
+        target.search = url.search;
+        const headers = cleanHeaders(request.headers);
+        const marker = headers.get(modelHeader);
+        if (marker !== null) {
+          let alias: string;
+          try { alias = decodeURIComponent(marker); } catch { return new Response(null, { status: 400 }); }
+          if (!Object.hasOwn(declaredModels, alias) || !declaredModels[alias].headers) return new Response(null, { status: 400 });
+          if (!Object.hasOwn(availableModels(declaredModels, account), alias)) return new Response(null, { status: 403 });
+          for (const [name, value] of Object.entries(declaredModels[alias].headers!)) headers.set(name, value);
+        } else if (hasPrivateModelHeaders && request.body) {
+          // Some host SDK paths discard model headers. Inspect a copy only for
+          // providers needing private headers; forward the original bytes.
+          const mime = request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+          let model: unknown;
+          try {
+            if (mime === "application/json") model = (await request.clone().json())?.model;
+            else if (mime === "multipart/form-data") model = (await request.clone().formData()).get("model");
+          } catch { return new Response(null, { status: 400 }); }
+          if (typeof model === "string") {
+            let selected: Headers | undefined;
+            for (const [alias, declared] of Object.entries(availableModels(declaredModels, account))) {
+              if (alias !== model && (declared.id ?? alias) !== model) continue;
+              const candidate = new Headers(declared.headers);
+              if (selected && !sameHeaders(selected, candidate)) {
+                return Response.json({ error: { message: "无法确定模型请求头，请检查模型别名" } }, { status: 400 });
+              }
+              selected = candidate;
+            }
+            if (selected) for (const [name, value] of selected) headers.set(name, value);
+          }
+        }
+        for (const [name, value] of Object.entries(settings.config.headers ?? {})) headers.set(name, value);
+        for (const name of [modelHeader, "x-service-token", "x-service-revision"]) headers.delete(name);
+        if (!held.transport) {
+          const scoped = new Map(upstreams);
+          scoped.set(id, held.upstream);
+          held.transport = createSessionTransport(settings.transportOptions, { stateDir: settings.stateDir, summaryProviders, upstreams: scoped });
+          held.transport.catch(() => { held.transport = undefined; });
+        }
+        const authenticated = accountHeaders(headers, providerCredentials(account.config, id)[0], settings.protocol);
+        const init = { method: request.method, headers: authenticated, body: request.body, signal: request.signal, duplex: "half" };
+        return (await held.transport).fetch(id, new Request(target, init));
+      },
+    };
+  }
+
+  let scheduler: CheckinScheduler | undefined;
+  let retirement: Promise<void> | undefined;
+  let active = 0;
+  const drained = Promise.withResolvers<void>();
+  function release() {
+    if (--active === 0 && retirement) drained.resolve();
+  }
+  async function run<T>(id: string, call: (provider: RuntimeProvider) => Promise<T>): Promise<T> {
+    if (retirement) throw new Error("运行时已停用");
+    active++;
+    let streaming = false;
+    try {
+      const result = await call(providers.get(id)!);
+      if (!(result instanceof Response) || !result.body) return result;
+      const reader = result.body.getReader();
+      let released = false;
+      const done = () => { if (!released) { released = true; release(); } };
+      const body = new ReadableStream({
+        async pull(controller) {
+          try {
+            const chunk = await reader.read();
+            if (chunk.done) { controller.close(); done(); }
+            else controller.enqueue(chunk.value);
+          } catch (error) { controller.error(error); done(); }
+        },
+        async cancel(reason) { try { await reader.cancel(reason); } finally { done(); } },
+      });
+      streaming = true;
+      return new Response(body, result) as T;
+    } finally { if (!streaming) release(); }
+  }
+  return {
+    slots,
+    activate() {
+      if (retirement || scheduler || !jobs.length) return;
+      scheduler = new CheckinScheduler(jobs);
+      scheduler.start();
+    },
+    retire() {
+      scheduler?.stop();
+      return retirement ??= (async () => {
+        if (active) await drained.promise;
+        await scheduler?.close();
+        for (const entry of prepared) if (entry) for (const held of entry.accounts) {
+          if (held.transport) await (await held.transport).close();
+        }
+      })();
+    },
+    registration: (id, signal) => run(id, p => p.registration(signal)),
+    models: (id, keyId, signal) => run(id, p => p.models(keyId, signal)),
+    usage: (id, keyId) => run(id, p => p.usage(keyId)),
+    checkin: (id, keyId, provider) => run(id, p => p.checkin(keyId, provider)),
+    forward: (id, keyId, request) => run(id, p => p.forward(keyId, request)),
+  };
+}
+
+// Magpie sends images through the OpenAI-compatible SDK even when the
+// provider's text models use Responses. Only infer IDs for Images API families.
+function registerModels(models: ModelMap, protocol: Protocol): ModelMap {
+  if (protocol === "anthropic") return models;
+  return Object.fromEntries(Object.entries(models).map(([id, model]) => {
+    const output = model.modalities?.output;
+    const image = output ? output.includes("image") && !output.includes("text")
+      : /(?:^|\/)(?:gpt-image|chatgpt-image|dall-e|imagen|qwen-image|z-image|seedream|flux|stable-diffusion|sdxl|cogview|sensenova-u1)(?:[-.\d:]|$)/i.test(model.id ?? id);
+    if (!image) return [id, model];
+    return [id, { ...model, 
+      modalities: { ...model.modalities, output: output ?? ["image"] } }];
+  }));
+}
+
+function collectModels(models: Map<string, ModelConfig>, body: JsonObject) {
+  for (const m of Array.isArray(body.data) ? body.data : []) {
+    if (typeof m?.id !== "string" || !m.id.trim()) continue;
+    const output = m.modalities?.output ?? m.output_modalities ?? m.architecture?.output_modalities;
+    const kinds = Array.isArray(output) && output.length && output.every((v) => typeof v === "string" && v.trim())
+      ? output : m.kind === "image" || m.type === "image" ? ["image"] : undefined;
+    models.set(m.id, kinds ? { modalities: { output: kinds } } : {});
+  }
+}
+
+// A bounded startup request; failures leave registration intact and can be
+// retried by Magpie's model refresh. Never include upstream bodies or keys in errors.
+async function fetchModels(config: ProviderAccount["config"], upstream: UpstreamFallback, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(8000);
+  const headers = new Headers(config.headers ?? {});
+  const isPool = Array.isArray(config.key) && config.key.length > 1;
+  const models = new Map<string, ModelConfig>();
+
+  // 账号池：首先通过 upstream.fetch 获取第一个成功的 key（更新 fallback 队列），
+  // 然后为其他 keys 单独尝试，聚合所有成功的 models
+  if (isPool) {
+    const keys = providerCredentials(config, config.id);
+    const bases = providerBaseURLs(config);
+    const protocol = protocolOf(config);
+
+    // 第一步：使用 upstream.fetch 获取任意成功的 models（更新 fallback 队列）
+    try {
+      const response = await upstream.fetch(new URL("models", bases[0]), {
+        headers, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
+        ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
+      });
+      if (response.ok) collectModels(models, await response.json());
+    } catch {
+      // Primary fetch 失败，继续尝试其他 keys
+    }
+
+    // 第二步：为其他 keys 单独尝试，聚合 models（不影响 fallback 队列）
+    // 只有当 keys 多于 1 个时才需要聚合其他 keys 的 models
+    if (keys.length > 1) {
+      for (const key of keys) {
+        for (const base of bases) {
+          try {
+            const keyHeaders = accountHeaders(headers, key, protocol);
+            const response = await fetch(new URL("models", base), {
+              headers: keyHeaders, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+              ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
+              ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
+            });
+            if (response.ok) {
+              collectModels(models, await response.json());
+              break; // 该 key 成功后停止尝试其他 baseURLs
+            } else {
+              await response.body?.cancel().catch(() => {});
+            }
+          } catch {
+            // 该 baseURL 失败，尝试下一个
+          }
+        }
+      }
+    }
+
+    if (models.size === 0) throw new DiscoveryError(`${config.id}: 账号池所有 keys 获取 /models 均失败，请检查上游连接或手动配置 models`);
+    return modelMap(Object.fromEntries(models));
+  }
+
+  // 单 key 或使用 upstream fallback
+  let response;
+  try {
+    response = await upstream.fetch(new URL("models", providerBaseURLs(config)[0]), {
+      headers, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
+      ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
+    });
+  } catch (error) {
+    const reason = failureCode(error);
+    throw new DiscoveryError(`${config.id}: 获取 /models 失败（${reason}），请检查上游连接或手动配置 models`);
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new DiscoveryError(`${config.id}: 获取 /models 失败（HTTP ${response.status}）`);
+  }
+  let body: JsonObject;
+  try {
+    body = await response.json();
+  } catch {
+    throw new DiscoveryError(`${config.id}: /models 未返回有效 JSON，请手动配置 models`);
+  }
+  collectModels(models, body);
+  if (models.size === 0) throw new DiscoveryError(`${config.id}: /models 未返回可用模型，请手动配置 models`);
+  return modelMap(Object.fromEntries(models));
+}

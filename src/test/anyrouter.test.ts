@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import plugin from "../autocompact.provider.ts";
+import plugin from "./runtime-fixture.ts";
 
 const cred = (username: string) => JSON.stringify({ username, secret: "fixture-\"secret" });
 const provider = { baseURL: "https://anyrouter.top/", protocol: "anthropic",
@@ -38,7 +38,7 @@ test("AnyRouter discovers models with only the inference key, including the site
   const hooks = await plugin({}, options());
   const models = await hooks.provider.models({});
   assert.deepEqual(Object.keys(models), ["claude-example"]);
-  assert.equal(models["claude-example"].api.url, "https://anyrouter.top/v1");
+  assert.equal(models["claude-example"].api.url, (await hooks.auth.loader()).baseURL);
   assert.deepEqual(calls, [["https://anyrouter.top/v1/models", { "anthropic-version": "2023-06-01", "x-api-key": "model-key" }]]);
 });
 
@@ -52,7 +52,7 @@ test("AnyRouter registers and selects balance and check-in credentials independe
   assert.equal(balance.auth.checkin, undefined);
   const { auth } = await plugin({}, options({ key: [loginOnly, tokenOnly] }));
   assert.deepEqual(await auth.usage(), { windows: [] });
-  assert.equal((await auth.checkin(async () => ({ key: tokenOnly.key }))).outcome, "ineligible");
+  assert.equal((await auth.checkin(async () => ({ key: "advanced-provider:anyrouter:key-2" }))).outcome, "ineligible");
   assert.equal(calls.length, 0);
 });
 
@@ -64,7 +64,7 @@ test("AnyRouter pairs each system token with a fresh cookie and only reads user/
   const { auth } = await plugin({}, config);
   assert.equal(calls.length, 0);
   assert.equal(auth.checkin, undefined);
-  assert.deepEqual(await Promise.all([auth.usage(), auth.usage(async () => ({ key: "b" }))]),
+  assert.deepEqual(await Promise.all([auth.usage(), auth.usage(async () => ({ key: "advanced-provider:anyrouter:key-2" }))]),
     [1.25, -0.5].map((balance) => ({ windows: [{ name: "余额", balance, aside: true }] })));
   assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/", "/api/user/self", "/api/user/self"]);
   for (const { url, headers, method, redirect, body } of calls) {

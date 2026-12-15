@@ -1,10 +1,46 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { JsonObject } from "./types.ts";
+import { initializePrivateFile } from "./private-files.ts";
 
 export const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+
+export class PrivateWriteError extends Error {
+  readonly committed: boolean = true;
+  constructor(cause: unknown) {
+    super("private file committed but directory synchronization failed", { cause });
+    this.name = "PrivateWriteError";
+  }
+}
+
+export async function writePrivateFile(path: string, text: string): Promise<void> {
+  const temp = path + "." + randomUUID() + ".tmp";
+  const file = await open(temp, "wx", 0o600);
+  let closed = false;
+  try {
+    if (process.platform === "win32") await initializePrivateFile(temp);
+    await file.writeFile(text);
+    await file.sync();
+    await file.close();
+    closed = true;
+    await rename(temp, path);
+  } catch (error) {
+    if (!closed) await file.close().catch(() => {});
+    await unlink(temp).catch(() => {});
+    throw error;
+  }
+  // Rename is the commit point. A directory fsync failure must still surface,
+  // but configuration callers need to know the new file is already visible.
+  // Windows does not support directory fsync (EPERM in Node and Bun).
+  if (process.platform !== "win32") {
+    try {
+      const directory = await open(dirname(path), "r");
+      try { await directory.sync(); } finally { await directory.close(); }
+    } catch (error) { throw new PrivateWriteError(error); }
+  }
+}
 
 // Records are atomic and fsynced before the client sees completion. Session
 // transactions use OS-owned SQLite locks, shared across overlapping Bun hosts.
@@ -26,25 +62,7 @@ export class SessionStore {
   }
 
   async put(namespace: string, kind: string, id: string, value: JsonObject) {
-    const target = this.path(namespace, kind, id), temp = target + "." + randomUUID() + ".tmp";
-    const file = await open(temp, "wx", 0o600);
-    try {
-      await file.writeFile(JSON.stringify({ version: 1, namespace, kind, id, value }));
-      await file.sync();
-      await file.close();
-      await rename(temp, target);
-      // Windows cannot fsync a directory (EPERM in Node and Bun). The file
-      // is still fsynced before the atomic rename; retain directory fsync
-      // on platforms that support it rather than suppressing file errors.
-      if (process.platform !== "win32") {
-        const directory = await open(this.directory, "r");
-        try { await directory.sync(); } finally { await directory.close(); }
-      }
-    } catch (error) {
-      await file.close().catch(() => {});
-      await unlink(temp).catch(() => {});
-      throw error;
-    }
+    await writePrivateFile(this.path(namespace, kind, id), JSON.stringify({ version: 1, namespace, kind, id, value }));
   }
 
   async close() {}

@@ -1,5 +1,5 @@
 // 自用配置示例：演示 global、模板复用和多个供应商预设的组合。
-// 这是 JSONC（带注释的 JSON），不能直接传给 Magpie 的严格 JSON 参数。
+// 这是 JSONC（带注释的 JSON），转为严格 JSON 后粘贴到服务配置页，不写入 Magpie options。
 // 请按 README 的 PowerShell 7+ 命令解析、去掉注释后再导入。
 // 使用前替换所有 replace-with-... 占位符；不需要的供应商可删除或设为 "enabled": false。
 // 未填写 protocol 的供应商默认使用 responses；如上游要求 chat 或 anthropic，请自行补充。
@@ -11,15 +11,11 @@
     // 下方 agentrouter 使用 newapi，zenshi 使用 openai，其余供应商继承此处的 sub2api。
     "balance": "sub2api",
 
-    // 将请求结构和压缩诊断写入 Magpie 日志，不记录正文或密钥。
+    // 将请求结构和压缩诊断写入服务标准错误输出，不记录正文或密钥。
     "diagnostics": true,
 
     // 启用搜索支持：Responses 与 Anthropic Messages 生效。
     "enableSearch": true,
-
-    // WebSocket 传输开关，默认 false；仅 Responses 协议支持。
-    // 注意字段名大小写：enableWebSocket。
-    "enableWebSocket": false,
 
     // 固定的上游请求头示例。按上游要求修改或删除；不要在这里填写 Authorization。
     "headers": {

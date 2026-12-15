@@ -1,17 +1,12 @@
 // Explicitly paid, isolated upstream capability probe. No plugin imports,
 // gateway, fallback, user conversation history, or live configuration writes.
-import { spawnSync } from "node:child_process";
+import { readOptions, serviceDirectory } from "../lib/service-config.ts";
+import { configurations } from "../lib/provider-runtime.ts";
+import { providerBaseURLs, providerCredential } from "../lib/provider-config.ts";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import * as http from "node:http";
-
-interface ProbeProvider {
-  key?: string;
-  apiKey?: string;
-  baseURL: string;
-  models?: string[] | Record<string, { id?: string }>;
-}
 
 interface OutputItem {
   id?: string;
@@ -91,16 +86,13 @@ interface ProbeCase {
 
 if (!process.argv.includes("--live")) throw new Error("This makes paid API calls. Run with --live to opt in.");
 const providerId = process.argv.find((arg) => arg.startsWith("--provider="))?.slice(11) ?? "xc";
-const listing = spawnSync("magpie", ["plugin", "list", "--json"], { encoding: "utf8", timeout: 20000 });
-let installed: { plugins?: { options?: { providers?: Record<string, ProbeProvider> } }[] };
-try { installed = JSON.parse(listing.stdout); } catch { throw new Error("Unable to read Magpie plugin configuration"); }
-const config = installed.plugins?.find((p) => p.options?.providers?.[providerId])?.options?.providers?.[providerId];
+const config = configurations(await readOptions(serviceDirectory())).find((entry) => entry.id === providerId && entry.enabled !== false);
 if (!config) throw new Error("Requested explicit provider is not configured");
-const credential = config.key ?? config.apiKey;
+const credential = providerCredential(config, providerId);
 if (!credential) throw new Error("This probe requires a configured provider credential");
 const model = Array.isArray(config.models) ? config.models[0] : Object.values(config.models ?? {})[0]?.id ?? Object.keys(config.models ?? {})[0];
 if (!model) throw new Error("No configured model to probe");
-const base = new URL(config.baseURL.replace(/\/+$/, "") + "/");
+const base = new URL(providerBaseURLs(config)[0]);
 if (base.username || base.password || base.search || base.hash) throw new Error("Expected a credential-free API root URL");
 
 let restoreProxy = () => {};

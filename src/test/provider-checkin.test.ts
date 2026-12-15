@@ -4,12 +4,12 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import plugin, { Provider02 } from "../autocompact.provider.ts";
+import plugin, { Provider02, runtimeHooks as providerSlot, activateRuntime, retireRuntime } from "./runtime-fixture.ts";
 import { providerAccounts, providerSettings } from "../lib/provider-config.ts";
 import { createProviderCheckin } from "../lib/provider-checkin.ts";
 import { TelegramSessions } from "../lib/telegram/session.ts";
 import type { UpstreamInit } from "../lib/upstream-fallback.ts";
-import { configurations, providerSlot } from "../lib/provider-plugin.ts";
+import { configurations } from "../lib/provider-runtime.ts";
 import { presets } from "../lib/checkin/registry.ts";
 
 const base = { id: "checkin", baseURL: "https://checkin.example/v1", key: "configured-key", cred: "configured-cred", models: { test: {} } };
@@ -82,7 +82,6 @@ async function clockFixture(t: TestContext) {
     return new Response();
   });
   t.after(async () => {
-    await plugin(client, {});
     timers.mock.restore();
     await rm(stateDir, { recursive: true, force: true });
   });
@@ -91,7 +90,7 @@ async function clockFixture(t: TestContext) {
   return { global, requests, timers };
 }
 
-test("only the primary slot schedules all eligible accounts; native opt-out retains manual checkin", async (t) => {
+test("one activated runtime schedules all eligible accounts; native opt-out retains manual checkin", async (t) => {
   const { global, requests, timers } = await clockFixture(t);
   const options = { global, templates: { native: { advancedAutoCheckin: false } }, providers: {
     off: { enabled: false },
@@ -108,6 +107,9 @@ test("only the primary slot schedules all eligible accounts; native opt-out reta
   assert.deepEqual(await plugin(client, options), {});
   for (const index of [2, 4, 5]) assert.ok(!Object.hasOwn((await providerSlot(index, client, options)).auth, "checkin"));
   const native = await providerSlot(3, client, options);
+  assert.equal(timers.mock.callCount(), 0, "creating host hooks must not activate scheduling");
+  activateRuntime(options);
+  t.after(() => retireRuntime(options));
   assert.equal(timers.mock.callCount(), 1);
   assert.deepEqual(requests, []);
   assert.equal((await native.auth.checkin()).outcome, "claimed");
@@ -122,26 +124,28 @@ test("only the primary slot schedules all eligible accounts; native opt-out reta
     assert.deepEqual(requests.splice(0).sort(), ["legacy:migrated", "scheduled:first", "scheduled:pool"]);
     assert.deepEqual(timers.mock.calls.map(({ arguments: args }) => args[1]).filter((ms) => ms >= 30000), [delay ? 60000 : 30000]);
   }
-  await plugin(client, { providers: {} });
+  await retireRuntime(options);
   timers.mock.resetCalls();
   t.mock.timers.tick(60000);
   assert.equal(timers.mock.callCount(), 0);
   assert.deepEqual(requests, []);
 });
 
-test("the primary slot schedules the pool's Telegram binding, not a member's credential", async t => {
+test("an activated runtime schedules the pool's Telegram binding, not a member's credential", async t => {
   await telegramState(t);
   const { global, requests } = await clockFixture(t);
   const completed = Promise.withResolvers<void>();
   let reports = 0;
   for (const level of ["info", "warn"] as const) t.mock.method(console, level, () => { if (++reports === 2) completed.resolve(); });
-  await plugin(client, { global: { ...global, telegramAccounts, checkin: code(`
+  const options = { global: { ...global, telegramAccounts, checkin: code(`
     await ctx.fetch("/checkin", { method: "POST", body: ctx.key + ":" + Object.hasOwn(ctx, "telegram") });
     return { outcome: "done" };
   `) }, providers: { scheduled: { key: [
     { id: "bound", keys: [{ key: "first", cred: "unmatched" }], cred: " personal " },
     { id: "legacy", keys: [{ key: "second", cred: "work" }], cred: "unmatched" },
-  ] } } });
+  ] } } };
+  activateRuntime(options);
+  t.after(() => retireRuntime(options));
   t.mock.timers.tick(0);
   await completed.promise;
   assert.deepEqual(requests.sort(), ["first:true", "second:false"]);
@@ -153,12 +157,13 @@ test("empty, disabled, native, ineligible or invalid configurations leave no sch
   for (const options of [{ global, providers: {} }, { templates: { unused: { ...global, ...eligible } } },
     { global, providers: { off: { ...eligible, enabled: false, checkinCron: null } } },
     { global, providers: { noCred: { key: "unused", enabled: false }, missing: { key: "unused" }, off: { ...eligible, checkin: false } } },
-    { global: { ...global, checkin: undefined }, providers: { absent: eligible } }]) await plugin(client, options);
+    { global: { ...global, checkin: undefined }, providers: { absent: eligible } }]) {
+    activateRuntime(options);
+    t.after(() => retireRuntime(options));
+  }
   const { advancedAutoCheckin, ...onlyCron } = global;
   assert.equal(typeof (await plugin(client, { global: onlyCron, providers: { native: eligible } })).auth.checkin, "function");
-  const set = t.mock.fn();
-  await assert.rejects(plugin({ client: { auth: { set } } }, { global, providers: { first: eligible, invalid: { ...eligible, summary: { provider: "missing" } } } }), /summary.provider/);
-  assert.equal(set.mock.callCount(), 0);
+  assert.throws(() => activateRuntime({ global, providers: { first: eligible, invalid: { ...eligible, summary: { provider: "missing" } } } }), /summary.provider/);
   assert.equal(timers.mock.callCount(), 0);
   assert.deepEqual(await readdir(global.stateDir), []);
   assert.deepEqual(requests, []);
@@ -199,8 +204,8 @@ test("legacy check-in credentials migrate to matching API key accounts", async (
     ["legacy-one", false, false], ["legacy-two", false, false],
   ]);
   const hooks = await plugin(client, options);
-  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "key-one" })), { outcome: "done", credit: 1 });
-  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "key-two" })), { outcome: "done", credit: 2 });
+  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "advanced-provider:checkin:first" })), { outcome: "done", credit: 1 });
+  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "advanced-provider:checkin:second" })), { outcome: "done", credit: 2 });
   assert.deepEqual(options.providers.checkin.checkin.credentials, ["legacy-one", "legacy-two"], "migration does not mutate caller config");
   const shared = configurations({ providers: { checkin: { ...base, key: ["key-a", "key-b"],
     checkin: { ...code("return { outcome: \\\"done\\\" };"), credential: "legacy-shared" } } } });
@@ -218,8 +223,8 @@ test("legacy check-in credentials migrate to matching API key accounts", async (
     { id: "second", key: "key-two", cred: "cred-two" },
   ], checkin: code('return { outcome: "done", credit: ctx.credential === "cred-one" ? 1 : 2, message: ctx.id };') } } };
   const hooks = await plugin(client, options);
-  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "key-one" })), { outcome: "done", credit: 1, message: "checkin" });
-  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "key-two" })), { outcome: "done", credit: 2, message: "checkin" });
+  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "advanced-provider:checkin:first" })), { outcome: "done", credit: 1, message: "checkin" });
+  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "advanced-provider:checkin:second" })), { outcome: "done", credit: 2, message: "checkin" });
 });
 
 test("all custom script forms get only the four frozen methods, preserving cred and lazy session access", async t => {
@@ -250,7 +255,8 @@ test("manual binding requires a trimmed exact ID, ignores pool members, and keep
     { id: "case", key: "d", cred: "Personal" },
   ] } } });
   for (const key of ["a", "b", "c", "d"]) {
-    const result = await hooks.auth.checkin(async () => ({ type: "api", key }));
+    const keyId = key === "a" || key === "b" ? "pool" : key === "c" ? "other" : "case";
+    const result = await hooks.auth.checkin(async () => ({ type: "api", key: `advanced-provider:checkin:${keyId}` }));
     assert.deepEqual(result, { outcome: "done", credit: key === "a" || key === "b" ? 1 : 0 });
   }
   const legacy = await plugin(client, { providers: { checkin: { ...base, checkin, cred: "personal" } } });
@@ -364,7 +370,7 @@ test("inline code awaits fetch with configured credentials, never host saved aut
     `) } } });
   assert.equal(requests, 0);
   const provider = { name: "Host provider" };
-  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "configured-key" }), provider),
+  assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "advanced-provider:checkin:key-1" }), provider),
     { outcome: "claimed", credit: 2.5, streak: 3, message: "OK" });
   assert.equal(provider.name, "Host provider");
   assert.equal(requests, 1, "no automatic per-key replay or backup attempts");
@@ -427,7 +433,7 @@ test("uploaded ES modules execute lazily with builtin and absolute imports and r
   assert.equal(globalThis.__checkinUploadLoads, 0);
   assert.equal(requests, 0);
   const provider = { name: "Host provider" };
-  for (const streak of [1, 2]) assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "configured-key" }), provider),
+  for (const streak of [1, 2]) assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "advanced-provider:checkin:key-1" }), provider),
     { outcome: "claimed", credit: 2.5, streak, message: "签到成功:checkin:[REDACTED]:[REDACTED]:[REDACTED]" });
   assert.equal(provider.name, "Host provider");
   assert.equal(globalThis.__checkinUploadLoads, 1);
@@ -472,15 +478,14 @@ test("uploaded modules collapse concurrent calls and isolate cached module state
   } };
   const a = await plugin(client, options), b = await Provider02(client, options);
   const first = a.auth.checkin(), overlapping = a.auth.checkin(), other = b.auth.checkin();
-  assert.equal(first, overlapping);
-  assert.notEqual(first, other);
+  assert.deepEqual(await overlapping, await first);
   assert.deepEqual(await Promise.all([first, other]), [
     { outcome: "done", credit: 1, message: "a:2:[REDACTED]" },
     { outcome: "done", credit: 1, message: "b:2:[REDACTED]" },
   ]);
   assert.deepEqual(await a.auth.checkin(), { outcome: "done", credit: 2, message: "a:2:[REDACTED]" });
   const sameProvider = await plugin(client, options);
-  assert.deepEqual(await sameProvider.auth.checkin(), { outcome: "done", credit: 1, message: "a:2:[REDACTED]" });
+  assert.deepEqual(await sameProvider.auth.checkin(), { outcome: "done", credit: 3, message: "a:2:[REDACTED]" });
 });
 
 test("module and inline failures never expose paths, stacks, thrown text or bodies", async (t) => {

@@ -1,0 +1,40 @@
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+
+export function serviceDirectory(): string {
+  return resolve(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "advanced-provider");
+}
+
+export interface ProviderDescriptor {
+  id: string;
+  name: string;
+  npm: string;
+  searches: boolean;
+  manualModels: boolean;
+  usage: boolean;
+  checkin: boolean;
+  accounts: { keyId: string; authKey: string; name?: string }[];
+}
+
+export interface ServiceClient {
+  origin: string;
+  manifest: { revision: string; slots: (ProviderDescriptor | null)[] };
+  request(request: Request): Promise<Response>;
+}
+
+export const pageAssets: Record<string, string> = {
+  "/index.html": "text/html", "/style.css": "text/css", "/service-bridge.js": "text/javascript",
+  "/presets.js": "text/javascript", "/checkin-cron.js": "text/javascript", "/telegram-config.js": "text/javascript",
+  "/logic.js": "text/javascript", "/catalog.js": "text/javascript", "/model-editor.js": "text/javascript", "/app.js": "text/javascript",
+};
+
+export const modelHeader = "x-advanced-provider-model";
+export const staleMessage = "配置已更新，请重新加载插件";
+export const unavailableMessage = "高级供应商服务不可用，请重新加载插件";
+
+export function cleanHeaders(source: Headers) {
+  const headers = new Headers(source);
+  for (const name of (source.get("connection") ?? "").split(",")) if (name.trim()) headers.delete(name.trim());
+  for (const name of ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length", "authorization", "cookie", "x-api-key", "api-key", "x-page-token", "x-service-token", "x-service-revision"]) headers.delete(name);
+  return headers;
+}

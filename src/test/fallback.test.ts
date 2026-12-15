@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { mkdtemp, rm, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import plugin, { Provider02 } from "../autocompact.provider.ts";
+import plugin, { Provider02 } from "./runtime-fixture.ts";
 import { providerBaseURLs, providerCredentials, providerSettings, type ProviderConfig } from "../lib/provider-config.ts";
 import type { Policy } from "../lib/core.ts";
 import { createUpstreamFallback, type Affinity, type AffinityBinding, type UpstreamFetch } from "../lib/upstream-fallback.ts";
@@ -155,7 +155,7 @@ test("discovery and multiple loaders share queues; provider registrations never 
   assert.doesNotMatch(JSON.stringify(cfg), /key-one|key-two/);
   for (let i = 0; i < 2; i++) {
     const loader = await hooks.auth.loader();
-    await (await loader.fetch("https://a.example/v1/responses", { method: "POST", body: JSON.stringify({ model: "test", input: "hello" }) })).text();
+    await (await loader.fetch(loader.baseURL + "/responses", { method: "POST", body: JSON.stringify({ model: "test", input: "hello" }) })).text();
   }
   assert.deepEqual(calls, ["b:key-two", "b:key-two"]);
 });
@@ -169,7 +169,7 @@ test("fallback covers native compaction and inference without repeating session 
     return reply();
   });
   const loader = await hooks.auth.loader();
-  const response = await loader.fetch("https://a.example/v1/responses", { method: "POST", body: JSON.stringify({ model: "test", input: [
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", body: JSON.stringify({ model: "test", input: [
     { role: "user", content: "one" }, { role: "assistant", content: "two" }, { role: "user", content: "three" },
   ] }) });
   assert.equal(response.status, 200); await response.text();
@@ -192,13 +192,13 @@ test("foreign summaries share their target's queue with its own loader and isola
     return Response.json({ choices: [{ finish_reason: "stop", message: { content: "summary" } }] });
   });
   const loader = await hooks.auth.loader();
-  const response = await loader.fetch("https://source.example/v1/responses", { method: "POST", body: JSON.stringify({ model: "test", input: [
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", body: JSON.stringify({ model: "test", input: [
     { role: "user", content: "one" }, { role: "assistant", content: "two" }, { role: "user", content: "three" },
   ] }) });
   assert.equal(response.status, 200); await response.text();
   assert.deepEqual(calls.splice(0), ["a:key-one", "b:key-one", "a:key-two", "b:key-two", "s:source-key"]);
   const targetHooks = await Provider02(client, options), targetLoader = await targetHooks.auth.loader();
-  await (await targetLoader.fetch("https://a.example/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "test", messages: [{ role: "user", content: "hello" }] }) })).text();
+  await (await targetLoader.fetch(targetLoader.baseURL + "/chat/completions", { method: "POST", body: JSON.stringify({ model: "test", messages: [{ role: "user", content: "hello" }] }) })).text();
   assert.deepEqual(calls, ["b:key-two"]);
 });
 
@@ -211,7 +211,7 @@ test("session chains survive failover but are isolated when the credential pool 
     return Response.json({ id: `response-${++sequence}`, status: "completed", output: [] });
   });
   const loader = await hooks.auth.loader();
-  const send = (transport: typeof loader, previous?: string) => transport.fetch("https://a.example/v1/responses", { method: "POST", body: JSON.stringify({
+  const send = (transport: typeof loader, previous?: string) => transport.fetch(transport.baseURL + "/responses", { method: "POST", body: JSON.stringify({
     model: "test", input: [{ role: "user", content: "hello" }], ...(previous ? { previous_response_id: previous } : {}),
   }) });
   const first = await (await send(loader)).json();
@@ -236,7 +236,7 @@ test("request-level idle timeout stops fallback without trying another candidate
   const keepAlive = setTimeout(() => {}, 2000);
   try {
     const loader = await hooks.auth.loader();
-    const response = await loader.fetch("https://a.example/v1/responses", { method: "POST", body: JSON.stringify({ model: "test", input: "hello" }) });
+    const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", body: JSON.stringify({ model: "test", input: "hello" }) });
     assert.equal(response.status, 502); await response.text();
     assert.equal(calls, 1);
   } finally { clearTimeout(keepAlive); }
@@ -246,7 +246,7 @@ test("compaction errors redact all fallback credentials, not just the initial ke
   const { hooks } = await mockProvider(t, { test: { ...config, maxMessages: 2, enablePack: false, summary: { enabled: false } } }, async () =>
     Response.json({ error: { message: "key-one and key-two must remain private" } }, { status: 403 }));
   const loader = await hooks.auth.loader();
-  const response = await loader.fetch("https://a.example/v1/responses", { method: "POST", body: JSON.stringify({ model: "test", input: [
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", body: JSON.stringify({ model: "test", input: [
     { role: "user", content: "one" }, { role: "assistant", content: "two" }, { role: "user", content: "three" },
   ] }) });
   assert.equal(response.status, 422);

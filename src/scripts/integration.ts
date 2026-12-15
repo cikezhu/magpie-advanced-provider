@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { once } from "node:events";
+import { watch } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtemp, rm, readFile, readdir, mkdir, copyFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, readdir, mkdir, copyFile, cp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import type { JsonObject } from "../lib/types.ts";
@@ -86,15 +87,20 @@ const upstreamSessions: SessionObservation[] = [], compactSessions: SessionObser
 const nativeSearchRequests: { body: JsonObject; headers: IncomingHttpHeaders }[] = [];
 let summaryCalls = 0, compactCalls = 0, rejectSummary = false, logs = "";
 let gateway: ChildProcessWithoutNullStreams | undefined;
+let service: ChildProcessWithoutNullStreams | undefined;
+let serviceExit: Promise<[number | null, NodeJS.Signals | null]> | undefined;
+const secrets = new Set<string>();
 let rejectTrigger = false, rejectCompact = false, rejectProviderSummary = false, rejectMessageSummary = false;
 const compactionAttempts: ("trigger" | "compact" | "summary")[] = [];
 const providerSummaries: { input: JsonObject[] }[] = [];
 const messageRequests: MessageRequest[] = [], messageSummaries: MessageRequest[] = [];
+const upstreamWire: { path: string; headers: IncomingHttpHeaders }[] = [];
 const storedResponses = new Map<string, { reply: ResponseBody; history: JsonObject[] }>();
 const storedConversations = new Map<string, JsonObject[]>([["conv_integration", []]]);
 let responseNumber = 0;
 const editBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff, 0x80]);
 const upstream = createServer(async (req, res) => {
+  upstreamWire.push({ path: req.url!, headers: { ...req.headers } });
   if (req.url === "/v1/images/edits") {
     // Node's fetch accepts an async iterable body, unlike the DOM BodyInit type.
     const form = await new Response(req as unknown as BodyInit, { headers: req.headers as HeadersInit }).formData();
@@ -360,15 +366,18 @@ const billingUpstream = createServer(async (req, res) => {
 });
 billingUpstream.listen(0, "127.0.0.1"); await once(billingUpstream, "listening");
 const billingURL = `http://127.0.0.1:${(billingUpstream.address() as AddressInfo).port}`;
-// Reserve both at once so the gateway and plugin never select the same port.
-const probes = [createServer(), createServer()];
+// Reserve together so gateway, independent service and browser never collide.
+const browserOnly = process.argv.includes("--browser-only");
+const probes = Array.from({ length: browserOnly ? 3 : 2 }, () => createServer());
 await Promise.all(probes.map((server) => once(server.listen(0, "127.0.0.1"), "listening")));
-const [gatewayPort, pagePort] = probes.map((server) => (server.address() as AddressInfo).port);
+const [gatewayPort, pagePort, webPort] = probes.map((server) => (server.address() as AddressInfo).port);
 await Promise.all(probes.map((server) => once(server.close(), "close")));
 const addr = `127.0.0.1:${gatewayPort}`;
-// Magpie loads local directories in place. Use the built checkout (npm ci)
-// or point at the package directory from an npm install with its dependencies.
-const pluginDir = resolve(process.env.MAGPIE_PLUGIN_DIR ?? ".");
+// Never let first-load defaults connect to the user's service. Change only the
+// sandbox copy's connection defaults, preserving the actual published package.
+const sourceDir = resolve(process.env.MAGPIE_PLUGIN_DIR ?? ".");
+const pluginDir = join(sandbox, "plugin");
+const bun = process.env.BUN_BIN ?? "bun";
 // The Windows .com launcher starts a separate .exe. Killing that launcher
 // leaves its gateway alive; spawn the actual CLI process so restarts stop it.
 const magpie = process.env.MAGPIE_BIN ?? (process.platform === "win32"
@@ -382,7 +391,7 @@ const env = { ...launchEnv, ...(process.platform === "win32" ? { MAGPIE_COM: "1"
   APPDATA: join(sandbox, "AppData", "Roaming"), LOCALAPPDATA: join(sandbox, "AppData", "Local"), TEMP: temp, TMP: temp, TMPDIR: temp,
   XDG_CONFIG_HOME: join(sandbox, ".config"), XDG_CACHE_HOME: join(sandbox, ".cache"), XDG_STATE_HOME: join(sandbox, ".state"), XDG_DATA_HOME: join(sandbox, ".local/share"),
   CODEX_HOME: join(sandbox, ".codex"), CLAUDE_CONFIG_DIR: join(sandbox, ".claude"), GEMINI_CLI_HOME: sandbox, OPENCODE_CONFIG_DIR: join(sandbox, ".config", "opencode"),
-  MAGPIE_ADDR: addr, MAGPIE_NO_ACCOUNTS: "1" };
+  MAGPIE_ADDR: addr, MAGPIE_NO_ACCOUNTS: "1", ...(browserOnly ? { MAGPIE_WEB_KEY: "isolated-browser-integration-key" } : {}) };
 
 let expectedProviders: string[] = [];
 function command(args: string[], input = "", expectedCode = 0) {
@@ -391,7 +400,7 @@ function command(args: string[], input = "", expectedCode = 0) {
     child.stdin.end(input);
     let out = "", errors = "";
     child.stdout.on("data", (b) => out += b);
-    child.stderr.on("data", (b) => errors += b);
+    child.stderr.on("data", (b) => { errors += b; logs += b; });
     const timer = setTimeout(() => child.kill("SIGKILL"), 60000);
     child.on("error", reject);
     child.on("exit", (code) => {
@@ -405,9 +414,164 @@ function command(args: string[], input = "", expectedCode = 0) {
   });
 }
 
+const serviceURL = `http://127.0.0.1:${pagePort}`;
+const connectionPath = join(env.XDG_CONFIG_HOME, "advanced-provider", "service.json");
+
+async function copyPlugin() {
+  const manifest = JSON.parse(await readFile(join(sourceDir, "package.json"), "utf8"));
+  await mkdir(pluginDir, { recursive: true });
+  await Promise.all((manifest.files as string[]).map(async (path) => {
+    await mkdir(join(pluginDir, path, ".."), { recursive: true });
+    await cp(join(sourceDir, path), join(pluginDir, path), { recursive: true });
+  }));
+  manifest.magpie.options = { pagePort };
+  manifest.magpie.page.service.port = pagePort;
+  await writeFile(join(pluginDir, "package.json"), JSON.stringify(manifest));
+  await symlink(join(sourceDir, "node_modules"), join(pluginDir, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+  await mkdir(join(pluginDir, "test", "fixtures"), { recursive: true });
+  await copyFile(join(sourceDir, "test", "fixtures", "checkin.mjs"), join(pluginDir, "test", "fixtures", "checkin.mjs"));
+}
+
+async function pageToken() {
+  const response = await fetch(serviceURL + "/", { redirect: "error", signal: AbortSignal.timeout(5000) });
+  assert.equal(response.status, 200);
+  const token = /<meta name="page-token" content="([\w-]+)"/.exec(await response.text())?.[1];
+  assert.ok(token, "standalone editor publishes a page token");
+  secrets.add(token);
+  return token;
+}
+
+async function configRequest(action: "get" | "set", token: string, body: JsonObject) {
+  const response = await fetch(`${serviceURL}/api/config/${action}`, { method: "POST", redirect: "error", credentials: "omit",
+    headers: { Origin: "null", "Content-Type": "application/json", "X-Page-Token": token },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
+  assert.equal(response.status, 200, `private configuration ${action} failed`);
+  return await response.json() as { options: JsonObject; revision: string };
+}
+
+function rememberSecrets(value: unknown, privateField = false) {
+  if (typeof value === "string") { if (privateField && value.trim()) secrets.add(value); return; }
+  if (!value || typeof value !== "object") return;
+  for (const [name, item] of Object.entries(value)) rememberSecrets(item, privateField || /^(?:key|keys|apiKey|cred|apiHash|headers)$/.test(name));
+}
+
 async function setOptions(options: { providers: Record<string, JsonObject>; global?: JsonObject; templates?: JsonObject }) {
-  await command(["plugin", "options", pluginDir, JSON.stringify({ ...options, pagePort })]);
+  rememberSecrets(options);
+  const token = await pageToken();
+  const current = await configRequest("get", token, {});
+  const saved = await configRequest("set", token, { options, revision: current.revision });
+  assert.deepEqual(saved.options, JSON.parse(JSON.stringify(options)), "private configuration retains its original layers");
+  assert.notEqual(saved.revision, current.revision);
+  await command(["plugin", "options", pluginDir, JSON.stringify({ pagePort })]);
+  await command(["plugin", "off", pluginDir]);
+  await command(["plugin", "on", pluginDir]);
   expectedProviders = Object.entries(options.providers).filter(([, config]) => config.enabled !== false).map(([id]) => id);
+}
+
+async function waitService() {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    if (service && (service.exitCode !== null || service.signalCode !== null)) throw new Error(`standalone service exited: ${logs}`);
+    try {
+      const connection = JSON.parse(await readFile(connectionPath, "utf8"));
+      assert.equal(connection.port, pagePort, "host loading must retain the explicitly configured connection port");
+      secrets.add(connection.token);
+      const response = await fetch(serviceURL + "/internal/health", { redirect: "error", signal: AbortSignal.timeout(500) });
+      if (response.status === 200) {
+        assert.deepEqual(await response.json(), { service: "advanced-provider", version: 1 });
+        return;
+      }
+      await response.body?.cancel();
+    } catch (error) {
+      if (!(error instanceof TypeError) && (error as NodeJS.ErrnoException).code !== "ENOENT" && (error as Error).name !== "TimeoutError") throw error;
+    }
+    await delay(100);
+  }
+  throw new Error(`standalone service did not become ready: ${logs}`);
+}
+
+function serviceCommand(args: string[]) {
+  const { promise, resolve: resolveCommand, reject } = Promise.withResolvers<void>();
+  const child = spawn(bun, [join(pluginDir, "src", "service.ts"), ...args], { env, cwd: pluginDir, stdio: ["ignore", "pipe", "pipe"] });
+  let output = "";
+  child.stdout.on("data", (chunk) => output += chunk);
+  child.stderr.on("data", (chunk) => output += chunk);
+  const timer = setTimeout(() => child.kill("SIGKILL"), 15000);
+  child.once("error", (error) => { clearTimeout(timer); reject(error); });
+  child.once("exit", (code) => { clearTimeout(timer); code === 0 ? resolveCommand() : reject(new Error(`service command failed: ${output}`)); });
+  return promise;
+}
+
+async function stopService() {
+  let connection: { port: number };
+  try { connection = JSON.parse(await readFile(connectionPath, "utf8")); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; else return; }
+  // Cleanup follows only this sandbox's published instance, even if a failed
+  // port assertion is the reason the matrix is unwinding.
+  const publishedURL = `http://127.0.0.1:${connection.port}`;
+  // A crash may leave discovery metadata behind; it is not proof of a running
+  // service, and cleanup must not replace the original failure with --stop's.
+  let listening = true;
+  try {
+    const health = await fetch(publishedURL + "/internal/health", { redirect: "error", signal: AbortSignal.timeout(500) });
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { service: "advanced-provider", version: 1 });
+  } catch (error) {
+    if (((error as Error).cause as NodeJS.ErrnoException)?.code !== "ECONNREFUSED") throw error;
+    listening = false;
+  }
+  try { if (listening) await serviceCommand(["--stop"]); }
+  finally {
+    if (service && serviceExit) {
+      const child = service;
+      const kill = setTimeout(() => child.kill("SIGKILL"), 12000);
+      const [code, signal] = await serviceExit;
+      clearTimeout(kill);
+      service = undefined; serviceExit = undefined;
+      assert.equal(code, 0, `standalone service exited with ${code ?? signal}`);
+    }
+  }
+  // The CLI returns after 202; wait for the remote listener and lock to close.
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(publishedURL + "/internal/health", { signal: AbortSignal.timeout(500), redirect: "error" });
+      await response.body?.cancel();
+    } catch (error) {
+      if (((error as Error).cause as NodeJS.ErrnoException)?.code === "ECONNREFUSED") return;
+      throw error;
+    }
+    await delay(100);
+  }
+  throw new Error("standalone service did not stop");
+}
+
+async function startService() {
+  service = spawn(bun, [join(pluginDir, "src", "service.ts"), `--port=${pagePort}`], { env, cwd: pluginDir, stdio: ["pipe", "pipe", "pipe"] });
+  const exited = Promise.withResolvers<[number | null, NodeJS.Signals | null]>();
+  serviceExit = exited.promise;
+  service.once("error", exited.reject);
+  service.once("exit", (code, signal) => exited.resolve([code, signal]));
+  serviceExit.catch(() => {});
+  service.stdout.on("data", (chunk) => logs += chunk);
+  service.stderr.on("data", (chunk) => logs += chunk);
+  await waitService();
+}
+
+async function restartService() {
+  await stopService();
+  await startService();
+}
+
+async function assertPrivateHostState() {
+  const text = await readFile(join(sandbox, ".config/magpie/plugin-auth.json"), "utf8");
+  const accounts: Accounts = JSON.parse(text);
+  assert.ok(Object.values(accounts).every(({ key }) => typeof key === "string" && /^advanced-provider:[^:]+:[^:]+$/.test(key)), "host accounts contain only non-secret service references");
+  for (const secret of secrets) {
+    assert.ok(!text.includes(secret), "host auth state must not contain private service credentials or headers");
+    assert.ok(!logs.includes(secret), "host and service logs must not contain private service credentials or headers");
+  }
+  return accounts;
 }
 
 async function stopGateway() {
@@ -422,8 +586,8 @@ async function stopGateway() {
 }
 
 async function startGateway() {
-  gateway = spawn(magpie, ["serve"], { env, stdio: ["pipe", "pipe", "pipe"] });
-  gateway.stdout.on("data", (b) => logs = (logs + b).slice(-32000)); gateway.stderr.on("data", (b) => logs = (logs + b).slice(-32000));
+  gateway = spawn(magpie, ["serve", ...(browserOnly ? [`--web=127.0.0.1:${webPort}`] : [])], { env, stdio: ["pipe", "pipe", "pipe"] });
+  gateway.stdout.on("data", (b) => logs += b); gateway.stderr.on("data", (b) => logs += b);
   let ready = false;
   for (let i = 0; i < 100; i++) {
     if (gateway.exitCode !== null) throw new Error(`gateway exited: ${logs}`);
@@ -470,10 +634,10 @@ async function testSessions() {
   await configure();
   // The package registers only its Provider; no gateway request hooks or
   // JavaScript middleware should be loaded alongside it.
+  await startGateway();
   const installed: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(installed.loaded.find((p) => p.spec === pluginDir)!.provides, ["session"]);
   assert.equal(Object.keys(installed.middleware ?? {}).length, 0);
-  await startGateway();
   const native: ResponseBody = JSON.parse(await request("responses", { model: "session/test", input: messages, stream: false, instructions: "keep system" }));
   assert.equal(native.output.flatMap((item) => item.content ?? []).map((part) => part.text ?? "").join(""), "native reply");
   assert.deepEqual(compactionAttempts, ["trigger"], "Held-open completed SSE must not trigger a fallback");
@@ -503,6 +667,12 @@ async function testSessions() {
   assert.equal(compactCalls, beforeReplay, "real Magpie full-history replay reuses native compaction");
   assert.equal(upstreamRequests.at(-1)!.input[0].type, "compaction");
   assert.equal(upstreamSessions.at(-1)!.id, mappedId, "upstream session mapping survives a real host restart");
+  await stopGateway();
+  await restartService();
+  await startGateway();
+  await request("responses", { model: "session/test", input: loop, tools: loopTools, prompt_cache_key: clientId, store: false, stream: false }, sessionHeaders);
+  assert.equal(compactCalls, beforeReplay, "persisted compaction survives an independent service restart");
+  assert.equal(upstreamSessions.at(-1)!.id, mappedId, "service restart preserves the durable session mapping");
   await request("responses", { model: "session/test", input: [...loop,
     { type: "function_call", call_id: "next_batch", name: "read", arguments: "{}" },
     { type: "function_call_output", call_id: "next_batch", output: "next result" }],
@@ -735,20 +905,38 @@ async function testMultiProvider() {
 
 async function testImages() {
   const mixed = { baseURL: `${upstreamURL}/v1`, key: "configured-key-a", balance: false, maxMessages: 6,
-    models: { test: {}, canvas: { modalities: { output: ["image"] } } } };
+    models: { normal: {}, private_text: { headers: { "x-private-model": "private-text-header" } }, test: {}, private_a: { id: "test", headers: { "x-private-model": "private-model-header-a" } },
+      private_b: { id: "test", headers: { "x-private-model": "private-model-header-b" } },
+      canvas: { modalities: { output: ["image"] }, headers: { "x-private-model": "private-image-header" } } } };
   await setOptions({ providers: { mixed } });
   await startGateway();
   const image = JSON.parse(await request("images/generations", { model: "mixed/canvas", prompt: "blue sky" }));
   assert.equal(image.data[0].b64_json, "aW1hZ2U=");
+  assert.equal(upstreamWire.findLast(({ path }) => path === "/v1/images/generations")!.headers["x-private-model"], "private-image-header");
   const form = new FormData();
   form.set("model", "mixed/canvas");
   form.set("prompt", "add clouds");
   form.set("image", new Blob([editBytes], { type: "image/png" }), "sky.png");
   const edited = JSON.parse(await request("images/edits", form));
   assert.equal(edited.data[0].b64_json, "ZWRpdA==");
-  assert.match(await request("responses", { model: "mixed/test", input: "hello", stream: false }), /native reply/);
+  assert.equal(upstreamWire.findLast(({ path }) => path === "/v1/images/edits")!.headers["x-private-model"], "private-image-header", "multipart edits restore the service-private model headers");
+  assert.match(await request("responses", { model: "mixed/normal", input: "hello", stream: false }), /native reply/);
+  let count = upstreamWire.length;
+  await request("responses", { model: "mixed/test", input: "ambiguous upstream model id", stream: false }, {}, 400);
+  assert.equal(upstreamWire.length, count, "ambiguous model ids are rejected before reaching the upstream");
+  for (const alias of ["a", "b"]) {
+    count = upstreamWire.length;
+    await request("responses", { model: `mixed/private_${alias}`, input: "ambiguous private model header alias", stream: false }, {}, 400);
+    assert.equal(upstreamWire.length, count, "host-discarded alias markers cannot pick among distinct private headers");
+  }
+  assert.match(await request("responses", { model: "mixed/private_text", input: "unique private model header alias", stream: false }), /native reply/);
+  assert.equal(upstreamWire.findLast(({ path }) => path === "/v1/responses")!.headers["x-private-model"], "private-text-header", "unique JSON model IDs restore service-private headers");
+  for (const { headers } of upstreamWire) for (const name of ["x-service-token", "x-service-revision", "x-advanced-provider-model"]) {
+    assert.equal(headers[name], undefined, `${name} must not leave the local service`);
+  }
+  await assertPrivateHostState();
   await stopGateway();
-  console.log("PASS: Magpie Image through a mixed Responses provider.");
+  console.log("PASS: Magpie Image through a mixed Responses provider, binary multipart edits, JSON/image private header recovery, ambiguous same-ID alias rejection without upstream calls, and no internal headers or secrets in host auth state.");
 }
 
 async function checkTelegramPage(binding: { id: string; apiId: number; apiHash: string }, previousToken?: string) {
@@ -766,7 +954,9 @@ async function checkTelegramPage(binding: { id: string; apiId: number; apiHash: 
   assert.equal(page.status, 200);
   const html = await page.text();
   const token = /<meta name="page-token" content="([\w-]+)"/.exec(html)?.[1];
-  assert.ok(token && token !== previousToken, "each serving host must issue its own page token");
+  assert.ok(token, "standalone service issues its page token");
+  if (previousToken) assert.equal(token, previousToken, "gateway restart does not restart the service or rotate its page token");
+  secrets.add(token);
   const scripts = Array.from(html.matchAll(/<script src="([^"]+)"/g), (match) => match[1]);
   for (const name of ["service-bridge.js", "telegram-config.js", "app.js"]) assert.ok(scripts.includes(name), `missing ${name}`);
   await Promise.all(scripts.map(async (name) => {
@@ -785,6 +975,7 @@ async function checkTelegramPage(binding: { id: string; apiId: number; apiHash: 
 
 async function testCheckins() {
   await stopGateway();
+  for (const secret of ["preset-panel-jwt", "preset-refresh-rotated", "omniai-panel-access", "omniai-refresh-rotated", "private-checkin-body", "private-checkin-error"]) secrets.add(secret);
   const binding = { id: "integration_personal", apiId: 12345, apiHash: "0123456789abcdef0123456789abcdef" };
   const telegramAccounts = { apiId: binding.apiId, apiHash: binding.apiHash, accounts: [binding.id] };
   const source = `
@@ -801,7 +992,7 @@ async function testCheckins() {
     checkin_omniai: { ...shared, key: { key: "omniai-inference-secret", cred: "omniai-refresh-seed" },
       headers: { cookie: "omniai-inference-cookie" }, checkin: { type: "preset", preset: "omniai" } },
     checkin_module: { ...shared, key: { key: "checkin-module-key", cred: "module-panel-token" },
-      checkin: { type: "module", source: relative(pluginDir, resolve("test/fixtures/checkin.mjs")) } },
+      checkin: { type: "module", source: relative(pluginDir, join(pluginDir, "test/fixtures/checkin.mjs")) } },
     checkin_telegram: { ...shared, key: { key: "telegram-inference-secret", cred: binding.id },
       checkin: { type: "code", source: `
         await ctx.telegram.getMessages("@integration_test_peer", 1);
@@ -847,7 +1038,7 @@ async function testCheckins() {
   const before = presetRequests.length, beforeOmni = omniaiRequests.length;
   // A new CLI process must load the durable rotated session, not spend the
   // original refresh seed again. Clear only this sandbox's host scheduling
-  // record (already inspected above), leaving the plugin's auth cache intact.
+  // record (already inspected above), leaving the service's auth cache intact.
   await stopGateway();
   await rm(join(sandbox, ".config/magpie/plugin-checkin.json"));
   await startGateway();
@@ -857,7 +1048,19 @@ async function testCheckins() {
   assert.ok(omniaiRequests.length > beforeOmni, "second manual checkin actually invoked OmniAI preset again");
   assert.equal(presetRequests.filter((row) => row.path.endsWith("/auth/refresh")).length, 1, "new host reuses persisted Xingchi access token");
   assert.equal(omniaiRequests.filter((row) => row.path === "/api/v1/auth/refresh").length, 1, "new host reuses persisted OmniAI access token");
-  console.log("PASS: native auth.checkin in real Magpie/Bun: refresh-token Xingchi and OmniAI presets, durable rotated tokens across host processes, sign-in/draw/boxes, independent credentials, lazy custom code/modules, safe failures, unlogged Telegram binding and page service across restart.");
+  await stopGateway();
+  await restartService();
+  const restartedToken = await checkTelegramPage(binding);
+  assert.notEqual(restartedToken, pageToken, "service restart rotates the page token");
+  await rm(join(sandbox, ".config/magpie/plugin-checkin.json"));
+  await startGateway();
+  const servicePresetStart = presetRequests.length, serviceOmniStart = omniaiRequests.length;
+  await command(["accounts", "checkin"], "", 1);
+  assert.ok(presetRequests.length > servicePresetStart && omniaiRequests.length > serviceOmniStart, "presets execute after an independent service restart");
+  assert.equal(presetRequests.filter((row) => row.path.endsWith("/auth/refresh")).length, 1, "service restart reuses durable Xingchi credentials");
+  assert.equal(omniaiRequests.filter((row) => row.path === "/api/v1/auth/refresh").length, 1, "service restart reuses durable OmniAI credentials");
+  await assertPrivateHostState();
+  console.log("PASS: native auth.checkin through an independent Bun service: Xingchi and OmniAI presets, durable rotated tokens across host and service restarts, sign-in/draw/boxes, independent credentials, lazy custom code/modules, safe failures, unlogged Telegram binding, and service-owned page tokens.");
 }
 
 async function testAdvancedCheckins(): Promise<void> {
@@ -873,9 +1076,10 @@ async function testAdvancedCheckins(): Promise<void> {
     scheduled_native: { templates: ["native"], key: { key: "scheduled-native-key", cred: "native-panel" } },
   };
   await setOptions({ global, templates: { native: { advancedAutoCheckin: false } }, providers });
-  await startGateway();
+  // No gateway is running: saving activates service-owned scheduled tasks.
   for (let i = 0; i < 100 && checkinRequests.length === start; i++) await delay(100);
-  assert.ok(checkinRequests.length > start, "the gateway runs scheduled checkin without a manual trigger");
+  assert.ok(checkinRequests.length > start, "the independent service runs scheduled checkin while the gateway is closed");
+  await startGateway();
   const installed: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(installed.loaded.find((p) => p.spec === pluginDir)!.provides.sort(), Object.keys(providers));
   assert.ok(checkinRequests.slice(start).every(({ key, method }) => key === "scheduled-auto-key" && method === "POST"));
@@ -887,7 +1091,7 @@ async function testAdvancedCheckins(): Promise<void> {
   assert.deepEqual(attempts.filter(({ key }) => key !== "scheduled-auto-key"), [{ key: "scheduled-native-key", method: "POST" }]);
   assert.ok(attempts.every(({ method }) => method === "POST"));
   assert.ok(attempts.length - 1 <= Math.floor(Date.now() / 60000) - firstMinute + 1, "at most one scheduled POST per elapsed calendar minute");
-  console.log("PASS: scheduled checkin runs in Magpie/Bun; only the native provider participates in accounts checkin.");
+  console.log("PASS: scheduled checkin runs in the standalone Bun service with the gateway closed; only the native provider participates in accounts checkin.");
 }
 
 async function testBalances() {
@@ -903,9 +1107,9 @@ async function testBalances() {
     balance_off: { ...shared, baseURL: `${billingURL}/v1`, key: "balance-disabled-key", balance: false },
     balance_error: { ...shared, baseURL: `${billingURL}/v1`, key: { keys: ["balance-error-key", "balance-error-key-2", "balance-error-key"] } },
   } });
+  await startGateway();
   const installed: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(installed.loaded.find((plugin) => plugin.spec === pluginDir)!.provides.sort(), [...expectedProviders].sort());
-  await startGateway();
   // Inference fallback must not change the balance query's first base or pool.
   const routed = await request("responses", { model: "balance_a/test", input: "balance is independent of inference fallback", store: false, stream: false });
   assert.match(routed, /balance inference reply/);
@@ -989,14 +1193,20 @@ async function testFallback() {
   const fallbackStream = await request("responses", { model: "fallback/test", input: "retain successful URL and key", store: false, stream: true });
   assert.match(fallbackStream, /fallback reply/); assert.match(fallbackStream, /response.completed/);
   assertFallbackAttempts(fallbackStart, [initialPairs[3]]);
-  const fallbackAuth: Accounts = JSON.parse(await readFile(join(sandbox, ".config/magpie/plugin-auth.json"), "utf8"));
-  assert.ok(Object.values(fallbackAuth).some((account) => account.key === "local-fallback-key-1"), "Host credentials remain the first configured key, independent of routing");
-  assert.ok(!Object.values(fallbackAuth).some((account) => account.key === "local-fallback-key-2"), "Successful fallback keys must not replace host credentials");
-  // A process restart must restore configuration order, not persist queue state.
+  const fallbackAuth = await assertPrivateHostState();
+  assert.ok(Object.values(fallbackAuth).some((account) => account.key?.startsWith("advanced-provider:fallback:")), "host credentials are account references independent of the selected upstream key");
+  // Restarting Magpie must not reset the service's shared successful queue.
   await stopGateway();
   fallbackStart = fallbackAttempts.length;
   await startGateway();
-  await request("responses", { model: "fallback/test", input: "fallback state resets on host reload", store: false, stream: false });
+  await request("responses", { model: "fallback/test", input: "fallback state survives host reload", store: false, stream: false });
+  assertFallbackAttempts(fallbackStart, [initialPairs[3]]);
+  // Only a standalone-service restart restores the volatile configured order.
+  await stopGateway();
+  await restartService();
+  fallbackStart = fallbackAttempts.length;
+  await startGateway();
+  await request("responses", { model: "fallback/test", input: "fallback state resets on service restart", store: false, stream: false });
   assertFallbackAttempts(fallbackStart, initialPairs);
   // The retained pair can fail later: start with it, rotate its base first,
   // then exhaust the other key using the updated URL order.
@@ -1014,8 +1224,9 @@ async function testFallback() {
   fallbackSuccess = initialPairs[3];
   const { key: fallbackKeys, models: fallbackModels, ...discoveryConfig } = fallbackConfig;
   await setOptions({ providers: { fallback_discovery: { ...discoveryConfig, apiKey: fallbackKeys } } });
-  // The options CLI may launch its own plugin host; only observe the serving
-  // process below, since each process deliberately starts with fresh queues.
+  // Registration in the options CLI already discovered this snapshot. Restart
+  // only the service to observe a fresh discovery queue and catalog below.
+  await restartService();
   fallbackStart = fallbackAttempts.length;
   await startGateway();
   // Startup discovery exhausts the candidates, then reads each key's list once.
@@ -1107,33 +1318,62 @@ async function testFallback() {
   assert.equal(sessionAttempts("A").at(-1)!.sessionId, aSessionId, "All-failed retries must not overwrite the successful session ID");
   await stopGateway();
   // With every pair healthy, only the persisted binding can select key 2 after
-  // the shared in-memory fallback queue resets to configured key 1.
+  // the service's shared in-memory queue resets to configured key 1.
   for (const session of ["A", "B"]) fallbackSessionSuccess.set(`affinity-${session}`, new Set(initialPairs));
+  await restartService();
   await startGateway();
   for (const session of ["A", "B"]) {
     assert.deepEqual(await sessionRequest(session), ["local-fallback-key-2"], `Session ${session}'s successful key must survive a real host restart`);
     assert.equal(sessionAttempts(session).at(-1)!.sessionId, session === "A" ? aSessionId : bSessionId,
       `Session ${session}'s generated upstream ID must survive a real host restart`);
   }
-  console.log("PASS: same-provider 2 URLs x 2 keys: URL-before-key attempts, JSON/SSE, recovery, host reload reset, discovery routing, isolated session-key affinity, key-switch session ID rotation, all-failed rollback, and restart persistence.");
+  console.log("PASS: same-provider 2 URLs x 2 keys: URL-before-key attempts, JSON/SSE, recovery, queue persistence across host reload and reset on service restart, discovery routing, isolated session-key affinity, key-switch session ID rotation, all-failed rollback, and durable restart persistence.");
   await stopGateway();
 }
 
 try {
-  // Magpie's discovery switch also suppresses configured plugin providers.
-  // Enable it only after all home/config paths and child env are isolated.
+  await copyPlugin();
+  // Magpie loads providers even with discovery disabled and does not apply
+  // manifest.options as defaults. Seed its observed CLI-serialized record in
+  // this sandbox before any command can load the copied plugin.
+  const hostConfig = join(env.XDG_CONFIG_HOME, "magpie");
+  await mkdir(hostConfig, { recursive: true });
+  await writeFile(join(hostConfig, "plugins.json"), JSON.stringify({ plugins: [{ spec: pluginDir, options: { pagePort } }] }));
+  await command(["plugin", "add", pluginDir]);
+  await command(["plugin", "options", pluginDir, JSON.stringify({ pagePort })]);
   await command(["accounts", "discovery", "on"]);
   env.MAGPIE_NO_ACCOUNTS = "0";
-  await command(["plugin", "add", pluginDir]);
+  await waitService();
+  const automaticConnection = await readFile(connectionPath, "utf8");
   const fresh: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(fresh.loaded.find((p) => p.spec === pluginDir)!.provides ?? [], []);
+  await waitService();
+  assert.equal(await readFile(connectionPath, "utf8"), automaticConnection, "auto-started service survives the CLI that loaded the empty plugin");
+  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { providers: {} });
+  await stopService();
+  await startService();
+  console.log("PASS: first plugin load auto-starts an empty standalone service on the sandbox port; service survives CLI exit and stops independently.");
+  if (browserOnly) {
+    await startGateway();
+    console.log(`BROWSER_QA: http://127.0.0.1:${webPort}/?key=isolated-browser-integration-key`);
+    console.log(`DIRECT_EDITOR: ${serviceURL}/`);
+    console.log(`BROWSER_DONE: ${join(sandbox, "browser.done")}`);
+    await new Promise<void>((resolveQA, rejectQA) => {
+      const watcher = watch(sandbox, (_event, filename) => {
+        if (filename !== "browser.done") return;
+        clearTimeout(deadline); watcher.close(); resolveQA();
+      });
+      const deadline = setTimeout(() => { watcher.close(); rejectQA(new Error("browser QA handoff timed out")); }, 15 * 60_000);
+      watcher.on("error", (error) => { clearTimeout(deadline); watcher.close(); rejectQA(error); });
+    });
+  } else {
   await command(["provider", "add", "Plain", "id=plain", `url=${upstreamURL}/v1`, "key=local-plain-key", "models=test", "list=off"]);
   const balanceOnly = process.argv.includes("--balance-only"), fallbackOnly = process.argv.includes("--fallback-only"), checkinOnly = process.argv.includes("--checkin-only");
-  const imagesOnly = process.argv.includes("--images-only"), multiOnly = process.argv.includes("--multi-only");
-  const all = !fallbackOnly && !balanceOnly && !checkinOnly && !imagesOnly && !multiOnly;
+  const imagesOnly = process.argv.includes("--images-only"), multiOnly = process.argv.includes("--multi-only"), sessionsOnly = process.argv.includes("--sessions-only");
+  const all = !fallbackOnly && !balanceOnly && !checkinOnly && !imagesOnly && !multiOnly && !sessionsOnly;
   if (all || imagesOnly) await testImages();
   if (all || fallbackOnly) await testFallback();
-  if (all) await testSessions();
+  if (all || sessionsOnly) await testSessions();
   if (all || multiOnly) await testMultiProvider();
   if (all || balanceOnly) await testBalances();
   if (all || checkinOnly) {
@@ -1141,34 +1381,51 @@ try {
     await testAdvancedCheckins();
   }
 
-  // Empty configuration removes all registrations without reviving the old
-  // form/account metadata path. Previously saved credentials are retained.
+  // Empty configuration removes registrations; retained historical accounts
+  // must be references only, never upstream credentials.
   await stopGateway();
   await setOptions({ providers: {} });
-  const empty: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
-  assert.deepEqual(empty.loaded.find((p) => p.spec === pluginDir)!.provides ?? [], []);
-  const retainedCredentials: Accounts = JSON.parse(await readFile(join(sandbox, ".config/magpie/plugin-auth.json"), "utf8"));
-  if (all || fallbackOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "local-fallback-key-1"));
-  if (all || multiOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "rotated-key-a"));
-  if (all || balanceOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "balance-key-a"));
-  if (all || checkinOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "checkin-code-key"));
+  const connection = JSON.parse(await readFile(connectionPath, "utf8"));
+  const manifest = await fetch(`${serviceURL}/internal/manifest`, { headers: { "X-Service-Token": connection.token }, signal: AbortSignal.timeout(5000) });
+  assert.equal(manifest.status, 200);
+  assert.ok((await manifest.json()).slots.every((slot: unknown) => slot === null), "empty private configuration exposes no live provider slots");
+  const retainedCredentials = await assertPrivateHostState();
+  for (const id of [all || fallbackOnly ? "fallback" : "", all || multiOnly ? "compact_a" : "", all || balanceOnly ? "balance_a" : "", all || checkinOnly ? "checkin_code" : ""].filter(Boolean)) {
+    assert.ok(Object.values(retainedCredentials).some((a) => a.key?.startsWith(`advanced-provider:${id}:`)), `historical ${id} account retains only its reference`);
+  }
   await startGateway();
   const remaining = await fetch(`http://${addr}/v1/models`, { headers: { authorization: "Bearer magpie" }, signal: AbortSignal.timeout(5000) });
   assert.equal(remaining.status, 200);
   const modelIds = (await remaining.json()).data.map((model: { id: string }) => model.id);
   assert.ok(modelIds.includes("plain/test"), "Unrelated configured providers remain available");
-  // Magpie retains historical model listings independently of plugin hooks;
-  // the empty `provides` above verifies this plugin no longer registers any.
+  // Magpie retains historical provides/models independently of live hooks.
+  // Probe one historical model rather than mistaking that catalog for runtime.
+  if (all || imagesOnly) {
+    const count = upstreamWire.length;
+    const removed = await fetch(`http://${addr}/v1/responses`, { method: "POST", headers: { authorization: "Bearer magpie", "content-type": "application/json" },
+      body: JSON.stringify({ model: "mixed/normal", input: "removed provider must not execute", stream: false }), signal: AbortSignal.timeout(5000) });
+    await removed.body?.cancel();
+    assert.ok(removed.status >= 400 && removed.status < 500, "removed providers are unavailable through the historical host catalog");
+    assert.equal(upstreamWire.length, count, "removed providers cannot make upstream calls");
+  }
   assert.doesNotMatch(logs, /SyntaxError|ReferenceError/i);
   if (all) console.log("PASS: real Magpie Provider + Bun: Responses, Chat Completions and Anthropic Messages upstreams via providers-only configuration without login, isolated credentials, summary/pack, disabled native compression for message upstreams, trigger > compact > summary > optional pack, stable IDs on compaction, independent request-count rotation, no-threshold passthrough, exhausted-policy errors without host retries, tool calls, previous_response_id, conversations, JSON/SSE, and restart.");
+  }
 } catch (error) { console.error(logs); console.error(error); throw error; }
 finally {
-  await stopGateway();
-  for (const server of [upstream, ...fallbackUpstreams, billingUpstream]) {
-    server.closeAllConnections();
-    await new Promise((r) => server.close(r));
+  try { await stopGateway(); }
+  finally {
+    try { await stopService(); }
+    finally {
+      for (const server of [upstream, ...fallbackUpstreams, billingUpstream]) {
+        server.closeAllConnections();
+        const closed = Promise.withResolvers<void>();
+        server.close(() => closed.resolve());
+        await closed.promise;
+      }
+      if (process.env.KEEP_INTEGRATION_SANDBOX) console.error("sandbox:", sandbox);
+      // Windows can retain the exiting plugin host's directory handles briefly.
+      else await rm(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
   }
-  if (process.env.KEEP_INTEGRATION_SANDBOX) console.error("sandbox:", sandbox);
-  // Windows can retain the exiting plugin host's directory handles briefly.
-  else await rm(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
