@@ -4,12 +4,12 @@ import { accountHeaders, protocolOf, providerBaseURLs, providerCredentials, type
 import { executePreset } from "./checkin/executor.js";
 import { presetLoaders } from "./checkin/registry.generated.js";
 import type { CheckinPreset } from "./checkin/sdk.js";
-import type { CheckinContext, CheckinResult, ScriptCheckinContext } from "./checkin/types.js";
+import type { CheckinContext, CheckinResult } from "./checkin/types.js";
 import { telegramFailure, withTelegram } from "./telegram/actions.js";
 import type { TelegramBinding } from "./telegram/client.js";
 import type { JsonObject } from "./types.js";
 
-type ScriptCheckin = (ctx: ScriptCheckinContext) => unknown;
+type ScriptCheckin = (ctx: CheckinContext) => unknown;
 type Handler = CheckinPreset | ScriptCheckin;
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -81,10 +81,11 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
         const context: CheckinContext = { id: config.id, baseURL: baseURLs[0].replace(/\/$/, ""), baseURLs, protocol,
           key: keys[0], keys, credential, refreshToken, headers, provider: provider === undefined ? undefined : structuredClone(provider),
           signal: controller.signal, fetch: request };
-        let result: unknown;
-        if (typeof action !== "function") result = await executePreset(action, config, context, secrets);
-        else if (binding) result = await withTelegram(binding, controller.signal, secrets, async telegram => action({ ...context, telegram }));
-        else result = await action(context);
+        const invoke = async (telegram?: CheckinContext["telegram"]) => {
+          if (telegram) context.telegram = telegram;
+          return typeof action === "function" ? action(context) : executePreset(action, config, context, secrets);
+        };
+        const result = binding ? await withTelegram(binding, controller.signal, secrets, invoke) : await invoke();
         return checkinResult(result, secrets);
       };
       return await Promise.race([deadline, execute()]);

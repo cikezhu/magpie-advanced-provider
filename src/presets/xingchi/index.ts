@@ -22,10 +22,10 @@
  * SOFTWARE.
  */
 import { setTimeout as delay } from "node:timers/promises";
-import { definePanelPreset, type CheckinResult, type JsonObject } from "../../lib/checkin/sdk.js";
+import { openPanel } from "../../lib/checkin/panel.js";
+import { definePanelPreset, type CheckinResult } from "../../lib/checkin/sdk.js";
 
 const MAX_ACTIONS = 20;
-const object = (value: unknown): value is JsonObject => value !== null && typeof value === "object" && !Array.isArray(value);
 const count = (value: unknown) => (typeof value === "number" || typeof value === "string" && value.trim())
   && Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : undefined;
 
@@ -38,45 +38,11 @@ function failure(stage: string, response: { status: number; reason?: string }): 
 // The panel tokens are sent only to the configured first base's panel path.
 // No inference key, caller cookies, redirects or URL/key fallback.
 export default definePanelPreset(async (ctx, session) => {
-  let token = session.accessToken, refreshed = false;
-  if (!session.refreshToken) return { outcome: "ineligible", message: "请在对应 API key 的 cred 字段填写网页 refresh token" };
   const panel = new URL(ctx.baseURL);
   panel.pathname = `${panel.pathname.replace(/\/+$/, "").replace(/\/v1$/, "")}/api/v1/`;
   panel.search = ""; panel.hash = "";
-  const request = async (path: string, method = "GET", body?: { refresh_token: string }, authenticate = true) => {
-    ctx.signal.throwIfAborted();
-    const headers = new Headers({ accept: "application/json" });
-    if (authenticate && token) headers.set("authorization", `Bearer ${token}`);
-    const userAgent = ctx.headers.get("user-agent");
-    if (userAgent !== null) headers.set("user-agent", userAgent);
-    if (body) headers.set("content-type", "application/json");
-    const res = await ctx.fetch(new URL(path, panel), { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) });
-    let parsed: JsonObject | undefined;
-    try { parsed = await res.json(); } catch { /* Never expose raw upstream bodies. */ }
-    const data = object(parsed) && Object.hasOwn(parsed, "data") ? parsed.data : parsed;
-    return { status: res.status, ok: res.ok && object(parsed) && (parsed.code === undefined || parsed.code === 0) && object(data),
-      data, reason: object(parsed) ? parsed.reason : undefined };
-  };
-  const refresh = async () => {
-    refreshed = true;
-    const res = await request("auth/refresh", "POST", { refresh_token: session.refreshToken }, false);
-    if (!res.ok || typeof res.data.access_token !== "string" || !res.data.access_token.trim()
-      || res.data.refresh_token !== undefined && (typeof res.data.refresh_token !== "string" || !res.data.refresh_token.trim())) return false;
-    const tokens = { accessToken: res.data.access_token.trim(), refreshToken: res.data.refresh_token?.trim() ?? session.refreshToken };
-    // Persist rotation before any retry/action. A failed write fails this run
-    // rather than silently continuing with a refresh token that will be lost.
-    await session.save!(tokens);
-    token = tokens.accessToken;
-    return true;
-  };
-  const call = async (path: string, method = "GET") => {
-    let res = await request(path, method);
-    // Retry only an explicit unauthenticated rejection, never 403, network
-    // errors or an ambiguous POST outcome. At most one refresh per invocation.
-    if (res.status === 401 && session.refreshToken && !refreshed && await refresh()) res = await request(path, method);
-    return res;
-  };
-  if (!token && !await refresh()) return { outcome: "failed", message: "网页会话刷新失败，请更新对应 API key 的 cred 或重新登录站点" };
+  const call = await openPanel(ctx, session, panel);
+  if (typeof call !== "function") return call;
   // Only the explicit BUSY rejection can be retried. Network/unknown failures
   // after a POST may have committed an action, so never replay them here.
   const action = async (path: string) => {

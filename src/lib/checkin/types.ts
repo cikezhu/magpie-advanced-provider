@@ -23,6 +23,7 @@ export interface CheckinContext {
   provider: unknown;
   signal: AbortSignal;
   fetch: FetchImpl;
+  telegram?: TelegramActions;
 }
 
 export interface TelegramMessage {
@@ -32,15 +33,13 @@ export interface TelegramMessage {
   buttons: string[][];
 }
 
-export interface TelegramActions {
-  sendMessage(peer: string, text: string): Promise<TelegramMessage>;
-  getMessages(peer: string, limit?: number): Promise<TelegramMessage[]>;
-  waitForReply(peer: string, afterId: number): Promise<TelegramMessage>;
-  clickButton(peer: string, messageId: number, text: string): Promise<string>;
-}
+export type TelegramPeer = string | { username: string; botId: string };
 
-export interface ScriptCheckinContext extends CheckinContext {
-  telegram?: TelegramActions;
+export interface TelegramActions {
+  sendMessage(peer: TelegramPeer, text: string): Promise<TelegramMessage>;
+  getMessages(peer: string, limit?: number): Promise<TelegramMessage[]>;
+  waitForReply(peer: TelegramPeer, afterId: number): Promise<TelegramMessage>;
+  clickButton(peer: string, messageId: number, text: string): Promise<string>;
 }
 
 export interface CheckinResult {

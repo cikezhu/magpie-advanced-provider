@@ -999,6 +999,18 @@ test("宿主隐藏配置页或编辑表单时取消迟到的扫码任务，不�
   assert.doesNotMatch(page.roots.main.textContent, /forbidden/);
 });
 
+test("Keyruo 账号与密钥池独立选择 Telegram，保留网页令牌和池成员配置", async () => {
+  const keys = [{ key: "one", cred: "seed-one" }, { keys: [{ key: "two", cred: "member" }], cred: "seed-two" }];
+  const page = await loadPage(wrap({ ...base, key: keys, checkin: { type: "preset", preset: "keyruo" } }, { global: { telegramAccounts } }));
+  page.byLabel("账号 1 Telegram 账号").fire("change", "work");
+  page.byLabel("账号 2 Telegram 账号").fire("change", "personal");
+  page.byLabel("账号 2 cred").fire("input", "new-seed");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.key, [
+    { ...keys[0], telegramAccount: "work" }, { ...keys[1], telegramAccount: "personal", cred: "new-seed" },
+  ]);
+});
+
 test("自定义签到按继承的方式选择 Telegram 账号，保留手填、清除和预设行为", async () => {
   for (const type of ["code", "module", "upload"]) {
     const options = wrap({ ...base, templates: ["t"], key: { key: "k", cred: " manual ", extra: true } },

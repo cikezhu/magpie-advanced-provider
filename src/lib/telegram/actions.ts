@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Api, TelegramClient } from "teleproto";
-import type { TelegramActions, TelegramMessage } from "../checkin/types.js";
+import type { TelegramActions, TelegramMessage, TelegramPeer } from "../checkin/types.js";
 import { createClient, type TelegramBinding } from "./client.js";
 import { TelegramSessions } from "./session.js";
 
@@ -66,13 +66,29 @@ export function withTelegram<T>(binding: TelegramBinding, signal: AbortSignal, s
       return client;
     }
 
-    async function perform<R>(peer: string, fn: (client: TelegramClient) => Promise<R>): Promise<R> {
+    // Keep the verified entity for the matching reply, even if the username changes.
+    let pinned: { username: string; user: Api.User } | undefined;
+    async function perform<R>(peer: TelegramPeer, fn: (client: TelegramClient, target: string | Api.User) => Promise<R>): Promise<R> {
       active();
-      requireText(peer);
+      if (typeof peer === "string") requireText(peer);
+      else {
+        requireText(peer?.username);
+        requireText(peer.botId);
+      }
       try {
         const ready = await (connecting ??= open());
         active();
-        const result = await fn(ready);
+        let target: string | Api.User;
+        if (typeof peer === "string") target = peer;
+        else {
+          const { username, botId } = peer;
+          const user = pinned?.username === username ? pinned.user : await ready.getEntity(username);
+          active();
+          if (!("bot" in user) || !user.bot || user.id.toString() !== botId) throw failure("Telegram 机器人身份不匹配");
+          pinned = { username, user };
+          target = user;
+        }
+        const result = await fn(ready, target);
         active();
         return result;
       } catch (error) {
@@ -96,22 +112,22 @@ export function withTelegram<T>(binding: TelegramBinding, signal: AbortSignal, s
     const actions: TelegramActions = {
       async sendMessage(peer, text) {
         requireText(text);
-        return perform(peer, async client => copyMessage(await client.sendMessage(peer, { message: text, formattingEntities: [], linkPreview: false })));
+        return perform(peer, async (client, target) => copyMessage(await client.sendMessage(target, { message: text, formattingEntities: [], linkPreview: false })));
       },
       async getMessages(peer, limit = 10) {
         if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw failure(invalidArgument);
-        return perform(peer, async client => {
-          const messages = await client.getMessages(peer, { limit });
+        return perform(peer, async (client, target) => {
+          const messages = await client.getMessages(target, { limit });
           return Promise.all(messages.map(copyMessage));
         });
       },
       async waitForReply(peer, afterId) {
         requireId(afterId);
-        return perform(peer, async client => {
+        return perform(peer, async (client, target) => {
           let cursor = afterId;
           for (;;) {
             active();
-            const messages = await client.getMessages(peer, { minId: cursor, reverse: true, limit: 100 });
+            const messages = await client.getMessages(target, { minId: cursor, reverse: true, limit: 100 });
             active();
             for (const message of messages) {
               if (message.id <= cursor) continue;
@@ -125,9 +141,9 @@ export function withTelegram<T>(binding: TelegramBinding, signal: AbortSignal, s
       async clickButton(peer, messageId, text) {
         requireId(messageId);
         requireText(text);
-        return perform(peer, async client => {
+        return perform(peer, async (client, target) => {
           // With ids, teleproto returns undefined for a missing message or another chat.
-          const [message] = await client.getMessages(peer, { ids: messageId });
+          const [message] = await client.getMessages(target, { ids: messageId });
           active();
           if (message?.id !== messageId) throw failure(invalidButton);
           const rows = await message.getButtons() ?? [];

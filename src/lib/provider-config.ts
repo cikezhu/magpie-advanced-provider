@@ -20,7 +20,7 @@ interface BalanceCredential {
   user_id?: string;
 }
 
-type AccountKey = string | ({ id?: string; name?: string; cred?: string; balance_key?: string } &
+type AccountKey = string | ({ id?: string; name?: string; cred?: string; telegramAccount?: string; balance_key?: string } &
   (CredentialBinding | { keys: (string | CredentialBinding)[] }));
 
 interface NormalizedKey {
@@ -63,6 +63,7 @@ export interface ProviderConfig extends JsonObject {
   apiKey?: AccountKey | AccountKey[];
   keyId?: string;
   cred?: string;
+  telegramAccount?: string;
   credentialBindings?: CredentialBinding[];
   accountBalanceKey?: string;
   balance?: boolean | string;
@@ -218,6 +219,7 @@ function accountKey(value: string | JsonObject, field: string): NormalizedKey {
     return { keys, bindings: keys.map((key) => ({ key })) };
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${field} 必须是密钥字符串、密钥对象或密钥池对象`);
+  if (value.telegramAccount !== undefined && (typeof value.telegramAccount !== "string" || !/^[a-z0-9][a-z0-9_-]*$/.test(value.telegramAccount))) throw new Error(`${field}.telegramAccount 必须是有效的 Telegram 账号 ID`);
   if (Object.hasOwn(value, "keys")) {
     if (!Array.isArray(value.keys) || !value.keys.length) throw new Error(`${field}.keys 必须是非空数组`);
     for (const prop of ["id", "name"]) if (value[prop] !== undefined && (typeof value[prop] !== "string" || !value[prop].trim())) throw new Error(`${field}.${prop} 必须是非空字符串`);
@@ -248,6 +250,7 @@ export function providerAccounts(config: JsonObject, id: string): ProviderAccoun
     const authKey = index === 0 ? id : `${id}#${keyId}`;
     return { authKey, keyId, config: { ...config, id, name: normalized.name ?? (entries.length === 1 ? config.name : `${config.name ?? id} (${entry?.name ?? keyId})`),
       key: isPool ? normalized.keys : normalized.keys[0], keyId, credentialBindings: normalized.bindings,
+      telegramAccount: entry?.telegramAccount,
       cred: entry?.cred ?? (typeof entry === "string" ? config.cred : undefined), accountBalanceKey: normalized.balance_key, apiKey: undefined } };
   });
 }

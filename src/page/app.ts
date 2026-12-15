@@ -816,6 +816,8 @@
     const style = balanceChoice(ctx.layer.balance ?? ctx.inherited.balance) ?? "openai";
     const checkin = mergedCheckin(ctx);
     const anyRouter = checkin?.type === "preset" && checkin.preset === "anyrouter";
+    const keyruo = checkin?.type === "preset" && checkin.preset === "keyruo";
+    const poolOnly = anyRouter || keyruo;
     const spec = credSpec(checkin);
     const custom = customOrLegacy(checkin);
     const registry = state.options.global?.telegramAccounts;
@@ -824,11 +826,12 @@
       h("p", { class: "hint" }, h("strong", {}, "签到："), credSummary(spec)),
       h("p", { class: "hint" }, h("strong", {}, "余额："), `${BALANCE_SPECS[style].name}，${BALANCE_SPECS[style].summary}`));
     const render = () => {
-      const telegramIds: string[] | undefined = custom && registry && !globalThis.AutocompactTelegramConfig.problem(registry) ? registry.accounts : undefined;
+      const telegramIds: string[] | undefined = (custom || keyruo) && registry && !globalThis.AutocompactTelegramConfig.problem(registry) ? registry.accounts : undefined;
       fill(wrap, summary, read() === undefined ? h("p", { class: "hint" }, inherited === undefined ? "尚未配置 API key。" : "正在继承 API key；添加或编辑前可复制继承配置。") : null,
         ...entries().map((entry, index) => {
           const get = () => entries()[index];
           const pool = isObj(entry) && Object.hasOwn(entry, "keys");
+          const telegramAccount = isObj(entry) ? entry.telegramAccount : undefined;
           const set = (key: string, value: unknown) => {
             const current = get(); const next: PageObject = isObj(current) ? { ...current } : { key: current };
             if (value === undefined) delete next[key]; else next[key] = value;
@@ -849,7 +852,7 @@
             return h("div", { class: "key-pool" }, secretInput(keyLabel, isObj(binding) ? binding.key : binding, (value) => {
               if (isObj(current())) put("key", value);
               else set("keys", poolKeys().map((item, i) => i === keyIndex ? value : item));
-            }), !anyRouter && credentialBinding(() => bindingValue(current(), "cred"), (value) => put("cred", value), `${keyLabel} cred`, memberSpec),
+            }), !poolOnly && credentialBinding(() => bindingValue(current(), "cred"), (value) => put("cred", value), `${keyLabel} cred`, memberSpec),
             balanceBinding(() => bindingValue(current(), "balance_key"), (value) => put("balance_key", value), `${keyLabel} balance_key`, style),
             h("button", { type: "button", class: "link", onclick() { set("keys", poolKeys().filter((_, i) => i !== keyIndex)); renderKeys(); touch(); } }, `移除 ${keyLabel}`));
           }), h("button", { type: "button", class: "ghost", onclick() { set("keys", [...poolKeys(), ""]); renderKeys(); touch(); } }, `添加 ${label} 池密钥`));
@@ -858,14 +861,19 @@
             h("button", { type: "button", class: "icon", "aria-label": `移除 ${label}`, onclick() { const next = entries().filter((_, i) => i !== index); write(next.length ? next : undefined); render(); touch(); } }, "✕")),
             h("div", { class: "model-grid" }, metadata("id", "账号 ID（可选）"), metadata("name", "显示名称（可选）")),
             pool ? keys : secretInput(`${label} API key`, isObj(entry) ? entry.key : entry, (value) => { if (isObj(get())) set("key", value); else update(index, value); }),
-            pool && !anyRouter && !custom ? null : credentialBinding(() => bindingValue(get(), "cred"), (value) => set("cred", value), `${label} cred`, spec, telegramIds),
+            keyruo ? h("label", { class: "inline" }, "Telegram 账号", h("select", { "aria-label": `${label} Telegram 账号`,
+              onchange(e) { set("telegramAccount", e.target.value || undefined); touch(); } },
+              h("option", { value: "", selected: !telegramAccount }, telegramIds?.length ? "请选择账号" : "请先配置全局 Telegram Accounts"),
+              telegramAccount && !telegramIds?.includes(telegramAccount) ? h("option", { value: telegramAccount, selected: true }, `${telegramAccount}（未配置）`) : null,
+              telegramIds?.map(id => h("option", { value: id, selected: id === telegramAccount }, id)))) : null,
+            pool && !poolOnly && !custom ? null : credentialBinding(() => bindingValue(get(), "cred"), (value) => set("cred", value), `${label} cred`, spec, custom ? telegramIds : undefined),
             pool ? null : balanceBinding(() => bindingValue(get(), "balance_key"), (value) => set("balance_key", value), `${label} balance_key`, style));
         }), h("div", { class: "model-toolbar" },
           inherited !== undefined && read() === undefined ? h("button", { type: "button", class: "secondary small", onclick() { write(clone(inherited)); render(); touch(); } }, "复制继承的账号配置") : null,
           h("button", { type: "button", class: "ghost", onclick() { write([...entries(), ""]); render(); touch(); } }, "添加 API key 账号"),
           h("button", { type: "button", class: "ghost", onclick() { write([...entries(), { keys: [""] }]); render(); touch(); } }, "添加账号池")));
     };
-    if (ctx.kind === "global" && custom) refreshGlobalCredentials = render;
+    if (ctx.kind === "global" && (custom || keyruo)) refreshGlobalCredentials = render;
     render();
     return field({ ...ctx, set: (_, value) => write(value) }, { ...def, own: read() !== undefined }, wrap);
   }
@@ -1046,7 +1054,7 @@
         B(["advancedAutoCheckin"], "高级自动签到服务", "开启后由插件后台签到，Magpie 的手动和自动签到入口不再可用。需配置签到方式和账号 cred。", { def: false, rerender: true }),
         ...(advanced ? [{ type: "cron" as const, path: ["checkinCron"], label: "签到 Cron", def: L.checkinCron.defaultExpression, wide: true, hint: "点击各项选择时间，或直接填写五段表达式。按宿主本地时间执行，错过不补，失败不重试。" }] : []),
       ] },
-      ...(ctx.kind === "global" ? [{ title: "Telegram Accounts", desc: "供自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在宿主本机。", fields: [
+      ...(ctx.kind === "global" ? [{ title: "Telegram Accounts", desc: "供 Keyruo 和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在宿主本机。", fields: [
         { type: "telegramAccounts" as const, path: ["telegramAccounts"], label: "应用凭据与账号", wide: true },
       ] }] : []),
       { title: "账号与密钥", desc: "同一供应商下的每个 API key / 池注册为独立 Magpie auth 账号。", fields: [

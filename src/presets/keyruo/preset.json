@@ -1,0 +1,15 @@
+{
+  "id": "keyruo",
+  "name": "Keyruo",
+  "description": "Telegram 签到并兑换",
+  "order": 15,
+  "credential": {
+    "mode": "token",
+    "label": "Keyruo 网页 refresh token",
+    "placeholder": "Keyruo 网页 refresh token",
+    "hint": "选择已扫码登录的 Telegram 账号，cred 单独填写网页 refresh token。密钥池只在外层配置一次。"
+  },
+  "ui": {
+    "hint": "向 @keyruobot 发送 /checkin，将回复中的兑换码提交到 https://keyruo.com。轮换令牌保存在私有签到状态，不回写配置。连接和等待回复计入签到超时。"
+  }
+}

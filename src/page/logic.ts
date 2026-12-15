@@ -155,6 +155,7 @@ declare var AutocompactLogic: PageLogic;
   function accountKeyError(value: unknown) {
     if (typeof value === "string") return value.trim() ? null : "密钥不能为空";
     if (!isObj(value)) return "必须是密钥字符串、密钥对象或密钥池对象";
+    if (value.telegramAccount !== undefined && (typeof value.telegramAccount !== "string" || !ID_RE.test(value.telegramAccount))) return "telegramAccount 必须是有效的 Telegram 账号 ID";
     if (Object.hasOwn(value, "keys")) {
       if (!Array.isArray(value.keys) || !value.keys.length) return "keys 必须是非空数组";
       for (const [index, entry] of value.keys.entries()) {

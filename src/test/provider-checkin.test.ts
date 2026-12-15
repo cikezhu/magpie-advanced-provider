@@ -240,7 +240,7 @@ test("all custom script forms get only the four frozen methods, preserving cred 
   assert.equal(reads.mock.callCount(), 0);
 });
 
-test("manual binding requires a trimmed exact ID, ignores pool members, and never extends a preset", async t => {
+test("manual binding requires a trimmed exact ID, ignores pool members, and keeps Xingchi independent", async t => {
   await telegramState(t);
   const global = { telegramAccounts };
   const checkin = code('return { outcome: "done", credit: Object.hasOwn(ctx, "telegram") ? 1 : 0 };');
@@ -258,6 +258,25 @@ test("manual binding requires a trimmed exact ID, ignores pool members, and neve
   t.mock.method(xingchi, "run", async ctx => ({ outcome: "done", credit: Object.hasOwn(ctx, "telegram") ? 1 : 0 }));
   const panel = await plugin(client, { global, providers: { checkin: { ...base, cred: "personal", checkin: { type: "preset", preset: "xingchi" } } } });
   assert.deepEqual(await panel.auth.checkin(), { outcome: "done", credit: 0 });
+});
+
+test("Keyruo uses only the selected pool Telegram account, never its web credential or a pool member", async t => {
+  await telegramState(t);
+  const seen: string[] = [];
+  t.mock.method(TelegramSessions.prototype, "read", async (account: typeof binding) => { seen.push(account.id); return null; });
+  mockFetch(t, async req => {
+    assert.deepEqual(await req.json(), { refresh_token: "personal" });
+    return Response.json({ code: 0, data: { access_token: "access" } });
+  });
+  for (const telegramAccount of [undefined, "missing", "work"]) {
+    const key = { keys: [{ key: "inference", telegramAccount: "personal" }], cred: "personal", telegramAccount };
+    const hooks = await plugin(client, { global: { telegramAccounts }, providers: { checkin: { ...base, key,
+      checkin: { type: "preset", preset: "keyruo" } } } });
+    const result = await hooks.auth.checkin();
+    if (telegramAccount === "work") assert.match(result.message, /重新扫码登录/);
+    else assert.equal(result.outcome, "ineligible");
+  }
+  assert.deepEqual(seen, ["work"]);
 });
 
 test("Telegram failures are fixed messages; even a rejected saved session is redacted from script results", async t => {

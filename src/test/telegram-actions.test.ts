@@ -59,6 +59,25 @@ test("parallel first calls share one client, send literal text and expose only m
   assert.equal(sends.length, 1);
 });
 
+test("pinned bot sends and waits on the same verified entity, rejecting a recycled username or non-bot", async t => {
+  const peer = { username: "@keyruobot", botId: "9043183295" };
+  const bot = { id: BigInt(peer.botId), bot: true };
+  const entities = [{ id: 123n, bot: true }, { ...bot, bot: false }, bot];
+  const targets: unknown[] = [];
+  const f = await fixture(t, {
+    async getEntity(name: string) { assert.equal(name, peer.username); return entities.shift(); },
+    async sendMessage(target: unknown) { targets.push(target); return message(5, true); },
+    async getMessages(target: unknown) { targets.push(target); return [message(6, false, "reply")]; },
+  });
+  await f.run(async actions => {
+    await assert.rejects(actions.sendMessage(peer, "/checkin"), /身份不匹配/);
+    await assert.rejects(actions.sendMessage(peer, "/checkin"), /身份不匹配/);
+    const sent = await actions.sendMessage(peer, "/checkin");
+    assert.equal((await actions.waitForReply(peer, sent.id)).text, "reply");
+  });
+  assert.deepEqual(targets, [bot, bot]);
+});
+
 test("invalid peers, text, IDs and limits fail before a session read", async t => {
   const f = await fixture(t);
   const read = t.mock.method(f.sessions, "read");

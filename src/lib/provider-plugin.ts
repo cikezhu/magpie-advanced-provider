@@ -287,8 +287,9 @@ export function configurations(options: ProviderOptions = {}): NamedConfig[] {
 }
 
 function telegramFor(config: ProviderConfig, registry?: TelegramAccounts): TelegramBinding | undefined {
-  if (!registry || !config.checkin || config.checkin.type === "preset") return;
-  const id = config.cred?.trim();
+  if (!registry || !config.checkin) return;
+  const id = config.checkin.type !== "preset" ? config.cred?.trim()
+    : config.checkin.preset === "keyruo" ? config.telegramAccount : undefined;
   if (id && registry.accounts.includes(id)) return { id, apiId: registry.apiId, apiHash: registry.apiHash };
 }
 
