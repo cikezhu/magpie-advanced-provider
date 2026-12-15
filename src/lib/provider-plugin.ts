@@ -1,4 +1,6 @@
 import { join } from "node:path";
+import "../page/checkin-cron.js";
+import "../page/telegram-config.js";
 import { PROTOCOLS, providerSettings, balanceStyle, providerBalanceCredentials, hasCheckinCredential, accountModels, modelMap, providerBaseURLs, accountHeaders, providerCredentials, providerAccounts, resolveSummaryProvider, protocolOf } from "./provider-config.js";
 import type { ModelConfig, ModelMap, ProviderAccount, ProviderConfig } from "./provider-config.js";
 import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallback.js";
@@ -6,9 +8,15 @@ import { createSessionTransport, type SessionTransport } from "./session-transpo
 import { enrichModels, loadModelCatalog } from "./model-metadata.js";
 import { providerUsage, type ProviderUsage } from "./provider-balance.js";
 import { createProviderCheckin } from "./provider-checkin.js";
+import { configurePageLogins, ensurePageService } from "./page-service.js";
+import type { TelegramBinding } from "./telegram/client.js";
+import { CheckinScheduler, type ScheduledCheckin } from "./checkin/scheduler.js";
 import { failureCode } from "./diagnostics.js";
 import type { CheckinResult } from "./checkin/types.js";
 import type { FetchImpl, JsonObject, Protocol } from "./types.js";
+
+const checkinCron = globalThis.AutocompactCheckinCron;
+let scheduler: CheckinScheduler | undefined;
 
 // The host supplies raw configuration, including legacy fields migrated below.
 export interface ProviderOptions extends JsonObject {
@@ -214,18 +222,32 @@ function migrateCheckinCredentials(config: NamedConfig, id: string): NamedConfig
 
 export function configurations(options: ProviderOptions = {}): NamedConfig[] {
   if (Object.hasOwn(options, "provider")) throw new Error("顶层 provider 配置已移除，请迁移到 providers: { \"供应商 ID\": { ... } }");
-  const global = options.global ?? {};
-  if (!global || typeof global !== "object" || Array.isArray(global)) throw new Error("global 必须是配置对象");
+  const defaults = options.global ?? {};
+  if (typeof defaults !== "object" || Array.isArray(defaults)) throw new Error("global 必须是配置对象");
+  const { telegramAccounts, ...global } = defaults;
+  const problem = globalThis.AutocompactTelegramConfig.problem(telegramAccounts);
+  if (problem) throw new Error(problem);
+  const rejectTelegram = (layer: JsonObject) => {
+    if (Object.hasOwn(layer, "telegramAccounts")) throw new Error("telegramAccounts 只能配置在 global");
+  };
+  rejectTelegram(options);
   const rejectStandaloneBalanceKey = (config: JsonObject, path: string) => {
     if (Object.hasOwn(config, "balance_key")) throw new Error(`${path}.balance_key 已移除，请移入 API key 账号对象，与 cred 同级，值为令牌或 JSON 字符串`);
   };
+  function validateSchedule(config: JsonObject, path: string): void {
+    if (config.advancedAutoCheckin !== undefined && typeof config.advancedAutoCheckin !== "boolean") throw new Error(`${path}.advancedAutoCheckin 必须是布尔值`);
+    if (config.checkinCron !== undefined && !checkinCron.compile(config.checkinCron)) throw new Error(`${path}.checkinCron ${checkinCron.invalidMessage}`);
+  }
   rejectStandaloneBalanceKey(global, "global");
+  validateSchedule(global, "global");
   const templates = options.templates ?? {};
   if (!templates || typeof templates !== "object" || Array.isArray(templates)) throw new Error("templates 必须是以模板 ID 为键的对象");
   for (const [name, template] of Object.entries(templates)) {
     if (!name.trim()) throw new Error("template ID 不能为空");
     if (!template || typeof template !== "object" || Array.isArray(template)) throw new Error(`模板 ${name} 必须是配置对象`);
+    rejectTelegram(template);
     rejectStandaloneBalanceKey(template, `templates.${name}`);
+    validateSchedule(template, `templates.${name}`);
   }
   if (options.providers !== undefined) {
     if (!options.providers || typeof options.providers !== "object" || Array.isArray(options.providers)) throw new Error("providers 必须是以供应商 ID 为键的对象");
@@ -233,7 +255,9 @@ export function configurations(options: ProviderOptions = {}): NamedConfig[] {
     const providers: NamedConfig[] = [];
     for (const [id, config] of entries) {
       if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("每个 provider 必须是配置对象");
+      rejectTelegram(config);
       rejectStandaloneBalanceKey(config, `providers.${id}`);
+      if (config.enabled !== false) validateSchedule(config, `providers.${id}`);
       if (config.id !== undefined && config.id !== id) throw new Error("provider.id 必须与 providers 中的键一致");
       const references = config.templates ?? [];
       if (!Array.isArray(references) || references.some((name) => typeof name !== "string" || !Object.hasOwn(templates, name))) {
@@ -262,8 +286,24 @@ export function configurations(options: ProviderOptions = {}): NamedConfig[] {
   return [];
 }
 
+function telegramFor(config: ProviderConfig, registry?: TelegramAccounts): TelegramBinding | undefined {
+  if (!registry || !config.checkin || config.checkin.type === "preset") return;
+  const id = config.cred?.trim();
+  if (id && registry.accounts.includes(id)) return { id, apiId: registry.apiId, apiHash: registry.apiHash };
+}
+
 export async function providerSlot(slot: number, input: HostInput, options: ProviderOptions = {}): Promise<ProviderHooks> {
-  const configs = configurations(options);
+  const page = slot === 0 && globalThis.Bun;
+  if (page) await ensurePageService(options);
+  let configs: NamedConfig[];
+  try {
+    configs = configurations(options);
+  } catch (error) {
+    if (page) configurePageLogins(undefined);
+    throw error;
+  }
+  const registry: TelegramAccounts | undefined = options.global?.telegramAccounts;
+  if (page) configurePageLogins(registry);
   // Validate the whole file before any credential writes or registration. Each
   // provider owns its accounts; Magpie keeps account 1 under the provider id
   // and the rest under id#<key id>.
@@ -283,6 +323,30 @@ export async function providerSlot(slot: number, input: HostInput, options: Prov
   });
   const summaryProviders = Object.fromEntries(configs.map((config) => [config.id, config]));
   for (const config of configs) if (config.enabled !== false) resolveSummaryProvider(config.summary, config.id, summaryProviders);
+  // Slot zero owns the whole schedule, even when its own provider is disabled.
+  if (slot === 0) {
+    scheduler?.stop();
+    scheduler = undefined;
+    const jobs: ScheduledCheckin[] = [];
+    const schedules = new Map<string, ScheduledCheckin["matches"]>();
+    for (const provider of prepared) {
+      if (!provider || !provider.config.checkin || provider.config.advancedAutoCheckin !== true) continue;
+      const expression = provider.config.checkinCron ?? checkinCron.defaultExpression;
+      for (const { account, settings } of provider.accounts) {
+        if (!hasCheckinCredential(account.config)) continue;
+        let matches = schedules.get(expression);
+        if (!matches) {
+          matches = checkinCron.compile(expression)!;
+          schedules.set(expression, matches);
+        }
+        jobs.push({ account, baseURL: settings.baseURL, matches, telegram: telegramFor(account.config, registry) });
+      }
+    }
+    if (jobs.length) {
+      scheduler = new CheckinScheduler(jobs);
+      scheduler.start();
+    }
+  }
   if (slot >= configs.length) return {};
   const entry = prepared[slot];
   if (!entry) return {};
@@ -299,7 +363,7 @@ export async function providerSlot(slot: number, input: HostInput, options: Prov
   };
   const style = balanceStyle(config);
   const balanceConfigured = style !== "none" && accounts.some(({ account }) => providerBalanceCredentials(account.config, id).length > 0);
-  const checkinConfigured = config.checkin && accounts.some(({ account }) => hasCheckinCredential(account.config));
+  const checkinConfigured = config.advancedAutoCheckin !== true && config.checkin && accounts.some(({ account }) => hasCheckinCredential(account.config));
   let upstreams = upstreamCache.get(options);
   if (!upstreams) { upstreams = new Map(); upstreamCache.set(options, upstreams); }
   // The provider-wide queue is the first account's: foreign summary callers use
@@ -355,7 +419,10 @@ export async function providerSlot(slot: number, input: HostInput, options: Prov
   const checkinHandlers = new Map<string, CheckinHook>();
   const checkinFor = (account: ProviderAccount) => {
     let handler = checkinHandlers.get(account.authKey);
-    if (!handler) { handler = createProviderCheckin(account.config); checkinHandlers.set(account.authKey, handler); }
+    if (!handler) {
+      handler = createProviderCheckin(account.config, telegramFor(account.config, registry));
+      checkinHandlers.set(account.authKey, handler);
+    }
     return handler;
   };
   return {

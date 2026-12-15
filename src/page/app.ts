@@ -1,4 +1,5 @@
 (async function init() {
+  if (typeof magpie === "undefined") return;
   await magpie.ready;
   const L = globalThis.AutocompactLogic;
   const { ID_RE, isObj, clone, getPath, setPath, renameKey, asList, mergedFor, validateAll } = L;
@@ -58,11 +59,20 @@
     state.errors = validateAll(state.options);
     for (const [key, slot] of errorSlots) {
       const found = state.errors.filter((e) => e.scope === scopeOf(state.sel) && (e.field === key || e.field.startsWith(`${key}.`)));
-      slot.textContent = found.map((e) => e.message).join("；");
-      slot.parentElement?.classList.toggle("invalid", found.length > 0);
+      const messages = found.map((e) => e.message);
+      if (key === "advancedAutoCheckin" && !errorSlots.has("checkinCron") && errorsFor(scopeOf(state.sel)).some((e) => e.field === "checkinCron")) {
+        messages.push("已配置的签到 Cron 无效，请开启高级自动签到服务后修正或清空表达式。");
+      }
+      slot.textContent = messages.join("；");
+      slot.parentElement?.classList.toggle("invalid", messages.length > 0);
     }
     renderSidebar();
     const dirty = dirtyNow();
+    if (telegramRows.length) {
+      const unavailable = dirty || state.errors.some((error) => error.scope === "global" && error.field === "telegramAccounts")
+        ? "请先保存配置" : pageToken && globalThis.AutocompactTelegramConfig.pagePort(state.options.pagePort) === loadedPort ? "" : reopenPage;
+      for (const row of telegramRows) row.update(unavailable);
+    }
     saveButton.disabled = !dirty;
     revertButton.disabled = !dirty;
     migrateButton.hidden = !L.hasLegacyCheckinCredentials(state.options);
@@ -186,10 +196,11 @@
     rows?: number;
     min?: number;
     max?: number;
-  } & ({ type: "text" | "textarea" | "int" | "ratio" | "bool" | "balance" | "providerRef" }
+  } & ({ type: "text" | "cron" | "textarea" | "int" | "ratio" | "balance" | "providerRef" }
+    | { type: "bool"; rerender?: boolean }
     | { type: "select"; options: string[]; rerender?: boolean });
   type FormField = SimpleField | (PageField & PageListField & { type: "urls" })
-    | (PageField & { type: "templates" | "headers" | "checkin" | "keyConfig" | "models" | "prompt" });
+    | (PageField & { type: "templates" | "headers" | "checkin" | "telegramAccounts" | "keyConfig" | "models" | "prompt" });
   interface Section { title: string; desc: string; fields: FormField[]; collapsed?: boolean; note?: string }
   const numberOf = (input: HTMLInputElement) => (input.value.trim() === "" ? undefined : Number(input.value));
   const textOf = (input: HTMLInputElement | HTMLTextAreaElement) => (input.value === "" ? undefined : input.value);
@@ -232,6 +243,8 @@
     switch (def.type) {
       case "text":
         return h("input", { type: "text", value: value ?? "", placeholder, spellcheck: "false", oninput: (e) => commit(textOf(e.target)) });
+      case "cron":
+        return cronEditor(value, inherit, placeholder, commit);
       case "textarea":
         return h("textarea", { rows: def.rows ?? 4, placeholder, spellcheck: "false", value: value ?? "", oninput: (e) => commit(textOf(e.target)) });
       case "int": case "ratio":
@@ -240,7 +253,11 @@
         const current = value === undefined ? "" : String(value);
         const inheritedBool = inherit === undefined ? def.def : inherit;
         const base = inheritLabel(ctx, def, inheritedBool).replace(String(inheritedBool), inheritedBool ? "开启" : "关闭");
-        return h("select", { onchange: (e) => commit(e.target.value === "" ? undefined : e.target.value === "true") },
+        return h("select", { "aria-label": def.label, onchange(e) {
+          ctx.set(def.path, e.target.value === "" ? undefined : e.target.value === "true");
+          if (def.rerender) renderMain();
+          touch();
+        } },
           h("option", { value: "", selected: current === "" }, base),
           h("option", { value: "true", selected: current === "true" }, "开启"),
           h("option", { value: "false", selected: current === "false" }, "关闭"));
@@ -278,6 +295,94 @@
   }
 
   const simple = (ctx: PageContext, def: SimpleField) => field(ctx, def, control(ctx, def));
+
+  function cronEditor(value: string | undefined, inherit: string, placeholder: string, commit: (value?: string) => void) {
+    const units = [
+      { name: "分钟", start: 0, count: 60, every: "每分钟" },
+      { name: "小时", start: 0, count: 24, every: "每小时" },
+      { name: "日期", start: 1, count: 31, every: "不限" },
+      { name: "月份", start: 1, count: 12, every: "每月" },
+      { name: "星期", start: 0, count: 7, every: "不限" },
+    ];
+    const weekday = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    const label = (index: number, n: number) => index === 4 ? weekday[n] : String(n).padStart(2, "0");
+    const input = h("input", { type: "text", class: "mono", "aria-label": "签到 Cron", spellcheck: "false", value: value ?? "", placeholder,
+      oninput: () => update(textOf(input)) });
+    const panel = h("div", { class: "cron-panel" });
+    const note = h("p", { class: "hint" });
+    let schedule = L.checkinCron.parse(value === undefined ? inherit : value);
+    let active = -1;
+    let choices: HTMLButtonElement[] = [];
+    let step: HTMLSelectElement | undefined;
+    const summaries = units.map((_, i) => h("strong", { id: `cron-value-${i}` }));
+    const tabs = units.map(({ name }, i) => h("button", { type: "button", "aria-label": `编辑${name}`, "aria-describedby": `cron-value-${i}`, onclick() {
+      active = active === i ? -1 : i;
+      if (active !== -1) openPanel(active);
+      sync();
+    } }, name, summaries[i]));
+    const graphic = h("div", { class: "cron-graphic" }, h("div", { class: "cron-fields" }, tabs), panel, note);
+
+    function update(next?: string) {
+      schedule = L.checkinCron.parse(next === undefined ? inherit : next);
+      sync();
+      commit(next);
+    }
+    function replace(part: string) {
+      const fields = schedule!.fields;
+      if (fields[active] === part) return;
+      fields[active] = part;
+      input.value = fields.join(" ");
+      update(input.value);
+    }
+    function openPanel(index: number) {
+      const { name, start, count } = units[index];
+      const shortcut = (title: string, part: string) => h("button", { type: "button", class: "secondary small", onclick: () => replace(part) }, title);
+      step = index === 4 ? undefined : h("select", { "aria-label": `${name}步长`, onchange(e) { replace(`*/${e.target.value}`); } },
+        h("option", { value: "", disabled: true }, "选择步长"),
+        Array.from({ length: count - 2 }, (_, i) => h("option", { value: i + 2 }, `每 ${i + 2} ${["分钟", "小时", "天", "个月"][index]}`)));
+      choices = Array.from({ length: count }, (_, i) => {
+        const n = start + i;
+        return h("button", { type: "button", "aria-label": `${name} ${label(index, n)}`, onclick() {
+          const { fields, values } = schedule!;
+          const selected = new Set(fields[index] === "*" ? [] : values[index]);
+          if (!selected.delete(n)) selected.add(n);
+          replace(selected.size ? [...selected].sort((a, b) => a - b).join(",") : "*");
+        } }, label(index, n));
+      });
+      fill(panel, h("div", { class: "cron-tools" }, shortcut("不限", "*"), step,
+        index === 4 ? [shortcut("周一至周五", "1-5"), shortcut("周末", "0,6")] : null,
+        h("span", { class: "hint" }, "可多选，取消最后一项恢复不限")),
+        h("div", { class: `cron-values cron-values-${index}`, role: "group", "aria-label": name }, choices));
+    }
+    function sync() {
+      graphic.hidden = !schedule;
+      if (!schedule) return;
+      const { fields, values, both } = schedule;
+      units.forEach(({ every }, i) => {
+        const part = fields[i];
+        let summary = part;
+        if (part === "*") summary = every;
+        else if (values[i].size === 1) summary = label(i, values[i].values().next().value!);
+        else if (i === 4 && part === "1-5") summary = "周一至五";
+        else if (i === 4 && part === "0,6") summary = "周末";
+        else if (part.length > 6) summary = `${values[i].size} 项`;
+        summaries[i].textContent = summary;
+        tabs[i].setAttribute("aria-expanded", String(i === active));
+        tabs[i].setAttribute("title", part);
+      });
+      note.textContent = fields[2] !== "*" && fields[4] !== "*" ? (both ? "日期和星期需同时匹配。" : "日期和星期匹配任一项即可。") : "";
+      panel.hidden = active === -1;
+      if (active === -1) return;
+      const part = fields[active];
+      if (step) {
+        const stride = part.startsWith("*/") ? Number(part.slice(2)) : 0;
+        step.value = stride > 1 && stride < units[active].count ? String(stride) : "";
+      }
+      choices.forEach((button, i) => button.setAttribute("aria-pressed", String(part !== "*" && values[active].has(units[active].start + i))));
+    }
+    sync();
+    return h("div", { class: "stack" }, input, graphic);
+  }
 
   // 字符串列表（baseURL / models 数组）。
   function listEditor(ctx: PageContext, def: PageListField, { write, read }: { read(): string[]; write(items: string[]): void }) {
@@ -335,6 +440,203 @@
       h("button", { type: "button", class: "icon", title: `显示/隐藏${label}`, "aria-label": `显示/隐藏${label}`, onclick() { input.type = input.type === "text" ? "password" : "text"; } }, "👁")));
   }
 
+  // ---------- Telegram 登录只在当前页面存活，不写入配置或草稿 ----------
+  const pageToken = document.querySelector?.<HTMLMetaElement>('meta[name="page-token"]')?.content;
+  const reopenPage = "请从 Magpie 重新打开配置页";
+  let loadedPort: number;
+  type TelegramDraft = Omit<TelegramAccounts, "apiId"> & { apiId?: number };
+  const telegramRows: { update(reason: string): void; pause(): void; stop(): void }[] = [];
+  let refreshGlobalCredentials: (() => void) | undefined;
+  type TelegramMethod = "status" | "start" | "poll" | "password" | "cancel" | "forget";
+  type TelegramReply = { state: "starting"; flowId?: string } | { state: "qr"; image: string; expires: number }
+    | { state: "empty" | "saved" | "invalid" | "password" | "verifying" | "cancelled" | "expired" } | { state: "failed"; error: string };
+
+  async function telegramRequest(method: TelegramMethod, params: PageObject): Promise<TelegramReply> {
+    const unavailable = { state: "failed", error: reopenPage } as const;
+    if (!pageToken) return unavailable;
+    try {
+      const response = await fetch(`api/telegram/${method}`, {
+        method: "POST", credentials: "omit", redirect: "error", keepalive: method === "cancel",
+        headers: { "Content-Type": "application/json", "X-Page-Token": pageToken }, body: JSON.stringify(params),
+      });
+      if (response.status === 403 || response.status === 404) return unavailable;
+      if (response.status === 410) return { state: "expired" };
+      // 写入已开始，不能再取消；继续轮询直到收到最终状态。
+      if (response.status === 409 && method === "cancel") return { state: "verifying" };
+      const body = await response.json();
+      if (response.ok && body.state) return body;
+      return typeof body.error === "string" ? { state: "failed", error: body.error } : unavailable;
+    } catch { return unavailable; }
+  }
+
+  function telegramAccountRow(registry: TelegramDraft, index: number, remove: () => void) {
+    const id = h("input", { type: "text", value: registry.accounts[index], "aria-label": `Telegram 账号 ${index + 1} ID`,
+      placeholder: "personal", autocomplete: "off", spellcheck: "false", oninput(e) { registry.accounts[index] = e.target.value; refreshGlobalCredentials?.(); touch(); } });
+    const local = h("span", { class: "telegram-status", "aria-live": "polite" });
+    const actions = h("div", { class: "model-toolbar" });
+    const panel = h("div", { class: "telegram-login" });
+    const notice = h("p", { class: "telegram-notice", "aria-live": "polite" });
+    let snapshot: "empty" | "saved" | "invalid" | undefined;
+    let version = 0, flowId: string | undefined, blocked: string | undefined;
+    let pollTimer: Parameters<typeof clearTimeout>[0], qrTimer: Parameters<typeof clearTimeout>[0];
+    let signingIn = false;
+    let image: string | undefined, password: HTMLInputElement | undefined;
+
+    function clearPanel() {
+      clearTimeout(qrTimer);
+      if (password) password.value = "";
+      password = undefined;
+      image = undefined;
+      fill(panel);
+    }
+    function stop() {
+      signingIn = false;
+      version++;
+      clearTimeout(pollTimer);
+      clearPanel();
+      if (flowId) void telegramRequest("cancel", { flowId });
+      flowId = undefined;
+    }
+    function idle(message = "", failed = false) {
+      signingIn = false;
+      clearPanel();
+      flowId = undefined;
+      local.textContent = blocked || (snapshot === "saved" ? "本机已保存" : snapshot === "invalid" ? "本机登录无效" : snapshot === "empty" ? "本机未登录" : "状态未知");
+      local.className = `telegram-status ${snapshot ?? ""}`;
+      notice.textContent = message;
+      notice.className = `telegram-notice${failed ? " error-text" : ""}`;
+      const start = h("button", { type: "button", class: "small", disabled: !!blocked || !snapshot, onclick: () => request("start") }, snapshot === "saved" ? "重新扫码" : "扫码登录");
+      fill(actions, start, snapshot === "saved" || snapshot === "invalid" ? armed("清除本机登录", () => request("forget"), "danger small") : null);
+    }
+    function showQr(reply: Extract<TelegramReply, { state: "qr" }>) {
+      const expires = reply.expires * 1000;
+      if (expires <= Date.now()) {
+        clearPanel();
+        notice.textContent = "正在刷新二维码…";
+        return;
+      }
+      if (image === reply.image) return;
+      clearPanel();
+      image = reply.image;
+      const countdown = h("span", { class: "telegram-countdown" });
+      fill(panel, h("img", { src: image, alt: "Telegram 登录二维码", width: 240, height: 240 }),
+        h("div", { class: "stack" }, h("strong", {}, "Telegram → 设置 → 设备 → 连接桌面设备"),
+          h("p", {}, "用手机扫描二维码，仅授权你信任的宿主。"), countdown));
+      notice.textContent = "等待扫码";
+      const tick = () => {
+        const left = expires - Date.now();
+        if (left <= 0) { clearPanel(); notice.textContent = "正在刷新二维码…"; return; }
+        countdown.textContent = `${Math.ceil(left / 1000)} 秒后刷新`;
+        qrTimer = setTimeout(tick, Math.min(left, 1000));
+      };
+      tick();
+    }
+    function showPassword() {
+      if (password) return;
+      clearPanel();
+      const submit = () => {
+        if (!password?.value) return;
+        const value = password.value;
+        clearPanel();
+        void request("password", { flowId, password: value });
+      };
+      const submitButton = h("button", { type: "button", disabled: true, onclick: submit }, "提交密码");
+      password = h("input", { type: "password", autocomplete: "off", spellcheck: "false", "aria-label": "两步验证密码",
+        oninput(e) { submitButton.disabled = !e.target.value; },
+        onkeydown(e) { if ("key" in e && e.key === "Enter") { e.preventDefault(); submit(); } } });
+      notice.textContent = "请输入 Telegram 两步验证密码";
+      fill(panel, h("label", { class: "inline grow" }, "两步验证密码", password), submitButton);
+      password.focus?.();
+    }
+    async function request(method: TelegramMethod, params: PageObject = { id: registry.accounts[index], apiId: registry.apiId, apiHash: registry.apiHash }) {
+      const current = ++version;
+      clearTimeout(pollTimer);
+      if (method === "start") {
+        signingIn = true;
+        notice.className = "telegram-notice";
+        notice.textContent = "正在获取二维码…";
+        fill(actions, h("button", { type: "button", class: "secondary small", onclick() {
+          clearPanel();
+          if (flowId) void request("cancel", { flowId });
+          else { stop(); idle("已取消"); }
+        } }, "取消登录"));
+      } else if (method === "cancel" || method === "forget" || method === "status") {
+        fill(actions);
+        notice.textContent = "";
+        local.textContent = method === "cancel" ? "正在取消…" : method === "forget" ? "正在清除…" : "正在读取本机状态…";
+      } else if (method === "password") notice.textContent = "正在验证…";
+      const reply = await telegramRequest(method, params);
+      if (current !== version) {
+        if (method === "start" && reply.state === "starting" && reply.flowId) void telegramRequest("cancel", { flowId: reply.flowId });
+        return;
+      }
+      switch (reply.state) {
+        case "empty": case "saved": case "invalid":
+          snapshot = reply.state;
+          return idle();
+        case "cancelled": return idle("已取消");
+        case "expired": return idle("登录已过期，请重新扫码。", true);
+        case "failed":
+          if (reply.error === reopenPage) snapshot = undefined;
+          else if (method === "password") stop();
+          return idle(reply.error, true);
+        case "starting":
+          if (reply.flowId) flowId = reply.flowId;
+          clearPanel(); notice.textContent = "正在获取二维码…";
+          break;
+        case "qr": showQr(reply); break;
+        case "password": showPassword(); break;
+        case "verifying":
+          clearPanel();
+          if (method === "cancel") local.textContent = "正在保存本机登录…";
+          notice.textContent = "正在验证…";
+          break;
+      }
+      pollTimer = setTimeout(() => request("poll", { flowId }), 1000);
+    }
+    telegramRows.push({
+      stop,
+      pause() { if (signingIn) { stop(); idle("已取消"); } },
+      update(reason) {
+        if (blocked === reason) return;
+        stop();
+        blocked = reason;
+        snapshot = undefined;
+        if (reason) idle(); else void request("status");
+      },
+    });
+    return h("div", { class: "model account telegram-account" },
+      h("div", { class: "model-toolbar" }, h("label", { class: "inline grow" }, "账号 ID", id), local, actions, armed("移除账号", remove, "danger small")),
+      notice, panel);
+  }
+
+  function telegramAccountsField(ctx: PageContext, def: PageField) {
+    const registry: TelegramDraft | undefined = ctx.layer.telegramAccounts;
+    if (registry !== undefined && (!isObj(registry) || Object.keys(registry).some((key) => !["apiId", "apiHash", "accounts"].includes(key))
+      || (registry.apiId !== undefined && typeof registry.apiId !== "number") || typeof registry.apiHash !== "string"
+      || !Array.isArray(registry.accounts) || !registry.accounts.length || !registry.accounts.every((id) => typeof id === "string"))) {
+      return field(ctx, def, h("p", { class: "hint warn" }, "配置结构无效。请在 JSON 源码中修正，或重置后重新添加。"));
+    }
+    const add = h("button", { type: "button", class: "ghost", onclick() {
+      if (registry) registry.accounts.push("");
+      else ctx.set(def.path, { apiHash: "", accounts: [""] });
+      renderMain(); touch();
+    } }, "添加 Telegram 账号");
+    const body = registry ? h("div", { class: "stack telegram-accounts" },
+      h("div", { class: "model-grid" }, h("label", { class: "inline" }, "API ID", h("input", { type: "number", min: 1, max: 2147483647, step: 1,
+        value: registry.apiId ?? "", "aria-label": "API ID", oninput(e) { ctx.set([...def.path, "apiId"], numberOf(e.target)); refreshGlobalCredentials?.(); touch(); } })),
+      secretInput("API Hash", registry.apiHash, (hash) => { registry.apiHash = hash; refreshGlobalCredentials?.(); })),
+      h("p", { class: "hint" }, "从 my.telegram.org 获取应用凭据。JSON 源码含 API Hash，请勿分享。账号 ID 是自定义签到引用名，不是手机号。"),
+      h("p", { class: "hint" }, "改名、移除账号或更换应用不会修改 cred 或删除原登录。请先清除本机登录；要撤销远程授权，请在 Telegram 的设备管理中操作。"),
+      window.location?.protocol === "http:" ? h("p", { class: "hint warn" }, "当前连接未加密，请仅在可信网络中使用，建议启用 HTTPS。") : null,
+      registry.accounts.map((_, index) => telegramAccountRow(registry, index, () => {
+        registry.accounts.splice(index, 1);
+        if (!registry.accounts.length) ctx.set(def.path, undefined);
+        renderMain(); touch();
+      })), add) : add;
+    return field(ctx, { ...def, noReset: true }, body);
+  }
+
   // ---------- 账号凭据：随签到预设与余额方式切换填写方式 ----------
   const presetTitle = (preset: PagePreset) => `${preset.name}（${preset.description}）`;
   type CredentialSpec = { title: string } & (PagePreset["credential"] | { mode: "none" | "free"; hint?: string });
@@ -350,21 +652,24 @@
     if (typeof value === "boolean") return value ? "openai" : "none";
     if (typeof value === "string" && Object.hasOwn(BALANCE_SPECS, value)) return value as keyof typeof BALANCE_SPECS;
   }
+  const customOrLegacy = (value: PageObject) => value?.type === "code" || value?.type === "upload" || value?.type === "module";
   function credSpec(checkin: unknown): CredentialSpec {
     if (!isObj(checkin)) return { mode: "none", title: "未启用" };
     const preset = checkin.type === "preset" ? L.PRESETS.get(checkin.preset) : undefined;
     if (preset) return { ...preset.credential, title: presetTitle(preset) };
-    return { mode: "free", title: checkin.type === "preset" ? "签到预设" : "自定义签到", hint: "脚本通过 ctx.credential 读取；留空则传入空字符串。" };
+    if (customOrLegacy(checkin)) return { mode: "free", title: "自定义签到", hint: "ctx.credential 保留 cred 原文。去除首尾空白后与全局账号 ID 相同，脚本即可使用 ctx.telegram。" };
+    return { mode: "free", title: "签到预设" };
   }
   const credSummary = (spec: CredentialSpec) => spec.mode === "none" ? "未启用，无需填写 cred。"
-    : `${spec.title}，${spec.mode === "login" ? "cred 填写登录账号和口令。" : spec.mode === "token" ? `cred 填写${spec.label}。` : "cred 按脚本需要填写令牌 / Cookie 或账号登录。"}`;
+    : `${spec.title}，${spec.mode === "login" ? "cred 填写登录账号和口令。" : spec.mode === "token" ? `cred 填写${spec.label}。`
+      : spec.hint ? "账号或池外层的 cred 可填 Telegram 账号 ID，也可按脚本需要填写凭据。" : "请先选择有效预设。"}`;
 
   function bindingHead(title: string, tag: string, required = false) {
     return h("div", { class: "binding-head" }, h("span", { class: "inline-title" }, title), h("span", { class: `tag${required ? " req" : ""}` }, tag));
   }
 
   // cred 与 balance_key 一样存储字符串；token 模式直接写原文，login 模式写 {"username","secret"} JSON，free 模式可在两者间切换。
-  function credentialBinding(get: () => string | undefined, set: (value?: string) => void, label: string, spec: CredentialSpec) {
+  function credentialBinding(get: () => string | undefined, set: (value?: string) => void, label: string, spec: CredentialSpec, telegramIds?: string[]) {
     if (spec.mode === "none" && get() === undefined) return null;
     const box = h("div", { class: "binding" });
     const loginOf = () => {
@@ -378,18 +683,26 @@
       const picker = spec.mode === "free" ? h("select", { "aria-label": `${label} 格式`, onchange(e) {
         if (e.target.value === "login") setLogin({}); else set("");
         render(); touch();
-      } }, h("option", { value: "token", selected: !login }, "令牌 / Cookie"), h("option", { value: "login", selected: !!login }, "账号登录")) : null;
+      } }, h("option", { value: "token", selected: !login }, telegramIds ? "令牌 / Cookie / Telegram 账号 ID" : "令牌 / Cookie"), h("option", { value: "login", selected: !!login }, "账号登录")) : null;
+      const selected = typeof value === "string" && telegramIds?.includes(value.trim()) ? value.trim() : "";
+      const telegram = telegramIds?.length ? h("select", { "aria-label": `${label} 选择 Telegram 账号`, onchange(e) {
+        set(e.target.value || undefined);
+        render(); touch();
+      } }, h("option", { value: "", selected: !selected }, "手动填写"),
+      telegramIds.map((id) => h("option", { value: id, selected: id === selected }, id))) : null;
       const body = mode === "login"
         ? h("div", { class: "model-grid", role: "group", "aria-label": spec.mode === "login" ? spec.label : label },
           h("label", { class: "inline" }, `${label} 用户名`, h("input", { type: "text", value: login?.username ?? "", "aria-label": `${label} 用户名`, autocomplete: "off", spellcheck: "false",
             oninput(e) { setLogin({ username: e.target.value }); touch(); } })),
           secretInput(`${label} 登录口令`, login?.secret, (next) => setLogin({ secret: next })))
-        : secretInput(label, value, set, spec.mode === "token" ? { caption: `${label}（${spec.label}）`, placeholder: spec.placeholder } : undefined);
+        : secretInput(label, value, (next) => { set(next); if (telegram) telegram.value = telegramIds?.includes(next.trim()) ? next.trim() : ""; },
+          spec.mode === "token" ? { caption: `${label}（${spec.label}）`, placeholder: spec.placeholder } : undefined);
       const warn = spec.mode === "none" ? "签到未启用，该 cred 暂不使用。"
         : spec.mode === "login" && value !== undefined && value !== "" && !login ? "当前 cred 不是账号登录 JSON；填写用户名或口令后将覆盖原值。"
         : spec.mode === "token" && login ? "当前 cred 是账号登录 JSON，与所选预设不匹配；编辑后将替换为令牌。" : null;
       const hint = spec.hint ?? (spec.mode === "token" ? "每个账号单独签到，凭据失效后需手动更新。" : null);
-      fill(box, bindingHead(spec.mode === "login" ? "登录凭据 cred" : "签到凭据 cred", spec.title), picker, body,
+      fill(box, bindingHead(spec.mode === "login" ? "登录凭据 cred" : "签到凭据 cred", spec.title),
+        telegram ? h("label", { class: "inline" }, "选择 Telegram 账号", telegram) : null, picker, body,
         warn ? h("p", { class: "hint warn" }, warn) : null, hint ? h("p", { class: "hint" }, hint) : null,
         h("button", { type: "button", class: "link", onclick() { set(undefined); render(); touch(); } }, `清除 ${label}（使用默认凭据）`));
     };
@@ -504,10 +817,14 @@
     const checkin = mergedCheckin(ctx);
     const anyRouter = checkin?.type === "preset" && checkin.preset === "anyrouter";
     const spec = credSpec(checkin);
+    const custom = customOrLegacy(checkin);
+    const registry = state.options.global?.telegramAccounts;
+    const memberSpec = custom ? { ...spec, hint: "池成员的 cred 单独保留，自定义签到使用池外层的 cred。" } : spec;
     const summary = h("div", { class: "binding-summary" },
       h("p", { class: "hint" }, h("strong", {}, "签到："), credSummary(spec)),
       h("p", { class: "hint" }, h("strong", {}, "余额："), `${BALANCE_SPECS[style].name}，${BALANCE_SPECS[style].summary}`));
     const render = () => {
+      const telegramIds: string[] | undefined = custom && registry && !globalThis.AutocompactTelegramConfig.problem(registry) ? registry.accounts : undefined;
       fill(wrap, summary, read() === undefined ? h("p", { class: "hint" }, inherited === undefined ? "尚未配置 API key。" : "正在继承 API key；添加或编辑前可复制继承配置。") : null,
         ...entries().map((entry, index) => {
           const get = () => entries()[index];
@@ -532,7 +849,7 @@
             return h("div", { class: "key-pool" }, secretInput(keyLabel, isObj(binding) ? binding.key : binding, (value) => {
               if (isObj(current())) put("key", value);
               else set("keys", poolKeys().map((item, i) => i === keyIndex ? value : item));
-            }), !anyRouter && credentialBinding(() => bindingValue(current(), "cred"), (value) => put("cred", value), `${keyLabel} cred`, spec),
+            }), !anyRouter && credentialBinding(() => bindingValue(current(), "cred"), (value) => put("cred", value), `${keyLabel} cred`, memberSpec),
             balanceBinding(() => bindingValue(current(), "balance_key"), (value) => put("balance_key", value), `${keyLabel} balance_key`, style),
             h("button", { type: "button", class: "link", onclick() { set("keys", poolKeys().filter((_, i) => i !== keyIndex)); renderKeys(); touch(); } }, `移除 ${keyLabel}`));
           }), h("button", { type: "button", class: "ghost", onclick() { set("keys", [...poolKeys(), ""]); renderKeys(); touch(); } }, `添加 ${label} 池密钥`));
@@ -541,13 +858,14 @@
             h("button", { type: "button", class: "icon", "aria-label": `移除 ${label}`, onclick() { const next = entries().filter((_, i) => i !== index); write(next.length ? next : undefined); render(); touch(); } }, "✕")),
             h("div", { class: "model-grid" }, metadata("id", "账号 ID（可选）"), metadata("name", "显示名称（可选）")),
             pool ? keys : secretInput(`${label} API key`, isObj(entry) ? entry.key : entry, (value) => { if (isObj(get())) set("key", value); else update(index, value); }),
-            pool && !anyRouter ? null : credentialBinding(() => bindingValue(get(), "cred"), (value) => set("cred", value), `${label} cred`, spec),
+            pool && !anyRouter && !custom ? null : credentialBinding(() => bindingValue(get(), "cred"), (value) => set("cred", value), `${label} cred`, spec, telegramIds),
             pool ? null : balanceBinding(() => bindingValue(get(), "balance_key"), (value) => set("balance_key", value), `${label} balance_key`, style));
         }), h("div", { class: "model-toolbar" },
           inherited !== undefined && read() === undefined ? h("button", { type: "button", class: "secondary small", onclick() { write(clone(inherited)); render(); touch(); } }, "复制继承的账号配置") : null,
           h("button", { type: "button", class: "ghost", onclick() { write([...entries(), ""]); render(); touch(); } }, "添加 API key 账号"),
           h("button", { type: "button", class: "ghost", onclick() { write([...entries(), { keys: [""] }]); render(); touch(); } }, "添加账号池")));
     };
+    if (ctx.kind === "global" && custom) refreshGlobalCredentials = render;
     render();
     return field({ ...ctx, set: (_, value) => write(value) }, { ...def, own: read() !== undefined }, wrap);
   }
@@ -582,7 +900,6 @@
   }
 
   function checkinField(ctx: PageContext, def: PageField) {
-    if (state.sel.kind === "template") ctx = { ...ctx, inherited: state.options.global ?? {} };
     const set = ctx.set;
     ctx = { ...ctx, set(path, value) {
       if (path.length === 1 && path[0] === "checkin" && value === undefined) {
@@ -594,8 +911,6 @@
     } };
     const own = ctx.layer.checkin, inherited = ctx.inherited.checkin;
     const effective = L.mergeConfig({ checkin: clone(inherited) }, own === undefined ? {} : { checkin: own }).checkin;
-    const customType = (value: PageObject) => ["code", "upload"].includes(value?.type);
-    const customOrLegacy = (value: PageObject) => customType(value) || value?.type === "module";
     const mode = own === undefined ? "" : own === false ? "disabled" : customOrLegacy(effective) ? "custom" : isObj(effective) ? effective.type : "invalid";
     const label = (value: PageObject | false | undefined) => value === undefined || value === false ? "关闭" : value?.type === "preset" ? "预设" : customOrLegacy(value) ? "自定义" : "无效配置";
     const switchMode = (next: string) => {
@@ -662,6 +977,7 @@
         h("p", { class: "hint" }, "选择 .js / .mjs 文件会替换 source 并切换为模块代码；仅在浏览器读取，保存配置后由宿主执行。"),
         legacy ? h("p", { class: "hint warn" }, "当前配置仍引用旧本地模块，未修改时继续兼容。页面不再编辑文件路径，请上传文件替换，或切换到代码方式。") : null) : null,
       custom ? h("p", { class: "hint warn" }, "仅运行你信任的代码：签到在 Magpie 宿主执行，不是沙箱，可访问凭据及宿主资源。配置页只做语法高亮，不导入或执行代码。") : null,
+      custom ? h("p", { class: "hint" }, "在全局 Telegram Accounts 扫码登录后，将账号或密钥池外层的 cred 设为对应账号 ID。脚本可通过 ctx.telegram 操作该个人账号，连接和等待回复都计入签到总超时。") : null,
       active ? h("p", { class: "hint" }, "签到凭据从每个 API key 配置的 cred 字段读取；同一供应商有账号填写 cred 时注册签到，未填写的账号不发起请求。预设需要填写对应账号的网页 refresh token、Cookie 或登录凭据。") : null,
       active && !preset ? field(ctx, { path: ["checkin", "refreshToken"], label: "刷新令牌（refreshToken）", wide: true,
         hint: "可选；脚本通过 ctx.refreshToken 读取（未配置时为空字符串），自定义签到不会自动刷新令牌。清空输入会显式覆盖继承，重置恢复继承。" },
@@ -673,6 +989,8 @@
         h("div", { class: "stack" },
           h("p", { class: "hint" }, "ctx 包含 id、baseURL、baseURLs、protocol、key、keys、credential、refreshToken、headers（Headers）、provider（宿主描述）、signal 和 fetch。ctx.credential 是当前 API key 对象的 cred，ctx.refreshToken 来自可选 checkin.refreshToken；未配置时为空字符串，不会自动用作请求认证，自定义签到不会自动刷新。"),
           h("p", { class: "hint" }, "ctx.fetch 将相对路径解析到首个 API 根地址，沿用超时、http1Only 和 TLS 设置，redirect 为 error。它不会自动添加认证；如需认证，请显式传入 headers: ctx.headers。"),
+          h("p", { class: "hint" }, "只有 cred 去除首尾空白后精确匹配全局 ID 才有 ctx.telegram，ctx.credential 仍为原文。sendMessage(peer, text) 发送纯文本；getMessages(peer, limit) 从新到旧读取 1–100 条消息，默认 10 条。"),
+          h("p", { class: "hint" }, "waitForReply(peer, afterId) 等待该对话中 ID 更大的第一条非本人消息；clickButton(peer, messageId, text) 仅点击文字完全匹配且唯一的回调按钮，返回应答文字。"),
           h("p", { class: "hint" }, "返回 { outcome: \"done\" } 等结果。Magpie outcome：claimed、done、ineligible、inactive、captcha、failed。错误默认返回安全提示，不回显凭据。"))) : null);
   }
 
@@ -699,9 +1017,10 @@
   const { modelsField } = globalThis.AutocompactModelEditor({ L, state, stash, clone, h, fill, touch, uniqueName, listEditor, field, valueEditor, kvList, mergedFor, isObj, asList, getPath, setPath, textOf, numberOf, renameKey, showStatus });
 
   // ---------- 表单布局 ----------
-  const B = (path: string[], label: string, hint: string, extra: { def?: boolean; disabled?: boolean } = {}): SimpleField => ({ type: "bool", path, label, hint, ...extra });
-  function sections(kind: PageContext["kind"], protocol?: PageProtocol): Section[] {
-    const provider = kind === "provider";
+  const B = (path: string[], label: string, hint: string, extra: { def?: boolean; disabled?: boolean; rerender?: boolean } = {}): SimpleField => ({ type: "bool", path, label, hint, ...extra });
+  function sections(ctx: PageContext, protocol?: PageProtocol): Section[] {
+    const provider = ctx.kind === "provider";
+    const advanced = (ctx.layer.advancedAutoCheckin ?? ctx.inherited.advancedAutoCheckin) === true;
     const responsesOnly = () => protocol !== undefined && protocol !== "responses";
     // 顺序按依赖排列：余额与签到先于账号，账号卡片里的 cred / balance_key 随二者自动切换。
     return [
@@ -724,7 +1043,12 @@
       ] },
       { title: "供应商签到", desc: "选择签到方式，账号卡片里的 cred 随所选预设切换。", fields: [
         { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "签到策略可全局或按模板继承；签到凭据需通过每个 API key 对象的 cred 单独绑定，有凭据的账号参与签到。" },
+        B(["advancedAutoCheckin"], "高级自动签到服务", "开启后由插件后台签到，Magpie 的手动和自动签到入口不再可用。需配置签到方式和账号 cred。", { def: false, rerender: true }),
+        ...(advanced ? [{ type: "cron" as const, path: ["checkinCron"], label: "签到 Cron", def: L.checkinCron.defaultExpression, wide: true, hint: "点击各项选择时间，或直接填写五段表达式。按宿主本地时间执行，错过不补，失败不重试。" }] : []),
       ] },
+      ...(ctx.kind === "global" ? [{ title: "Telegram Accounts", desc: "供自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在宿主本机。", fields: [
+        { type: "telegramAccounts" as const, path: ["telegramAccounts"], label: "应用凭据与账号", wide: true },
+      ] }] : []),
       { title: "账号与密钥", desc: "同一供应商下的每个 API key / 池注册为独立 Magpie auth 账号。", fields: [
         { type: "keyConfig", path: ["key"], label: "API key / 账号池", wide: true, hint: "可填写账号 ID、显示名称、cred（签到凭据）和 balance_key（余额令牌）；账号池可添加多把密钥并分别绑定凭据。cred 与 balance_key 的填写方式随上方签到预设和余额方式自动切换。" },
       ] },
@@ -758,8 +1082,7 @@
         B(["enableWebSocket"], "WebSocket 传输", "仅 responses；声明支持 WebSocket 传输。", { def: false, disabled: responsesOnly() }),
       ] },
       { title: "诊断与存储", desc: "诊断日志与对话状态目录。", collapsed: true, fields: [
-        B(["diagnostics"], "诊断日志", "记录结构与压缩结果到 diagnostics.jsonl，不含正文和凭据。", { def: false }),
-        { type: "int", path: ["diagnosticsRetentionHours"], label: "诊断日志保留时长（小时）", min: 1, max: 8760, def: 24, hint: "写入日志时自动清理过期记录，默认保留 24 小时。" },
+        B(["diagnostics"], "诊断日志", "将请求结构和压缩结果写入 Magpie 日志，由 Magpie 统一清理。不记录正文或凭据。", { def: false }),
         { type: "text", path: ["stateDir"], label: "状态目录", wide: true, hint: "存放对话状态，每个供应商需使用独立目录；同一供应商的后续账号自动使用子目录。留空使用默认位置。" },
       ] },
     ];
@@ -774,6 +1097,7 @@
       case "templates": return templatesField(ctx, def);
       case "models": return modelsField(ctx, def);
       case "checkin": return checkinField(ctx, def);
+      case "telegramAccounts": return telegramAccountsField(ctx, def);
       default: return simple(ctx, def);
     }
   }
@@ -782,7 +1106,7 @@
     const { kind, name } = selection;
     const layer = layerOf(selection)!;
     const provider = kind === "provider";
-    const ctx: PageContext = { kind, layer, name, set: (path, value) => setPath(layer, path, value), inherited: provider ? mergedFor(state.options, { templates: layer.templates }) : kind === "template" ? state.options.global ?? {} : {} };
+    const ctx: PageContext = { kind, layer, name, set: (path, value) => setPath(layer, path, value), inherited: provider ? mergedFor(state.options, { templates: layer.templates }) : kind === "template" ? mergedFor(state.options, {}) : {} };
     const protocol = provider ? (layer.protocol ?? ctx.inherited.protocol ?? "responses") : (layer.protocol ?? ctx.inherited.protocol);
     const title = kind === "global" ? "全局设置" : kind === "template" ? `模板：${name}` : (layer.name || name);
     const intro = kind === "global" ? "所有供应商共用的默认值，供应商或模板中的同名选项优先。"
@@ -796,7 +1120,7 @@
     const actions = kind === "provider" ? [h("button", { type: "button", class: "secondary", onclick: () => duplicateProvider(name) }, "复制"), armed("删除", () => removeEntry(kind, name))]
       : kind === "template" ? [armed("删除", () => removeEntry(kind, name))] : [];
     errorSlots = new Map();
-    const defs = sections(kind, protocol);
+    const defs = sections(ctx, protocol);
     const scopeErrors = errorsFor(scopeOf(state.sel));
     const ids = defs.map((_, i) => `sec-${i}`);
     // 折叠卡片：用户手动展开/收起优先；否则有已填写的值或校验问题时自动展开。
@@ -896,6 +1220,9 @@
   }
 
   function renderMain() {
+    for (const row of telegramRows) row.stop();
+    telegramRows.length = 0;
+    refreshGlobalCredentials = undefined;
     renderVersion++;
     ensureSelection();
     const top = main.scrollTop, y = window.scrollY;
@@ -925,7 +1252,8 @@
       ensureSelection();
       if (state.sel.kind === "json") state.jsonText = JSON.stringify(pruned(state.options), null, 2);
       renderMain(); touch();
-      showStatus("已保存，重新加载插件后生效。", "ok");
+      showStatus(globalThis.AutocompactTelegramConfig.pagePort(state.options.pagePort) === loadedPort
+        ? "已保存，重新加载插件后生效。" : `已保存，端口已更改。${reopenPage}。`, "ok");
     } catch (error) {
       showStatus(`保存失败：${(error as Error).message ?? error}`, "error");
       touch();
@@ -956,10 +1284,14 @@
   migrateButton.addEventListener("click", migrateAndSave);
   addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); if (!saveButton.disabled) save(); } });
   addEventListener("beforeunload", (e) => { if (dirtyNow()) { e.preventDefault(); e.returnValue = ""; } });
+  addEventListener("magpie-hide", () => { for (const row of telegramRows) row.pause(); });
+  addEventListener("pagehide", () => { for (const row of telegramRows) row.stop(); });
+  addEventListener("pageshow", (e) => { if (e.persisted) { renderMain(); touch(); } });
 
   try {
     const loaded = await magpie.options.get();
     state.options = isObj(loaded) ? clone(loaded) : {};
+    loadedPort = globalThis.AutocompactTelegramConfig.pagePort(state.options.pagePort);
     state.saved = JSON.stringify(pruned(state.options));
   } catch (error) {
     showStatus(`读取配置失败：${(error as Error).message ?? error}`, "error");

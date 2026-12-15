@@ -20,7 +20,8 @@ export class SessionStore {
     let record: { version: number; namespace: string; kind: string; id: string; value: T };
     try { record = JSON.parse(await readFile(this.path(namespace, kind, id), "utf8")); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
-    if (record.version !== 1 || record.namespace !== namespace || record.kind !== kind || record.id !== id) throw new Error("invalid session record");
+    // Only a missing file can signal absence to callers reserving an attempt.
+    if (record.version !== 1 || record.namespace !== namespace || record.kind !== kind || record.id !== id || record.value == null) throw new Error("invalid session record");
     return record.value;
   }
 

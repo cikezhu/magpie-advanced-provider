@@ -67,13 +67,14 @@ export interface ProviderConfig extends JsonObject {
   accountBalanceKey?: string;
   balance?: boolean | string;
   checkin?: false | CheckinConfig;
+  advancedAutoCheckin?: boolean;
+  checkinCron?: string;
   models?: string[] | Record<string, ModelConfig>;
   icon?: string;
   stateDir?: string;
   summary?: Policy["summary"];
   responses?: Policy["responses"];
   diagnostics?: boolean;
-  diagnosticsRetentionHours?: number;
   http1Only?: boolean;
   rejectUnauthorized?: boolean;
   catalogCacheHours?: number;
@@ -341,7 +342,6 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.responses !== undefined && (!config.responses || typeof config.responses !== "object" || Array.isArray(config.responses))) throw new Error("responses 必须是对象");
   if (config.responses?.enabled !== undefined && typeof config.responses.enabled !== "boolean") throw new Error("responses.enabled 必须是布尔值");
   if (config.diagnostics !== undefined && typeof config.diagnostics !== "boolean") throw new Error("diagnostics must be a boolean");
-  if (config.diagnosticsRetentionHours !== undefined && (!Number.isSafeInteger(config.diagnosticsRetentionHours) || config.diagnosticsRetentionHours < 1 || config.diagnosticsRetentionHours > 8760)) throw new Error("diagnosticsRetentionHours 必须是 1–8760 的整数");
   if (config.http1Only !== undefined && typeof config.http1Only !== "boolean") throw new Error("http1Only 必须是布尔值");
   if (config.catalogCacheHours !== undefined && (!Number.isSafeInteger(config.catalogCacheHours) || config.catalogCacheHours < 0 || config.catalogCacheHours > 8760)) throw new Error("catalogCacheHours 必须是 0–8760 的整数");
   balanceStyle(config);
@@ -381,7 +381,8 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.keyPools !== undefined) throw new Error(`${id}.keyPools 已移除，请将池配置迁移到 key 对象的 keys`);
   if (Object.values(models).some((model) => Object.hasOwn(model, "keyPools") || Object.hasOwn(model, "keyPool"))) throw new Error(`${id}.models.keyPools 已移除，请在 key 中配置账号池`);
   const { key: _key, apiKey: _apiKey, keyPools: _keyPools, cred: _cred, balance_key: _balanceKey, accountBalanceKey: _accountBalanceKey, credentialBindings: _credentialBindings, mode: _mode, maxTurns: _maxTurns, keepTurns: _keepTurns, ...policyConfig } = config;
-  const { checkin: _checkin, ...transportConfig } = policyConfig;
+  const { checkin: _checkin, advancedAutoCheckin: _advanced, checkinCron: _cron,
+    diagnosticsRetentionHours: _retention, ...transportConfig } = policyConfig;
   const policy: StatefulPolicy = { ...transportConfig, protocol, maxMessages: config.maxMessages || undefined, enablePack: config.enablePack ?? true,
     stateful: { enabled: true, url: new URL(path, base).href, maxRequests: config.maxRequests || undefined, timeoutMs: config.timeoutMs } };
   const transportOptions = { providers: { [id]: policy } };

@@ -6,6 +6,7 @@ declare global {
   type PageProtocol = Protocol;
   var magpie: {
     ready: Promise<void>;
+    service?: string;
     options: {
       get(): Promise<unknown>;
       set(options: PageObject): Promise<PageObject | null | undefined>;

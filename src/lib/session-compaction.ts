@@ -41,7 +41,7 @@ export interface CompactionCallbacks {
   summaryPost?: (payload: SummaryPayload) => Promise<JsonObject>;
   fallbackBody?: JsonObject;
   signal?: AbortSignal;
-  onFailure?: (method: CompactionMethod, durationMs: number, error: unknown) => void | Promise<void>;
+  onFailure?: (method: CompactionMethod, durationMs: number, error: unknown) => void;
   summarySameProvider?: boolean;
 }
 
@@ -187,7 +187,7 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
       if (!within(input, "responses", policy)) throw failure("compaction_over_limit", "Compacted input still exceeds configured limits");
       return { ...body, input, [COMPACTION_KIND]: p.forced ? "forced_compaction" : "compaction", ...(p.forced ? { [FORCED_COMPACTION]: true } : {}) };
     } catch (cause) {
-      if (onFailure) await onFailure(method, Math.round(performance.now() - started), cause);
+      onFailure?.(method, Math.round(performance.now() - started), cause);
       signal?.throwIfAborted();
       const error = cause as { name?: string; code?: string; cause?: { code?: string }; status?: number; message?: string };
       attempts.push({ method, code: error?.name === "TimeoutError" ? "TimeoutError" : error?.code ?? error?.cause?.code ?? error?.name ?? "compaction_error",

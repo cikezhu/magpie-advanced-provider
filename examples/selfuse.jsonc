@@ -11,7 +11,7 @@
     // 下方 agentrouter 使用 newapi，zenshi 使用 openai，其余供应商继承此处的 sub2api。
     "balance": "sub2api",
 
-    // 记录请求结构和压缩诊断到 stateDir/diagnostics.jsonl，不记录正文或密钥。
+    // 将请求结构和压缩诊断写入 Magpie 日志，不记录正文或密钥。
     "diagnostics": true,
 
     // 启用搜索支持：Responses 与 Anthropic Messages 生效。

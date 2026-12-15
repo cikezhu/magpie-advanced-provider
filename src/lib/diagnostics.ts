@@ -1,9 +1,5 @@
-import { createReadStream, createWriteStream } from "node:fs";
-import { appendFile, rename, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
-import { pipeline } from "node:stream/promises";
-import type { SessionLocks } from "./session-store.js";
-import type { JsonObject } from "./types.js";
+import { randomUUID } from "node:crypto";
+import type { JsonObject, Protocol } from "./types.js";
 
 const types = new Set(["message", "reasoning", "compaction", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "tool_search_call", "tool_search_output"]);
 const roles = new Set(["system", "developer", "user", "assistant", "tool", "function"]);
@@ -55,66 +51,11 @@ export function failureCode(caught: unknown) {
   return code && NETWORK_CODES.has(code) ? code : "UPSTREAM_CONNECTION_ERROR";
 }
 
-const HOUR_MS = 3600000;
-const CLEANUP_INTERVAL_MS = 5 * 60000;
-
-async function pruneLog(file: string, cutoff: number) {
-  try { await stat(file); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return Infinity; throw error; }
-
-  const temp = file + ".tmp";
-  let oldest = Infinity, changed = false;
-  function keep(line: string) {
-    let time = NaN;
-    try {
-      const value = JSON.parse(line)?.time;
-      if (typeof value === "string") time = Date.parse(value);
-    } catch {}
-    if (!(time >= cutoff)) { changed = true; return false; }
-    oldest = Math.min(oldest, time);
-    return true;
-  }
-
-  // An interrupted sweep can leave a temporary copy. The log lock covers both paths.
-  await rm(temp, { force: true });
-  try {
-    await pipeline(createReadStream(file, { encoding: "utf8" }), async function* (source) {
-      let rest = "";
-      for await (const chunk of source) {
-        const lines = (rest + chunk).split("\n");
-        rest = lines.pop()!;
-        for (const line of lines) if (keep(line)) yield line + "\n";
-      }
-      if (rest) {
-        changed = true;
-        if (keep(rest)) yield rest + "\n";
-      }
-    }, createWriteStream(temp, { flags: "wx", mode: 0o600 }));
-    if (changed) await rename(temp, file);
-    return oldest;
-  } finally { await rm(temp, { force: true }); }
-}
-
-export function createDiagnosticLog(stateDir: string, locks: SessionLocks, retentionHours = 24) {
-  const file = join(stateDir, "diagnostics.jsonl"), retentionMs = retentionHours * HOUR_MS;
-  let nextCleanup = -Infinity, pending = Promise.resolve();
+export function createDiagnosticLog(provider: string, protocol: Protocol) {
+  const started = performance.now(), requestId = randomUUID();
+  // Magpie forwards the Bun host's console output to its own managed log.
   return (event: JsonObject) => {
-    // Serialize local writes before taking the lock shared by overlapping hosts.
-    pending = pending.then(() => locks.run("diagnostics.jsonl", undefined, async () => {
-      const now = Date.now();
-      if (now >= nextCleanup) {
-        nextCleanup = now + CLEANUP_INTERVAL_MS;
-        try {
-          const oldest = await pruneLog(file, now - retentionMs);
-          nextCleanup = Math.max(nextCleanup, Math.min(now, oldest) + retentionMs);
-        } catch (error) {
-          console.warn("magpie-autocompact: unable to prune diagnostic log", (error as NodeJS.ErrnoException)?.code ?? "prune_error");
-        }
-      }
-      await appendFile(file, JSON.stringify({ time: new Date(now).toISOString(), ...event }) + "\n", { mode: 0o600 });
-    })).catch((error: NodeJS.ErrnoException) => {
-      console.warn("magpie-autocompact: unable to write diagnostic log", error?.code ?? "write_error");
-    });
-    return pending;
+    console.info("[magpie-advanced-provider] " + JSON.stringify({ time: new Date().toISOString(), requestId, provider, protocol,
+      elapsedMs: Math.round(performance.now() - started), ...event }));
   };
 }

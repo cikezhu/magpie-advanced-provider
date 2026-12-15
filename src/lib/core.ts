@@ -13,7 +13,6 @@ export interface Policy {
   compactionNotice?: boolean;
   contextWindowPrompt?: boolean | string;
   diagnostics?: boolean;
-  diagnosticsRetentionHours?: number;
   enableAlphaSearch?: boolean;
   enableSearch?: boolean;
   http1Only?: boolean;

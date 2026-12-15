@@ -91,6 +91,26 @@ button.icon { flex: none; padding: 6px 9px; color: inherit; background: transpar
 button.link { padding: 0; color: var(--accent); background: transparent; font-size: 12px; font-weight: 500; }
 .nav-item { font-weight: 500; }
 
+.cron-graphic { container-type: inline-size; font-variant-numeric: tabular-nums; }
+.cron-fields, .cron-values { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+.cron-fields button, .cron-values button { min-width: 0; padding: 6px 2px; font-size: 12px; font-weight: 500; color: inherit; background: var(--bg); border: 1px solid var(--line); }
+.cron-fields strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.cron-fields button:hover, .cron-values button:hover { border-color: var(--accent); }
+.cron-fields button[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--bg)); }
+.cron-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0 8px; }
+.cron-tools select { width: auto; padding: 5px 8px; font-size: 13px; }
+.cron-values { grid-template-columns: repeat(10, minmax(0, 1fr)); }
+.cron-values-1, .cron-values-3 { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+.cron-values-2, .cron-values-4 { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.cron-values button { min-height: 36px; font-size: 13px; }
+.cron-values button[aria-pressed="true"] { color: white; background: var(--accent); border-color: var(--accent); font-weight: 700; }
+.cron-graphic > .hint:not(:empty) { margin-top: 8px; }
+@container (max-width: 510px) {
+  .cron-fields strong { font-size: 12px; }
+  .cron-values-0 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .cron-values-1, .cron-values-3 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+
 .stack, .list { display: flex; flex-direction: column; gap: 8px; }
 .row { display: flex; align-items: flex-end; gap: 8px; }
 .row.chip { align-items: center; padding: 4px 6px 4px 10px; border: 1px solid var(--line); border-radius: 8px; }
@@ -160,9 +180,26 @@ fieldset.chips legend { padding: 0 4px; font-size: 12px; font-weight: 600; }
 .chip-link:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
 
 .model.account { gap: 12px; }
+.telegram-account > .model-toolbar { align-items: flex-end; }
+.telegram-account .inline.grow { flex: 1 1 150px; min-width: 0; }
+.telegram-account .model-toolbar, .telegram-account .telegram-login { min-width: 0; }
+.telegram-status { padding: 6px 0; font-size: 13px; }
+.telegram-status.saved { color: var(--ok); }
+.telegram-status.invalid { color: var(--danger); }
+.telegram-notice:empty, .telegram-login:empty { display: none; }
+.telegram-notice { font-weight: 600; }
+.telegram-login { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.telegram-login img { display: block; width: 240px; max-width: 100%; height: auto; margin-inline: auto; }
+.telegram-login .stack { flex: 1 1 210px; align-self: center; }
+.telegram-countdown { color: var(--accent); font-variant-numeric: tabular-nums; }
+.telegram-accounts { overflow-wrap: anywhere; }
+.telegram-accounts > .model-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+:root[data-theme="dark"] .telegram-accounts { --ok: #82d49a; --danger: #ff938c; }
+:root[data-theme="dark"] .telegram-account button:is(:not(.danger, .secondary), [data-armed]) { color: var(--bg); }
 .binding-summary { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .binding { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
-.binding-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.binding-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.binding-head .tag { max-width: 100%; overflow-wrap: anywhere; }
 .binding .hint { margin: 0; }
 .binding > .link { align-self: flex-start; }
 .tag.req { color: #fff; background: var(--accent); }

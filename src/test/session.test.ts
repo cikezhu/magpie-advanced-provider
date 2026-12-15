@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { once } from "node:events";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createSessionTransport } from "../lib/session-transport.js";
@@ -20,6 +20,16 @@ type UpstreamCall = { body: JsonObject; sessionId?: string; headers: IncomingHtt
 type SummaryCall = { body: JsonObject; authorization?: string; userAgent?: string; sessionId?: string };
 type InferenceCall = UpstreamCall & SummaryCall & { history: JsonObject[] };
 type Stage = "native" | "compact" | "summary";
+
+function captureDiagnostics(t: test.TestContext) {
+  const events: JsonObject[] = [];
+  t.mock.method(console, "info", (line: string) => {
+    const prefix = "[magpie-advanced-provider] ";
+    assert.ok(line.startsWith(prefix));
+    events.push(JSON.parse(line.slice(prefix.length)));
+  });
+  return events;
+}
 
 async function fixture(t: test.TestContext, policy: FixturePolicy = {}, fetchImpl?: TransportFetch) {
   const root = await mkdtemp(join(tmpdir(), "magpie-server-session-test-"));
@@ -331,6 +341,7 @@ test("truncated Responses notice streams recover the upstream reply after restar
 });
 
 test("truncated stateless inference reuses the completed compaction on retry", async (t) => {
+  const events = captureDiagnostics(t);
   const f = await fixture(t, { maxMessages: 8, compactionNotice: true, diagnostics: true });
   const input = loopHistory();
   const response = await f.request({ input, store: false, stream: true, metadata: { truncate: true } });
@@ -347,7 +358,6 @@ test("truncated stateless inference reuses the completed compaction on retry", a
   await f.turn({ input: [...input, notice, { role: "assistant", content: " " }], store: false });
   assert.equal(f.compactions.length, 1, "retry should reuse the successful compaction");
   assert.equal(f.calls.at(-1).body.input[0].type, "compaction");
-  const events = (await readFile(join(f.root, "diagnostics.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.ok(!events.some((event) => event.event === "inference_stream_failed"));
   assert.equal(events.filter((event) => event.event === "planning").at(-1).cache.matchedPrefix, input.length);
 });
@@ -858,6 +868,7 @@ test("silent compression attempts each start a fresh request idle window", async
 });
 
 test("request timeout stops compaction without reporting unattempted methods or packing", async (t) => {
+  const events = captureDiagnostics(t);
   const stages: Stage[] = [];
   const f = await fixture(t, { maxMessages: 8, diagnostics: true, stateful: { timeoutMs: 120 } }, (url, init) => {
     stages.push(internalStage(url, JSON.parse(init.body as string)));
@@ -869,7 +880,6 @@ test("request timeout stops compaction without reporting unattempted methods or 
   assert.equal(error.code, "session_transport_error");
   assert.equal(error.reason, "TIMEOUT");
   assert.deepEqual(stages, ["native"]);
-  const events = (await readFile(join(f.root, "diagnostics.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   const attempts = events.filter((event) => event.event === "compaction_attempt_failed");
   assert.deepEqual(attempts.map((event) => [event.method, event.reason]), [["compaction_trigger", "request_timeout"]]);
   assert.ok(attempts[0].durationMs > 0 && attempts[0].elapsedMs >= attempts[0].durationMs);
@@ -986,6 +996,7 @@ test("silent summary sends periodic empty deltas without renewing its deadline",
 });
 
 test("a prefixed Responses stream ends with a sanitized SSE error on inference rejection", async (t) => {
+  const diagnostics = captureDiagnostics(t);
   const f = await fixture(t, { maxMessages: 8, compactionNotice: true, diagnostics: true }, (url, init) => {
     if (internalStage(url, JSON.parse(init.body as string))) return fetch(url, init);
     return Response.json({ error: { code: "private-upstream-code", message: "Bad gateway: Bearer tenant-a" } }, { status: 502 });
@@ -999,8 +1010,8 @@ test("a prefixed Responses stream ends with a sanitized SSE error on inference r
   assert.equal(failure.status, 502);
   assert.match(failure.message, /Bad gateway/);
   assert.deepEqual(events.map((event) => event.sequence_number), events.map((_, index) => index));
-  const log = await readFile(join(f.root, "diagnostics.jsonl"), "utf8");
-  assert.doesNotMatch(log, /tenant-a|Bad gateway|private-upstream-code/);
+  assert.ok(diagnostics.some((entry) => entry.event === "inference_rejected" && entry.status === 502));
+  assert.doesNotMatch(JSON.stringify(diagnostics), /tenant-a|Bad gateway|private-upstream-code/);
 });
 
 test("empty client progress cannot extend a stalled internal upstream deadline", async (t) => {
@@ -1219,15 +1230,15 @@ test("full-history Codex tool loops continue beyond 100 model turns with bounded
 });
 
 test("diagnostics records cache and blank message shapes without conversation contents or credentials", async (t) => {
+  const events = captureDiagnostics(t);
   const f = await fixture(t, { maxMessages: 8, diagnostics: true });
   const input = loopHistory();
   input[0].content = "private-message-example";
   input.push({ type: "message", role: "assistant", phase: "commentary", content: [{ type: "output_text", text: " " }] });
   const first = await f.turn({ input, store: false, metadata: { tool: true } }, { headers: { "session-id": "private-session-example" } });
   await f.turn({ input: [...input, ...first.output, { type: "function_call_output", call_id: "active_call", output: "private-tool-example" }], store: false }, { headers: { "session-id": "private-session-example" } });
-  const log = await readFile(join(f.root, "diagnostics.jsonl"), "utf8");
-  assert.doesNotMatch(log, /private-message-example|private-tool-example|private-session-example|tenant-a/);
-  const events = log.trim().split("\n").map((line) => JSON.parse(line));
+  assert.doesNotMatch(JSON.stringify(events), /private-message-example|private-tool-example|private-session-example|tenant-a/);
+  assert.ok(!(await readdir(f.root)).includes("diagnostics.jsonl"));
   const plans = events.filter((event) => event.event === "planning");
   assert.equal(plans.length, 2);
   assert.equal(plans[0].compressionRequired, true);
@@ -1240,49 +1251,30 @@ test("diagnostics records cache and blank message shapes without conversation co
 });
 
 test("diagnostic logging is disabled by default", async (t) => {
+  const events = captureDiagnostics(t);
   const f = await fixture(t);
   await f.turn({ input: "hello", store: false });
-  await assert.rejects(readFile(join(f.root, "diagnostics.jsonl"), "utf8"), { code: "ENOENT" });
+  assert.deepEqual(events, []);
 });
 
-test("diagnostics prunes entries older than 24 hours while preserving recent and concurrent writes", async (t) => {
-  const now = Date.UTC(2026, 0, 2, 12), hour = 3600000;
-  t.mock.timers.enable({ apis: ["Date"], now });
+test("concurrent diagnostics identify each request in the shared host log", async (t) => {
+  const events = captureDiagnostics(t);
   const f = await fixture(t, { diagnostics: true });
-  const path = join(f.root, "diagnostics.jsonl");
-  const event = (name: string, hoursAgo: number) => JSON.stringify({ time: new Date(now - hoursAgo * hour).toISOString(), event: name });
-  await writeFile(path, [event("recent", 23), event("expired", 25), "{truncated"].join("\n"));
   const second = await f.secondOwner();
   try {
     const [, response] = await Promise.all([f.turn({ input: "first", store: false }),
       second.fetch("limited", f.upstreamURL, { method: "POST", headers: { authorization: "Bearer tenant-a", "content-type": "application/json" },
         body: JSON.stringify({ model: "test", input: "second", store: false }) })]);
     assert.equal(response.status, 200, await response.text());
-    const events = (await readFile(path, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
-    assert.equal(events[0].event, "recent");
-    assert.equal(events.some((entry) => entry.event === "expired"), false);
+    assert.ok(events.every((entry) => entry.provider === "limited" && entry.protocol === "responses"));
     assert.equal(new Set(events.filter((entry) => entry.event === "inference_completed").map((entry) => entry.requestId)).size, 2);
   } finally { await second.close(); }
-});
-
-test("diagnostics cleans up again on new writes after the configured retention window", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 2, 12) });
-  const f = await fixture(t, { diagnostics: true, diagnosticsRetentionHours: 1 });
-  const path = join(f.root, "diagnostics.jsonl");
-  const readEvents = async () => (await readFile(path, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
-  await f.turn({ input: "first", store: false });
-  const firstId = (await readEvents()).find((entry) => entry.event === "inference_completed").requestId;
-  t.mock.timers.tick(61 * 60000);
-  await f.turn({ input: "second", store: false });
-  const events = await readEvents();
-  assert.equal(events.some((entry) => entry.requestId === firstId), false);
-  assert.ok(events.some((entry) => entry.event === "inference_completed"));
 });
 
 test("diagnostic settings do not invalidate history cache keys", () => {
   const input = loopHistory();
   assert.deepEqual(historyPrefixKeys({ model: "test" }, input, { maxMessages: 8 }),
-    historyPrefixKeys({ model: "test" }, input, { maxMessages: 8, diagnostics: true, diagnosticsRetentionHours: 2 }));
+    historyPrefixKeys({ model: "test" }, input, { maxMessages: 8, diagnostics: true }));
 });
 
 test("compaction notice continues tool calls through repeated native compaction", async (t) => {

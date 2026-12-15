@@ -2,11 +2,19 @@
 // 这是 JSONC（带注释的 JSON），不能原样传给 Magpie 的严格 JSON 参数。
 // 请按 README 的 PowerShell 7+ 命令解析、去掉注释后再导入。
 // 首先修改 responses-main 的地址、密钥和模型；其他条目默认禁用，按需启用或删除。
-// 仅支持这里展示的配置结构；不使用旧的顶层 provider 或图形化登录。
+// 供应商 API 密钥写在账号中；不使用旧的顶层 provider。
 {
+  // 编辑器仅监听宿主 127.0.0.1，默认 37461；冲突时从 Magpie 修改顶层端口并重载。
+  // "pagePort": 37462,
   // 可选：所有供应商共用的设置。单个供应商中的同名选项优先于此处；未设置时使用插件默认值。
   // 适合放置压缩策略、超时、诊断等通用选项；不要在此配置 baseURL、key/apiKey、models、name 或 icon。
   "global": {
+    // 仅限全局：个人账号共用来自 my.telegram.org 的应用凭据。账号 ID 不是手机号，API Hash 会写入配置。
+    // "telegramAccounts": { "apiId": 12345, "apiHash": "0123456789abcdef0123456789abcdef", "accounts": ["personal", "work"] },
+    // 保存并重载后，在 Telegram Accounts 点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
+    // 明文 HTTP 会暴露配置、二维码和两步验证密码；仅在可信网络使用，建议 HTTPS。不要把会话或密码写进配置。
+    // 会话明文保存在宿主 $XDG_STATE_HOME/magpie-autocompact/_telegram/（默认 ~/.local/state 下），迁移后重新扫码。
+    // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后手动更新 cred。
     // "maxMessages": 80,
     // "compactionTargetRatio": 0.5,
     // "timeoutMs": 120000,
@@ -49,6 +57,9 @@
       // 池级 balance_key 优先于池内绑定；留空或省略时逐 key 使用池内绑定的 balance_key 或 API key。
       // 供应商、全局和模板不配置独立 balance_key；多个余额令牌分别绑定对应账号或池内密钥。
       // 启用签到时用对象绑定凭据，例如 { "id": "primary", "key": "replace-with-key", "cred": "replace-with-web-token-or-cookie" }。
+      // 自定义签到把单账号或池外层 cred 去首尾空白后精确匹配全局账号 ID；不使用池内 cred，不默认选择账号。
+      // "key": { "key": "example-key", "cred": "personal" },
+      // "key": { "keys": ["example-a", "example-b"], "cred": "personal" },
       // "key": [{ "id": "primary", "name": "Primary", "key": "replace-with-key", "cred": "associated-credential" },
       //   { "id": "keypool1", "name": "KeyPool 1", "keys": ["replace-with-key-a", { "key": "replace-with-key-b", "cred": "associated-credential" }] }],
       // apiKey 是 key 的兼容别名；不再使用独立 keyPools。
@@ -104,10 +115,8 @@
       "compactionNotice": false,
 
       // 可选诊断日志：记录输入项结构、缓存命中、压缩结果、耗时和失败类别，不记录正文或凭据。
-      // 输出到 stateDir/diagnostics.jsonl，默认关闭；启用后写入时自动清理过期记录。
+      // 默认关闭；开启后写入 Magpie 日志，由 Magpie 统一清理。
       "diagnostics": false,
-      // 默认保留 24 小时；可设为 1–8760 的整数。
-      // "diagnosticsRetentionHours": 24,
 
       // 与压缩独立：省略或 0 表示永不更换 session ID。
       // 例如改为 80：前 80 次成功推理保持 ID，下一次推理前尝试轮换。
@@ -155,8 +164,11 @@
       // 按令牌与用户 ID 组合去重；不同凭据仍可能指向同钱包并重复计数，请确保额度可相加且单位相同；不做钱包去重。
       "balance": "openai",
 
-      // 可选：注册 Magpie 原生签到；省略或 false 禁用。仅在宿主触发签到时执行，不在注册或推理时执行。
-      // 内置预设的签到凭据写在对应 API key 对象的 cred 字段；供应商共用一个 auth.checkin，按当前账号独立签到。
+      // 默认使用 Magpie 原生签到；checkin: false 关闭两种方式。凭据写在账号或池的 cred 字段。
+      // 高级模式仅在插件宿主运行时按账号签到，取代 Magpie 手动和自动签到；设为 false 恢复原生模式。
+      // "advancedAutoCheckin": true,
+      // 宿主本地时间，分 时 日 月 周；默认 5 0 * * *，下例每天 00:05、12:05 各签到一次，错过不补，失败不重试。
+      // "checkinCron": "5 0,12 * * *",
       // 首次签到先获取 access token，轮换后令牌保存到 stateDir/checkin/（明文私有文件），不改写配置：
       // "checkin": { "type": "preset", "preset": "xingchi", "timeoutMs": 15000 },
       // 先签到，优先开盒再抽奖（包括新抽中盲盒），相邻动作间隔 400 ms，最多 20 次活动动作，共享超时。
@@ -182,6 +194,11 @@
       // 内联代码：async 函数体，参数为 ctx，可直接使用 await / return（不要写 export default）。
       // "checkin": { "type": "code", "source": "return { outcome: 'inactive', message: '请按站点接口实现签到' };", "timeoutMs": 15000 },
       // 自定义签到从当前 API key 对象的 cred 读取，通过 ctx.credential 访问；每个账号分别执行。
+      // code/module/upload 匹配后才有 ctx.telegram，保留原 ctx.credential。脚本有宿主文件和网络权限，只运行可信代码。
+      // sendMessage(peer,text) 发纯文本；getMessages(peer,limit=10) 从新到旧读 1–100 条；消息为 {id,text,out,buttons}。
+      // waitForReply(peer,afterId) 等同对话下一条非本人消息；clickButton(peer,messageId,text) 只点击唯一同名回调按钮并返回应答文字。
+      // 同账号排队、连接和等回复共用签到总超时。替换示例对话和成功文本，不回传正文。
+      // "checkin": { "type": "code", "source": "if (!ctx.telegram) return { outcome: 'failed' }; const peer = '@example_checkin_bot'; const sent = await ctx.telegram.sendMessage(peer, '/checkin'); const reply = await ctx.telegram.waitForReply(peer, sent.id); return { outcome: reply.text === '今日签到成功' ? 'claimed' : 'failed' };", "timeoutMs": 15000 },
       // ctx 提供 id/baseURL/baseURLs/protocol/key/keys/credential/refreshToken/headers/provider/signal/fetch；忽略宿主保存的旧密钥。
       // 自定义 ctx.refreshToken 来自配置（省略为空字符串），刷新与持久化由自定义代码负责。
       // ctx.fetch 默认不带认证；需要时显式传 headers: ctx.headers。仅使用首个地址，不自动重试或逐 key 签到。

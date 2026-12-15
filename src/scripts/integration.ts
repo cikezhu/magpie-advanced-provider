@@ -4,10 +4,11 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtemp, rm, readFile, readdir, mkdir, copyFile, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, readdir, mkdir, copyFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { JsonObject } from "../lib/types.js";
 import type { ProviderConfig } from "../lib/provider-config.js";
 
@@ -359,8 +360,15 @@ const billingUpstream = createServer(async (req, res) => {
 });
 billingUpstream.listen(0, "127.0.0.1"); await once(billingUpstream, "listening");
 const billingURL = `http://127.0.0.1:${(billingUpstream.address() as AddressInfo).port}`;
-const portProbe = createServer(); portProbe.listen(0, "127.0.0.1"); await once(portProbe, "listening");
-const addr = `127.0.0.1:${(portProbe.address() as AddressInfo).port}`; await new Promise((r) => portProbe.close(r));
+// Reserve both at once so the gateway and plugin never select the same port.
+const probes = [createServer(), createServer()];
+await Promise.all(probes.map((server) => once(server.listen(0, "127.0.0.1"), "listening")));
+const [gatewayPort, pagePort] = probes.map((server) => (server.address() as AddressInfo).port);
+await Promise.all(probes.map((server) => once(server.close(), "close")));
+const addr = `127.0.0.1:${gatewayPort}`;
+// Magpie loads local directories in place. Use the built checkout (npm ci)
+// or point at the package directory from an npm install with its dependencies.
+const pluginDir = resolve(process.env.MAGPIE_PLUGIN_DIR ?? ".");
 // The Windows .com launcher starts a separate .exe. Killing that launcher
 // leaves its gateway alive; spawn the actual CLI process so restarts stop it.
 const magpie = process.env.MAGPIE_BIN ?? (process.platform === "win32"
@@ -391,13 +399,15 @@ function command(args: string[], input = "", expectedCode = 0) {
       // Plugin hosts may inherit a CLI pipe after the CLI itself exits. Keep
       // collecting output without letting those inherited handles pin Node.
       (child.stdout as Socket).unref?.(); (child.stderr as Socket).unref?.();
-      if (code === expectedCode) {
-        if (args[0] === "plugin" && args[1] === "options") expectedProviders = Object.entries<{ enabled?: boolean }>(JSON.parse(args[3]).providers ?? {})
-          .filter(([, config]) => config.enabled !== false).map(([id]) => id);
-        resolveCommand(out);
-      } else reject(new Error(`magpie ${args.slice(0, 2).join(" ")} failed: ${errors}${out}`));
+      if (code === expectedCode) resolveCommand(out);
+      else reject(new Error(`magpie ${args.slice(0, 2).join(" ")} failed: ${errors}${out}`));
     });
   });
+}
+
+async function setOptions(options: { providers: Record<string, JsonObject>; global?: JsonObject; templates?: JsonObject }) {
+  await command(["plugin", "options", pluginDir, JSON.stringify({ ...options, pagePort })]);
+  expectedProviders = Object.entries(options.providers).filter(([, config]) => config.enabled !== false).map(([id]) => id);
 }
 
 async function stopGateway() {
@@ -448,12 +458,12 @@ async function request(path: string, body: JsonObject | FormData, headers: Recor
 }
 
 async function configure(overrides: SessionOptions = {}) {
-  await command(["plugin", "options", resolve("."), JSON.stringify({ global: { balance: false }, providers: { session: {
+  await setOptions({ global: { balance: false }, providers: { session: {
     key: "local-session-key", baseURL: `${upstreamURL}/v1`, models: ["test"], stateDir: join(sandbox, "session-state"), http1Only: true,
     maxMessages: 4, enablePack: true, headers: { "session-id": "codex-integration-client", "thread-id": "codex-integration-client" }, ...overrides,
   }, ...(overrides.summary?.provider === "summary-helper" ? { "summary-helper": {
     protocol: "chat", baseURL: `${upstreamURL}/summary-api/v1`, key: "local-summary-key", models: { small: { id: "small-actual" } }, http1Only: true,
-  } } : {}) } })]);
+  } } : {}) } });
 }
 
 async function testSessions() {
@@ -461,7 +471,7 @@ async function testSessions() {
   // The package registers only its Provider; no gateway request hooks or
   // JavaScript middleware should be loaded alongside it.
   const installed: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
-  assert.deepEqual(installed.loaded.find((p) => p.spec === resolve("."))!.provides, ["session"]);
+  assert.deepEqual(installed.loaded.find((p) => p.spec === pluginDir)!.provides, ["session"]);
   assert.equal(Object.keys(installed.middleware ?? {}).length, 0);
   await startGateway();
   const native: ResponseBody = JSON.parse(await request("responses", { model: "session/test", input: messages, stream: false, instructions: "keep system" }));
@@ -643,23 +653,20 @@ async function testSessions() {
   assert.equal(compactionAttempts.length, beforeRotationOnly);
   assert.notEqual(upstreamSessions.at(-1)!.id, upstreamSessions.at(-2)!.id);
   await stopGateway();
+}
+
+async function testMultiProvider() {
   const multi = { global: { balance: false }, providers: {
     compact_a: { name: "配置供应商 A", baseURL: `${upstreamURL}/v1`, key: "configured-key-a", models: ["test"], maxMessages: 6, enablePack: true, enableAlphaSearch: true, compactionNotice: true, diagnostics: true },
     compact_b: { name: "配置供应商 B", baseURL: `${upstreamURL}/v1`, apiKey: "configured-key-b", enablePack: false },
     chat_upstream: { protocol: "chat", baseURL: `${upstreamURL}/v1`, key: "configured-chat-key", models: ["chat-test"], maxMessages: 6, enablePack: false, compactionNotice: true },
     anthropic_upstream: { protocol: "anthropic", baseURL: `${upstreamURL}/v1`, key: "configured-anthropic-key", models: ["anthropic-test"], maxMessages: 6, enablePack: true, compactionNotice: true },
   } };
-  await command(["plugin", "options", resolve("."), JSON.stringify(multi)]);
-  const diagnosticsDir = join(sandbox, ".state", "magpie-autocompact", "compact_a");
-  const diagnosticsPath = join(diagnosticsDir, "diagnostics.jsonl");
-  await mkdir(diagnosticsDir, { recursive: true });
-  await writeFile(diagnosticsPath, [1, 25].map((hours) => JSON.stringify({
-    time: new Date(Date.now() - hours * 3600000).toISOString(), event: `seed_${hours}h`,
-  })).join("\n") + "\n");
+  await setOptions(multi);
   // Provider capability metadata comes from the running plugin host.
   await startGateway();
   const multiple: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
-  assert.deepEqual(multiple.loaded.find((p) => p.spec === resolve("."))!.provides.sort(), ["anthropic_upstream", "chat_upstream", "compact_a", "compact_b"]);
+  assert.deepEqual(multiple.loaded.find((p) => p.spec === pluginDir)!.provides.sort(), ["anthropic_upstream", "chat_upstream", "compact_a", "compact_b"]);
   assert.equal(multiple.providers.find((provider) => provider.id === "compact_a")?.searches, true, "Magpie must register the provider as supporting native search");
   assert.notEqual(multiple.providers.find((provider) => provider.id === "compact_b")?.searches, true);
   assert.ok(modelCredentials.includes("Bearer configured-key-b"), "omitted models fetched during plugin startup");
@@ -681,13 +688,10 @@ async function testSessions() {
   }
   const noticeReply = await request("responses", { model: "compact_a/test", input: messages, stream: false });
   assert.match(noticeReply, /上下文已压缩/); assert.match(noticeReply, /native reply/);
-  const diagnosticsText = await readFile(diagnosticsPath, "utf8");
-  const diagnostics = diagnosticsText.trim().split("\n").map((line) => JSON.parse(line));
-  assert.ok(diagnostics.some((event) => event.event === "seed_1h"));
-  assert.ok(!diagnostics.some((event) => event.event === "seed_25h"));
+  const diagnostics = Array.from(logs.matchAll(/\[magpie-advanced-provider\] (\{.*\})/g), (match) => JSON.parse(match[1]));
   assert.ok(diagnostics.some((event) => event.event === "planning" && event.compressionRequired));
   assert.ok(diagnostics.some((event) => event.event === "compaction_completed"));
-  assert.doesNotMatch(diagnosticsText, /configured-key-a|native reply/);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /configured-key-a|native reply/);
   assert.equal(upstreamCredentials.at(-1), "Bearer configured-key-a");
   assert.ok(upstreamRequests.at(-1)!.input.length <= 6);
   await request("responses", { model: "compact_b/test", input: messages, stream: false });
@@ -721,7 +725,7 @@ async function testSessions() {
   multi.providers.compact_a.key = "rotated-key-a";
   // Reorder providers as well: export positions must not define identity.
   multi.providers = { compact_b: multi.providers.compact_b, compact_a: multi.providers.compact_a, chat_upstream: multi.providers.chat_upstream, anthropic_upstream: multi.providers.anthropic_upstream };
-  await command(["plugin", "options", resolve("."), JSON.stringify(multi)]);
+  await setOptions(multi);
   await startGateway();
   await request("responses", { model: "compact_a/test", input: "after key update", stream: false });
   assert.equal(upstreamCredentials.at(-1), "Bearer rotated-key-a");
@@ -732,7 +736,7 @@ async function testSessions() {
 async function testImages() {
   const mixed = { baseURL: `${upstreamURL}/v1`, key: "configured-key-a", balance: false, maxMessages: 6,
     models: { test: {}, canvas: { modalities: { output: ["image"] } } } };
-  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: { mixed } })]);
+  await setOptions({ providers: { mixed } });
   await startGateway();
   const image = JSON.parse(await request("images/generations", { model: "mixed/canvas", prompt: "blue sky" }));
   assert.equal(image.data[0].b64_json, "aW1hZ2U=");
@@ -747,8 +751,42 @@ async function testImages() {
   console.log("PASS: Magpie Image through a mixed Responses provider.");
 }
 
+async function checkTelegramPage(binding: { id: string; apiId: number; apiHash: string }, previousToken?: string) {
+  const url = `http://127.0.0.1:${pagePort}/`;
+  const init = { signal: AbortSignal.timeout(10000), redirect: "error" } as const;
+  // /v1/models may already have cached providers while Bun is starting.
+  let page: Response;
+  for (;;) {
+    try { page = await fetch(url, init); break; }
+    catch (error) {
+      if (((error as Error).cause as NodeJS.ErrnoException)?.code !== "ECONNREFUSED") throw error;
+      await delay(100, undefined, { signal: init.signal });
+    }
+  }
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  const token = /<meta name="page-token" content="([\w-]+)"/.exec(html)?.[1];
+  assert.ok(token && token !== previousToken, "each serving host must issue its own page token");
+  const scripts = Array.from(html.matchAll(/<script src="([^"]+)"/g), (match) => match[1]);
+  for (const name of ["service-bridge.js", "telegram-config.js", "app.js"]) assert.ok(scripts.includes(name), `missing ${name}`);
+  await Promise.all(scripts.map(async (name) => {
+    assert.match(name, /^[\w.-]+\.js$/);
+    const script = await fetch(url + name, init);
+    assert.equal(script.status, 200, name);
+    assert.match(script.headers.get("content-type") ?? "", /javascript/i);
+    assert.ok((await script.text()).length, `${name} must be nonempty`);
+  }));
+  const status = await fetch(url + "api/telegram/status", { ...init, method: "POST",
+    headers: { Origin: "null", "Content-Type": "application/json", "X-Page-Token": token }, body: JSON.stringify(binding) });
+  assert.equal(status.status, 200);
+  assert.deepEqual(await status.json(), { state: "empty" });
+  return token;
+}
+
 async function testCheckins() {
   await stopGateway();
+  const binding = { id: "integration_personal", apiId: 12345, apiHash: "0123456789abcdef0123456789abcdef" };
+  const telegramAccounts = { apiId: binding.apiId, apiHash: binding.apiHash, accounts: [binding.id] };
   const source = `
     if (ctx.credential !== "custom-panel-token") throw new Error("missing custom credential");
     const response = await ctx.fetch("/checkin", { method: "POST", headers: ctx.headers });
@@ -763,20 +801,27 @@ async function testCheckins() {
     checkin_omniai: { ...shared, key: { key: "omniai-inference-secret", cred: "omniai-refresh-seed" },
       headers: { cookie: "omniai-inference-cookie" }, checkin: { type: "preset", preset: "omniai" } },
     checkin_module: { ...shared, key: { key: "checkin-module-key", cred: "module-panel-token" },
-      checkin: { type: "module", source: "./test/fixtures/checkin.mjs" } },
+      checkin: { type: "module", source: relative(pluginDir, resolve("test/fixtures/checkin.mjs")) } },
+    checkin_telegram: { ...shared, key: { key: "telegram-inference-secret", cred: binding.id },
+      checkin: { type: "code", source: `
+        await ctx.telegram.getMessages("@integration_test_peer", 1);
+        return { outcome: "done" };
+      ` } },
     checkin_failed: { ...shared, key: { key: "checkin-private-key", cred: "failed-panel-token" },
       checkin: { type: "code", source: 'throw new Error("checkin-private-key private-checkin-body");' } },
     checkin_off: { ...shared, key: "checkin-off-key", checkin: false },
   } satisfies Record<string, ProviderConfig>;
-  await command(["plugin", "options", resolve("."), JSON.stringify({ providers })]);
+  await setOptions({ global: { telegramAccounts }, providers });
   assert.equal(checkinRequests.length + presetRequests.length + omniaiRequests.length, 0, "registration must not execute checkin code or presets");
   await startGateway();
+  const pageToken = await checkTelegramPage(binding);
   assert.equal(checkinRequests.length + presetRequests.length + omniaiRequests.length, 0, "checkin stays opt-in in the host");
   // The deliberately failing hook makes the CLI persist all outcomes and exit 1.
   const text = await command(["accounts", "checkin"], "", 1);
   assert.deepEqual(checkinRequests, [{ key: "checkin-code-key", method: "POST" }]);
   assert.match(text, /checkin_code/);
   assert.match(text, /checkin_module/);
+  assert.match(text, /checkin_telegram/);
   assert.match(text, /checkin_preset/);
   assert.match(text, /checkin_omniai/);
   assert.deepEqual(presetRequests.filter((row) => row.method === "POST").map((row) => row.path), [
@@ -792,6 +837,11 @@ async function testCheckins() {
   assert.match(state, /done/);
   assert.match(state, /failed/);
   assert.match(state, /checkin_preset/);
+  assert.match(state, /checkin_telegram/);
+  assert.match(state, /请在 Telegram Accounts 重新扫码登录/);
+  for (const output of [text, state, logs]) {
+    assert.ok(!output.includes(binding.apiHash) && !output.includes(pageToken) && !output.includes("telegram-inference-secret"), "Telegram secrets must stay out of checkin output, history and logs");
+  }
   assert.match(state, /开盲盒 2 个/);
   assert.doesNotMatch(state, /checkin-private-key|private-checkin-body|preset-panel-jwt|preset-refresh-seed|preset-refresh-rotated|omniai-panel-access|omniai-refresh-seed|omniai-refresh-rotated|custom-panel-token|preset-inference-secret|omniai-inference-secret/);
   const before = presetRequests.length, beforeOmni = omniaiRequests.length;
@@ -801,18 +851,49 @@ async function testCheckins() {
   await stopGateway();
   await rm(join(sandbox, ".config/magpie/plugin-checkin.json"));
   await startGateway();
+  await checkTelegramPage(binding, pageToken);
   await command(["accounts", "checkin"], "", 1);
   assert.ok(presetRequests.length > before, "second manual checkin actually invoked preset again");
   assert.ok(omniaiRequests.length > beforeOmni, "second manual checkin actually invoked OmniAI preset again");
   assert.equal(presetRequests.filter((row) => row.path.endsWith("/auth/refresh")).length, 1, "new host reuses persisted Xingchi access token");
   assert.equal(omniaiRequests.filter((row) => row.path === "/api/v1/auth/refresh").length, 1, "new host reuses persisted OmniAI access token");
-  console.log("PASS: native auth.checkin in real Magpie/Bun: refresh-token Xingchi and OmniAI presets, durable rotated tokens across host processes, sign-in/draw/boxes, independent credentials, lazy custom code/modules, safe failures.");
+  console.log("PASS: native auth.checkin in real Magpie/Bun: refresh-token Xingchi and OmniAI presets, durable rotated tokens across host processes, sign-in/draw/boxes, independent credentials, lazy custom code/modules, safe failures, unlogged Telegram binding and page service across restart.");
+}
+
+async function testAdvancedCheckins(): Promise<void> {
+  await stopGateway();
+  const start = checkinRequests.length, firstMinute = Math.floor(Date.now() / 60000);
+  const global = { models: { test: {} }, baseURL: `${billingURL}/v1`, balance: false, http1Only: true, icon: `${upstreamURL}/favicon.ico`,
+    advancedAutoCheckin: true, checkinCron: "* * * * *", checkin: { type: "code", source: `
+      const response = await ctx.fetch("/checkin", { method: "POST", headers: ctx.headers });
+      return { outcome: response.ok ? "claimed" : "failed" };
+    ` } };
+  const providers = {
+    scheduled_auto: { key: { key: "scheduled-auto-key", cred: "auto-panel" } },
+    scheduled_native: { templates: ["native"], key: { key: "scheduled-native-key", cred: "native-panel" } },
+  };
+  await setOptions({ global, templates: { native: { advancedAutoCheckin: false } }, providers });
+  await startGateway();
+  for (let i = 0; i < 100 && checkinRequests.length === start; i++) await delay(100);
+  assert.ok(checkinRequests.length > start, "the gateway runs scheduled checkin without a manual trigger");
+  const installed: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
+  assert.deepEqual(installed.loaded.find((p) => p.spec === pluginDir)!.provides.sort(), Object.keys(providers));
+  assert.ok(checkinRequests.slice(start).every(({ key, method }) => key === "scheduled-auto-key" && method === "POST"));
+  await command(["accounts", "checkin"]);
+  const state = await readFile(join(sandbox, ".config/magpie/plugin-checkin.json"), "utf8");
+  assert.match(state, /scheduled_native/);
+  assert.doesNotMatch(state, /scheduled_auto/);
+  const attempts = checkinRequests.slice(start);
+  assert.deepEqual(attempts.filter(({ key }) => key !== "scheduled-auto-key"), [{ key: "scheduled-native-key", method: "POST" }]);
+  assert.ok(attempts.every(({ method }) => method === "POST"));
+  assert.ok(attempts.length - 1 <= Math.floor(Date.now() / 60000) - firstMinute + 1, "at most one scheduled POST per elapsed calendar minute");
+  console.log("PASS: scheduled checkin runs in Magpie/Bun; only the native provider participates in accounts checkin.");
 }
 
 async function testBalances() {
   await stopGateway();
   const shared = { models: { test: { name: "Local balance model" } }, http1Only: true, icon: `${upstreamURL}/favicon.ico` };
-  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: {
+  await setOptions({ providers: {
     balance_a: { ...shared, baseURL: [`${billingURL}/v1`, `${billingURL}/backup/v1`], key: { keys: ["balance-key-a", "balance-fallback-key", " balance-key-a "] } },
     balance_b: { ...shared, baseURL: `${billingURL}/v1`, apiKey: "balance-key-b", balance: "openai" },
     balance_sub2api: { ...shared, baseURL: [`${billingURL}/proxy/v1`, `${billingURL}/backup/v1`], key: "balance-sub2api-key", balance: "sub2api", protocol: "anthropic" },
@@ -821,9 +902,9 @@ async function testBalances() {
     balance_partial: { ...shared, baseURL: `${billingURL}/v1`, key: { keys: ["balance-partial-key", "balance-partial-error-key", "balance-partial-key"] } },
     balance_off: { ...shared, baseURL: `${billingURL}/v1`, key: "balance-disabled-key", balance: false },
     balance_error: { ...shared, baseURL: `${billingURL}/v1`, key: { keys: ["balance-error-key", "balance-error-key-2", "balance-error-key"] } },
-  } })]);
+  } });
   const installed: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
-  assert.deepEqual(installed.loaded.find((plugin) => plugin.spec === resolve("."))!.provides.sort(), [...expectedProviders].sort());
+  assert.deepEqual(installed.loaded.find((plugin) => plugin.spec === pluginDir)!.provides.sort(), [...expectedProviders].sort());
   await startGateway();
   // Inference fallback must not change the balance query's first base or pool.
   const routed = await request("responses", { model: "balance_a/test", input: "balance is independent of inference fallback", store: false, stream: false });
@@ -897,7 +978,7 @@ async function testFallback() {
   const assertFallbackAttempts = (start: number, pairs: string[], method = "POST", path = "/v1/responses") => {
     assert.deepEqual(fallbackAttempts.slice(start), pairs.map((pair) => ({ pair, method, path })));
   };
-  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: { fallback: fallbackConfig } })]);
+  await setOptions({ providers: { fallback: fallbackConfig } });
   let fallbackStart = fallbackAttempts.length;
   await startGateway();
   assertFallbackAttempts(fallbackStart, []);
@@ -932,7 +1013,7 @@ async function testFallback() {
   await stopGateway();
   fallbackSuccess = initialPairs[3];
   const { key: fallbackKeys, models: fallbackModels, ...discoveryConfig } = fallbackConfig;
-  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: { fallback_discovery: { ...discoveryConfig, apiKey: fallbackKeys } } })]);
+  await setOptions({ providers: { fallback_discovery: { ...discoveryConfig, apiKey: fallbackKeys } } });
   // The options CLI may launch its own plugin host; only observe the serving
   // process below, since each process deliberately starts with fresh queues.
   fallbackStart = fallbackAttempts.length;
@@ -961,9 +1042,9 @@ async function testFallback() {
 
   // Explicit sessions keep their own successful key even when another session
   // changes the provider's shared fallback order. Short inputs avoid compaction.
-  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: { fallback_sessions: {
+  await setOptions({ providers: { fallback_sessions: {
     ...fallbackConfig, stateDir: join(sandbox, "fallback-session-state"),
-  } } })]);
+  } } });
   fallbackSessionSuccess.set("affinity-A", new Set([initialPairs[0]]));
   fallbackSessionSuccess.set("affinity-B", new Set([initialPairs[3]]));
   await startGateway();
@@ -1043,28 +1124,32 @@ try {
   // Enable it only after all home/config paths and child env are isolated.
   await command(["accounts", "discovery", "on"]);
   env.MAGPIE_NO_ACCOUNTS = "0";
-  await command(["plugin", "add", resolve(".")]);
+  await command(["plugin", "add", pluginDir]);
   const fresh: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
-  assert.deepEqual(fresh.loaded.find((p) => p.spec === resolve("."))!.provides ?? [], []);
+  assert.deepEqual(fresh.loaded.find((p) => p.spec === pluginDir)!.provides ?? [], []);
   await command(["provider", "add", "Plain", "id=plain", `url=${upstreamURL}/v1`, "key=local-plain-key", "models=test", "list=off"]);
   const balanceOnly = process.argv.includes("--balance-only"), fallbackOnly = process.argv.includes("--fallback-only"), checkinOnly = process.argv.includes("--checkin-only");
-  const imagesOnly = process.argv.includes("--images-only");
-  const all = !fallbackOnly && !balanceOnly && !checkinOnly && !imagesOnly;
+  const imagesOnly = process.argv.includes("--images-only"), multiOnly = process.argv.includes("--multi-only");
+  const all = !fallbackOnly && !balanceOnly && !checkinOnly && !imagesOnly && !multiOnly;
   if (all || imagesOnly) await testImages();
   if (all || fallbackOnly) await testFallback();
   if (all) await testSessions();
+  if (all || multiOnly) await testMultiProvider();
   if (all || balanceOnly) await testBalances();
-  if (all || checkinOnly) await testCheckins();
+  if (all || checkinOnly) {
+    await testCheckins();
+    await testAdvancedCheckins();
+  }
 
   // Empty configuration removes all registrations without reviving the old
   // form/account metadata path. Previously saved credentials are retained.
   await stopGateway();
-  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: {} })]);
+  await setOptions({ providers: {} });
   const empty: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
-  assert.deepEqual(empty.loaded.find((p) => p.spec === resolve("."))!.provides ?? [], []);
+  assert.deepEqual(empty.loaded.find((p) => p.spec === pluginDir)!.provides ?? [], []);
   const retainedCredentials: Accounts = JSON.parse(await readFile(join(sandbox, ".config/magpie/plugin-auth.json"), "utf8"));
   if (all || fallbackOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "local-fallback-key-1"));
-  if (all) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "rotated-key-a"));
+  if (all || multiOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "rotated-key-a"));
   if (all || balanceOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "balance-key-a"));
   if (all || checkinOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "checkin-code-key"));
   await startGateway();

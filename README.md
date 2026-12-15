@@ -113,6 +113,8 @@ magpie models
 - “JSON 源码”页可编辑完整配置（严格 JSON，不支持注释）。
 - 保存后写入插件 options，需要重新加载插件生效。`Ctrl+S` 也可保存。
 
+编辑器由插件宿主提供，只监听 `127.0.0.1:37461`；桌面版直连，Magpie Web 通过自己的页面服务代理访问。配置仍由 Magpie 保存。端口冲突时，在宿主的插件选项中保留其他内容，增加顶层 `"pagePort": 37462`，重新加载插件并从 Magpie 重开配置页。也可按上面的 CLI 命令导入修改后的完整 JSON。接受 1–65535 的整数或十进制整数字符串；无效值使用 37461。端口被占用时请先解决冲突再打开页面，插件仍可注册供应商。
+
 ## 配置
 
 供应商配置写在 `providers`。`global` 设置所有供应商共用的选项，`templates` 定义可复用模板，provider 通过 `templates: ["模板 ID", ...]` 引用。
@@ -131,6 +133,8 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | `balance` | 余额查询方式：`openai`（默认）、`sub2api`、`newapi`、`anyrouter`、`none`。 |
 | `balance_key` | 账号级余额查询凭据。OpenAI / Sub2API 留空时使用账号 API key。 |
 | `checkin` | 供应商签到配置。省略或 `false` 关闭；凭据写在账号的 `cred`。 |
+| `advancedAutoCheckin` | 默认 `false`，使用 Magpie 原生签到。设为 `true` 改由插件后台签到。 |
+| `checkinCron` | 高级模式的五段 Cron，默认 `5 0 * * *`（宿主本地时间每天 00:05）。 |
 | `models` | 模型列表与别名。省略时从上游获取；模型对象可用 `keys` 指定可用账号。 |
 | `maxMessages` | 消息数超过该值时压缩。`0` 或省略关闭。 |
 | `contextWindowPrompt` | 节约上下文提示词。`true` 使用内置文本，也可填自定义字符串；`{n}` 替换为 `maxMessages`。仅在 `maxMessages > 0` 时生效。 |
@@ -147,8 +151,7 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true`。仅自签名证书的开发环境设为 `false`。 |
 | `icon` | 供应商图标 URL 或路径。省略时自动探测站点图标。 |
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭。 |
-| `diagnostics` | 记录请求与压缩诊断，默认关闭。日志位于 `stateDir/diagnostics.jsonl`。 |
-| `diagnosticsRetentionHours` | 诊断日志保留小时数，默认 `24`，范围 `1`–`8760`。 |
+| `diagnostics` | 默认关闭。开启后在 Magpie 日志中搜索 `[magpie-advanced-provider]` 查看请求结构、缓存命中、压缩结果、耗时和失败类别。日志由 Magpie 统一清理，不记录正文或凭据。 |
 
 - 默认 `stateDir` 为 `~/.local/state/magpie-autocompact/<供应商 ID>`，也可用 `XDG_STATE_HOME` 或 `stateDir` 指定。
 - `responses` 和 `chat` 供应商可提供生图模型。将模型输出模态设为 `image`（`modalities.output` 设为 `["image"]`），再在 Magpie「设置 → 模型 → 生图模型」中选择。
@@ -189,9 +192,13 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 
 ### 供应商签到
 
-配置 `checkin` 后注册 Magpie 原生签到。可用 `magpie accounts checkin` 手动签到；自动签到需在 Magpie 设置中启用。
+配置 `checkin` 并为至少一个账号填写 `cred` 后，默认注册 Magpie 原生签到。可用 `magpie accounts checkin` 手动签到；自动签到需在 Magpie 设置中启用。当前账号未填写 `cred` 时返回 `ineligible`。`checkin: false` 关闭两种签到方式。
 
-供应商共用一个签到入口，按当前账号的 `cred` 执行。同一供应商有账号填写 `cred` 时注册签到；未填写 `cred` 的账号不发起请求，返回 `ineligible`。`checkin` 省略或设为 `false` 关闭；供应商设为 `false` 可关闭继承的签到。
+设 `advancedAutoCheckin: true` 后，插件后台按账号执行签到，Magpie 的手动和自动签到入口均关闭。仅处理有 `cred` 的账号，密钥池使用池级 `cred`，每池执行一次。`advancedAutoCheckin` 和 `checkinCron` 分别按全局、引用顺序中的模板、供应商继承；设为 `false` 恢复原生模式，只填 Cron 不会开启高级模式。
+
+配置页仅在当前层开启或继承开启高级自动签到时显示「签到 Cron」。点击分钟、小时、日期、月份或星期可多选时间，也可直接编辑表达式。清空表达式恢复继承值或默认值。关闭高级自动签到会保留已有表达式。
+
+`checkinCron` 按宿主本地时间填写分、时、日、月、周（周日为 0 或 7），支持数字、`*`、列表、范围和步长（如 `*/15`、`1-5/2`）。日和周都不以 `*` 开头时任一匹配即可，否则两者都要匹配。默认每天 00:05；`5 0,12 * * *` 每天 00:05 和 12:05 各执行一次。仅在插件宿主运行期间检查当前分钟，错过不补，失败不重试，返回的 `until` 不改变计划。不同宿主共享 `stateDir/checkin-schedule/` 中的分钟记录，先记录再签到；中断后该分钟也会跳过。
 
 内置预设：
 
@@ -220,6 +227,28 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 - AgentRouter 与 AnyRouter 使用站点账号和口令登录。AnyRouter 固定使用 `anyrouter.top`。口令明文保存在配置中，请勿提交到版本库。
 - Zenshi 每次最多开启 20 次免费宝箱，不购买额外机会。
 - 旧版 `checkin.credential` / `checkin.credentials` 会自动迁移到账号的 `cred`。配置页检测到旧字段时会显示“迁移签到并保存”按钮。
+
+#### Telegram Accounts
+
+自定义签到可使用个人 Telegram 账号。所有账号共用一套应用凭据，不支持机器人登录。仅在 `global` 配置以下对象，不使用时省略整项：
+
+```json
+{
+  "telegramAccounts": {
+    "apiId": 12345,
+    "apiHash": "0123456789abcdef0123456789abcdef",
+    "accounts": ["personal", "work"]
+  }
+}
+```
+
+1. 在 [my.telegram.org](https://my.telegram.org) 创建应用，将 API ID（1–2147483647 的整数）和 API Hash（32 个十六进制字符）填入「全局设置 → Telegram Accounts」。添加至少一个不重复的账号 ID；用小写字母、数字、`_` 和 `-`，以字母或数字开头。ID 是引用名，不是手机号。
+2. 保存配置并重新加载插件。若页面已失效，请从 Magpie 重开。点击「扫码登录」，用手机 Telegram → 设置 → 设备 → 连接桌面设备扫描，按需输入两步验证密码。每轮限时 180 秒；失败后重新扫码。「本机已保存」只表示本机有会话，实际使用时才联网验证。
+3. 在供应商的单个账号或密钥池外层选择账号，或直接填 `cred: "personal"`。`code`、`module`、`upload` 按去除首尾空白的 `cred` 精确匹配账号 ID；池内 `keys[j].cred` 不参与。未匹配时仍可用原有凭据，不会默认选取首个账号。预设不使用 Telegram。
+
+**请保护宿主及访问链路。** API Hash 在配置和 JSON 源码中可见。远程明文 HTTP 会暴露配置、二维码及两步验证密码，请仅在可信网络使用并优先启用 HTTPS。只在自己控制的宿主扫码。登录会话以明文私有文件保存在宿主的 `$XDG_STATE_HOME/magpie-autocompact/_telegram/`（默认 `~/.local/state/magpie-autocompact/_telegram/`），独立于供应商 `stateDir`。迁移机器后重新扫码，勿将会话或密码写入配置。
+
+会话按应用凭据与账号 ID 的组合隔离。改名、删除或更换应用只切断引用，恢复原组合可复用会话；请自行更新对应的 `cred`。如需删除文件，先点击「清除本机登录」。要撤销远端授权，请在 Telegram 的设备管理中终止会话。
 
 #### 自定义签到代码
 
@@ -258,6 +287,7 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | `baseURL` / `baseURLs` | 首个 API 地址和全部地址。 |
 | `key` / `keys` | 首个推理密钥和密钥池。 |
 | `credential` | 当前账号绑定的 `cred`，省略为 `""`。 |
+| `telegram` | 仅匹配全局账号时提供，包含下列四个异步方法；`credential` 保留原文。 |
 | `headers` | 固定请求头及首个密钥的认证信息。 |
 | `signal` | 超时或结束时取消的 `AbortSignal`。 |
 | `fetch(input, init)` | 发起请求。默认不带认证，需要时传 `headers: ctx.headers`。 |
@@ -267,8 +297,25 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 - `ctx.fetch` 的相对地址基于首个 API 根路径，`/` 开头基于站点根目录。
 - `ctx.fetch` 不跟随重定向，不自动重试；使用全局 `fetch` 时请传入 `ctx.signal`。
 - `timeoutMs` 默认 `15000`，最小 `100`，不支持 `0`。超时和异常会返回安全的 `failed` 结果。
-- 超时只取消异步等待和 `ctx.fetch`，无法中断同步死循环。
+- 总超时包括同账号排队、连接、等待回复和脚本执行。超时取消异步等待、`ctx.fetch` 和 Telegram 操作，无法中断同步死循环。不同 Telegram 账号可并行。
 - 多个重叠的签到调用会合并为一次执行。
+
+`ctx.telegram` 只提供以下操作；不会把客户端、授权或回调数据交给脚本。**脚本仍有宿主进程权限**，可以访问本机文件和网络。消息格式为 `{ id, text, out, buttons }`，`out` 表示本人发送，`buttons` 只含按行分组的回调按钮文字。
+
+- `sendMessage(peer, text)` 发送非空纯文本并返回消息，不解析格式或展开链接。
+- `getMessages(peer, limit = 10)` 从新到旧读取 1–100 条消息。
+- `waitForReply(peer, afterId)` 从正整数消息 ID 之后立即查找，再每秒轮询，返回该对话第一条非本人消息，无需对方引用原消息。
+- `clickButton(peer, messageId, text)` 重新读取指定消息，只点击唯一精确匹配的回调按钮，返回应答文字或空字符串。链接、分享、密码验证或无应答均失败。发送和点击不自动重试。
+
+例如账号使用 `"key": { "key": "example-key", "cred": "personal" }`。以下为 `code` 函数体；请按实际站点替换对话名和明确的成功文本。不要把消息正文返回给宿主。
+
+```js
+if (!ctx.telegram) return { outcome: "failed", message: "未绑定 Telegram 账号" };
+const peer = "@example_checkin_bot";
+const sent = await ctx.telegram.sendMessage(peer, "/checkin");
+const reply = await ctx.telegram.waitForReply(peer, sent.id);
+return reply.text === "今日签到成功" ? { outcome: "claimed" } : { outcome: "failed" };
+```
 
 返回 `{ outcome, credit?, streak?, message?, until? }`：
 

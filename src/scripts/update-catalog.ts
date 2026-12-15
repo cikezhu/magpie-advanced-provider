@@ -4,6 +4,7 @@
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import "../page/presets.generated.js";
+import "../page/checkin-cron.js";
 import "../page/logic.js";
 
 const { CATALOG_URL } = globalThis.AutocompactLogic;

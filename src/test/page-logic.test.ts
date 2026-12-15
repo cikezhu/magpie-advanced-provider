@@ -1,11 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { configurations, providerSlot, type ProviderOptions } from "../lib/provider-plugin.js";
 import { providerAccounts, type ModelConfig } from "../lib/provider-config.js";
 import { presetLoaders } from "../lib/checkin/registry.generated.js";
 import { runInNewContext } from "node:vm";
 import "../page/presets.generated.js";
+import "../page/checkin-cron.js";
+import "../page/telegram-config.js";
 import "../page/logic.js";
 
 const L = globalThis.AutocompactLogic;
@@ -67,7 +70,6 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, contextWindowPrompt: "  " }),
     wrap({ ...base, templates: ["missing"] }),
     wrap({ ...base, diagnostics: "yes" }),
-    ...[0, 1, 1.5, 8760, 8761, "24"].map((diagnosticsRetentionHours) => wrap({ ...base, diagnosticsRetentionHours })),
     wrap({ ...base, responses: { enabled: "no" } }),
   ];
   for (const options of cases) {
@@ -282,7 +284,7 @@ test("浏览器签到校验不编译、执行用户代码或导入本地模块",
   const sandbox: { URL: typeof URL; Function(): never; eval(): never; AutocompactLogic?: typeof L; executed?: boolean } = {
     URL, Function() { throw new Error("不能编译代码"); }, eval() { throw new Error("不能执行代码"); },
   };
-  for (const file of ["presets.generated.js", "logic.js"]) {
+  for (const file of ["presets.generated.js", "checkin-cron.js", "telegram-config.js", "logic.js"]) {
     runInNewContext(readFileSync(new URL(`../page/${file}`, import.meta.url), "utf8"), sandbox, {
       importModuleDynamically() { throw new Error("不能导入模块"); },
     });
@@ -303,12 +305,41 @@ test("浏览器签到校验不编译、执行用户代码或导入本地模块",
   assert.equal(sandbox.executed, undefined);
 });
 
+const telegramAccounts = { apiId: 12345, apiHash: "0123456789abcdef0123456789abcdef", accounts: ["personal", "work"] };
+
+test("Telegram Accounts 仅全局合法，无供应商、禁用项和未引用模板也校验，错误不泄露输入", async () => {
+  for (const apiId of [1, 2147483647]) {
+    const options = { providers: {}, global: { telegramAccounts: { ...telegramAccounts, apiId, apiHash: telegramAccounts.apiHash.toUpperCase() } } };
+    assert.deepEqual(L.validateAll(options), []);
+    assert.equal(await serverAccepts(options), true);
+    assert.equal(Object.hasOwn(L.mergedFor(options, {}), "telegramAccounts"), false);
+  }
+  const invalid: unknown[] = [null, [], {}, { ...telegramAccounts, session: "sensitive" }, { ...telegramAccounts, password: "sensitive" },
+    ...[0, 2147483648, 1.5, "12345"].map((apiId) => ({ ...telegramAccounts, apiId })),
+    ...[null, "sensitive", "g".repeat(32)].map((apiHash) => ({ ...telegramAccounts, apiHash })),
+    ...[[], "personal", ["personal", "personal"], [1], [""], ["_bad"], ["Invalid"], ["sensitive text"]].map((accounts) => ({ ...telegramAccounts, accounts }))];
+  const cases: [TestOptions, PageScope][] = [
+    [{ providers: {}, telegramAccounts }, "root"],
+    [{ providers: {}, templates: { unused: { enabled: false, telegramAccounts } } }, "template:unused"],
+    [wrap({ enabled: false, telegramAccounts }), "provider:main"],
+    [wrap({ ...base, telegramAccounts }), "provider:main"],
+  ];
+  for (const value of invalid) cases.push([{ providers: {}, global: { telegramAccounts: value } }, "global"]);
+  for (const [options, scope] of cases) {
+    const errors = L.validateAll(options);
+    assert.ok(errors.some((error) => error.scope === scope && error.field === "telegramAccounts"), scope);
+    assert.doesNotMatch(JSON.stringify(errors), /sensitive|0123456789abcdef|personal/);
+    assert.equal(await serverAccepts(options), false, scope);
+  }
+});
+
 // 最小 DOM 驱动真实 app.js 的控件事件；不加载或执行用户签到代码。
-async function loadPage(options: TestOptions) {
+async function loadPage(options: TestOptions, runtime?: PageObject) {
   type Handler = (event: { target: Element; currentTarget: Element }) => unknown;
   class Element {
     declare html?: string;
     declare hidden?: boolean;
+    declare disabled?: boolean;
     declare selected?: boolean;
     declare parentElement?: Element;
     declare value?: string | number;
@@ -336,9 +367,10 @@ async function loadPage(options: TestOptions) {
   }
   const roots = Object.fromEntries(["sidebar", "main", "status", "save", "revert", "migrate"].map((id) => [id, new Element("div")]));
   let saved: TestOptions | undefined;
-  const sandbox = { URL, Node: Element, AutocompactLogic: L, setTimeout, clearTimeout,
-    addEventListener() {}, window: { scrollTo() {} },
-    document: { getElementById: (id: string) => roots[id], createElement: (tag: string) => new Element(tag), createTextNode: (text: string) => { const el = new Element("#text"); el.textContent = text; return el; } },
+  const sandbox = { URL, Node: Element, AutocompactLogic: L, AutocompactTelegramConfig: globalThis.AutocompactTelegramConfig, setTimeout, clearTimeout,
+    addEventListener() {}, window: { scrollTo() {}, location: { protocol: "http:" } }, ...runtime,
+    document: { querySelector: runtime?.fetch ? () => ({ content: "page-token-fixture" }) : undefined,
+      getElementById: (id: string) => roots[id], createElement: (tag: string) => new Element(tag), createTextNode: (text: string) => { const el = new Element("#text"); el.textContent = text; return el; } },
     magpie: { ready: Promise.resolve(), options: { get: async () => options, set: async (value: TestOptions) => { saved = L.clone(value); return value; } } },
   };
   await runInNewContext(readFileSync(new URL("../page/model-editor.js", import.meta.url), "utf8"), sandbox);
@@ -352,6 +384,131 @@ async function loadPage(options: TestOptions) {
   return { roots, all, byLabel, field, nav, json, saved: () => saved };
 }
 
+
+test("高级签到与 Cron 分别继承，切换方式、保存关闭和重置不展开继承值", async () => {
+  const cron = "5 0,12 * * *";
+  const options = wrap({ ...base, templates: ["off", "on"] }, { global: { advancedAutoCheckin: true },
+    templates: { off: { advancedAutoCheckin: false, checkinCron: cron }, on: { advancedAutoCheckin: true } } });
+  options.providers.other = { ...base, checkinCron: "*/10 * * * *" };
+  options.providers.reverse = { ...base, templates: ["on", "off"] };
+  assert.equal(await serverAccepts(options), true);
+  for (const { id, advancedAutoCheckin, checkinCron } of configurations(options)) {
+    const merged = L.mergedFor(options, options.providers[id]);
+    assert.equal(merged.advancedAutoCheckin, id !== "reverse");
+    assert.equal(merged.checkinCron, id === "other" ? "*/10 * * * *" : cron);
+    assert.deepEqual([advancedAutoCheckin, checkinCron], [merged.advancedAutoCheckin, merged.checkinCron]);
+  }
+  const page = await loadPage(options);
+  const mode = () => page.field("高级自动签到服务").children.find((el) => el.tag === "select");
+  const input = () => page.all(page.field("签到 Cron")).find((el) => el.tag === "input");
+  page.nav("全局设置").fire("click");
+  assert.equal(input().attrs.placeholder, "默认：5 0 * * *");
+  assert.equal(mode().children.find((option) => option.selected).textContent, "开启");
+  page.nav("off").fire("click");
+  assert.equal(mode().children.find((option) => option.selected).textContent, "关闭");
+  assert.equal(page.field("签到 Cron"), undefined);
+  mode().fire("change", "");
+  assert.equal(input().value, cron);
+  mode().fire("change", "false");
+  page.nav("main").fire("click");
+  assert.equal(input().attrs.placeholder, `继承：${cron}`);
+  input().fire("input", "1 * * * *");
+  mode().fire("change", "false");
+  assert.equal(page.field("签到 Cron"), undefined);
+  page.byLabel("签到方式").fire("change", "preset");
+  page.byLabel("签到方式").fire("change", "disabled");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().providers.main.advancedAutoCheckin, false);
+  assert.equal(page.saved().providers.main.checkinCron, "1 * * * *");
+  assert.ok(!Object.hasOwn(page.saved().providers.other, "advancedAutoCheckin"));
+  assert.equal(page.field("签到 Cron"), undefined);
+  page.field("高级自动签到服务").children[0].children.find((el) => el.tag === "button").fire("click");
+  assert.equal(mode().children.find((option) => option.selected).textContent, "继承（开启）");
+  assert.equal(input().value, "1 * * * *");
+  input().fire("input", "");
+  assert.equal(input().attrs.placeholder, `继承：${cron}`);
+  const restored = page.json().providers.main;
+  assert.ok(!Object.hasOwn(restored, "checkinCron") && !Object.hasOwn(restored, "advancedAutoCheckin"));
+});
+
+test("图形化 Cron 编辑继承的时间，保留其他段的范围、步长和周日别名", async () => {
+  const cron = "1-10/2,20 */6 * 1-12/2 7";
+  const page = await loadPage(wrap(base, { global: { checkinCron: cron } }));
+  assert.equal(page.field("签到 Cron"), undefined);
+  page.byLabel("高级自动签到服务").fire("change", "true");
+  const click = (label: string) => page.byLabel(label).fire("click");
+  const pressed = (label: string) => page.byLabel(label).attrs["aria-pressed"];
+  const input = page.byLabel("签到 Cron");
+  click("编辑分钟");
+  assert.equal(pressed("分钟 03"), "true");
+  assert.equal(pressed("分钟 04"), "false");
+  assert.equal(input.value, "");
+  page.byLabel("分钟步长").fire("change", "15");
+  assert.equal(pressed("分钟 15"), "true");
+  assert.equal(input.value, "*/15 */6 * 1-12/2 7");
+  click("编辑星期");
+  assert.equal(pressed("星期 周日"), "true");
+  click("星期 周一");
+  assert.equal(input.value, "*/15 */6 * 1-12/2 0,1");
+  input.fire("input", "5 0 * * 1-5");
+  assert.equal(pressed("星期 周日"), "false");
+  assert.equal(pressed("星期 周五"), "true");
+  click("编辑小时");
+  click("小时 12");
+  click("编辑日期");
+  click("日期 31");
+  assert.match(page.field("签到 Cron").textContent, /匹配任一项/);
+  click("日期 31");
+  click("编辑月份");
+  click("月份 12");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().providers.main.checkinCron, "5 0,12 * 12 1-5");
+  assert.equal(page.saved().global.checkinCron, cron);
+});
+
+test("无效 Cron 关闭后可定位错误，重新开启清空后恢复默认计划", async () => {
+  const page = await loadPage(wrap({ ...base, advancedAutoCheckin: true }));
+  page.byLabel("签到 Cron").fire("input", "*/0 * * * *");
+  page.byLabel("高级自动签到服务").fire("change", "false");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved(), undefined);
+  assert.equal(page.field("签到 Cron"), undefined);
+  assert.match(page.field("高级自动签到服务").textContent, /Cron 无效/);
+  page.byLabel("高级自动签到服务").fire("change", "true");
+  assert.equal(page.byLabel("签到 Cron").value, "*/0 * * * *");
+  page.byLabel("签到 Cron").fire("input", "");
+  page.byLabel("编辑分钟").fire("click");
+  assert.equal(page.byLabel("分钟 05").attrs["aria-pressed"], "true");
+  assert.ok(!Object.hasOwn(page.json().providers.main, "checkinCron"));
+});
+
+test("三级签到调度错误定位到原字段，未使用模板和 JSON 保存也拦截", async () => {
+  const page = await loadPage(wrap(base));
+  page.nav("JSON 源码").fire("click");
+  for (const [scope, path] of [["global", "global"], ["template:t", "templates.t"], ["provider:main", "providers.main"]]) {
+    for (const [field, values, message] of [
+      ["advancedAutoCheckin", ["true", null], "必须是布尔值"],
+      ["checkinCron", [null, " ", "60 0 * * *", "* * * * * *", "*/0 * * * *"], "必须是有效的五段 Cron 表达式（分 时 日 月 周）"],
+    ] as const) for (const value of values) {
+      const options = wrap({ ...base }, { global: {}, templates: { t: {} } });
+      L.setPath(options, [...path.split("."), field], value);
+      assert.deepEqual(L.validateAll(options), [{ scope, field, message }]);
+      assert.throws(() => configurations(options), { message: `${path}.${field} ${message}` });
+      assert.equal(await serverAccepts(options), false);
+      page.byLabel("JSON 源码").fire("input", JSON.stringify(options));
+      await page.roots.save.fire("click");
+      assert.ok(page.roots.status.textContent.includes(`${field} ${message}`));
+      assert.equal(page.saved(), undefined);
+    }
+  }
+  const valid = wrap({ ...base, advancedAutoCheckin: false, checkinCron: "5 0,12 * * *" });
+  page.byLabel("JSON 源码").fire("input", JSON.stringify(valid));
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved(), valid);
+  const disabled = wrap({ enabled: false, checkinCron: null, advancedAutoCheckin: "true" });
+  assert.deepEqual(L.validateAll(disabled), []);
+  assert.equal(await serverAccepts(disabled), true);
+});
 
 test("全局和模板显示完整公共配置并正确呈现继承值", async () => {
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
@@ -681,6 +838,190 @@ const clickButton = (page: Awaited<ReturnType<typeof loadPage>>, text: string) =
   return button.fire("click");
 };
 
+test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON 往返不改 cred 或端口", async () => {
+  const options = { ...wrap({ ...base, key: { key: "k", cred: "personal" } }, { templates: { t: {} } }), pagePort: " 45001 " };
+  const page = await loadPage(options);
+  assert.equal(page.field("应用凭据与账号"), undefined);
+  page.nav("t").fire("click");
+  assert.equal(page.field("应用凭据与账号"), undefined);
+  page.nav("全局设置").fire("click");
+  clickButton(page, "添加 Telegram 账号");
+  assert.match(page.roots.main.textContent, /请先保存配置/);
+  assert.equal(page.all().find((el) => el.tag === "button" && el.textContent === "扫码登录").disabled, true);
+  page.byLabel("API ID").fire("input", String(telegramAccounts.apiId));
+  assert.equal(page.byLabel("API Hash").attrs.type, "password");
+  page.byLabel("API Hash").fire("input", telegramAccounts.apiHash);
+  page.byLabel("Telegram 账号 1 ID").fire("input", "personal");
+  clickButton(page, "添加 Telegram 账号");
+  assert.equal(page.all().filter((el) => el.attrs["aria-label"] === "API Hash").length, 1);
+  page.byLabel("Telegram 账号 2 ID").fire("input", "personal");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved(), undefined);
+  page.byLabel("Telegram 账号 2 ID").fire("input", "work");
+  const expected = { ...options, global: { telegramAccounts } };
+  assert.deepEqual(page.json(), expected);
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved(), expected);
+  page.nav("全局设置").fire("click");
+  page.byLabel("Telegram 账号 1 ID").fire("input", "renamed");
+  await page.roots.revert.fire("click");
+  assert.equal(page.byLabel("Telegram 账号 1 ID").value, "personal");
+  page.byLabel("Telegram 账号 1 ID").fire("input", "other");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().global.telegramAccounts.accounts, ["other", "work"]);
+  assert.equal(page.saved().providers.main.key.cred, "personal");
+  for (const count of [2, 1]) {
+    clickButton(page, "移除账号");
+    assert.ok(page.byLabel(`Telegram 账号 ${count} ID`));
+    clickButton(page, "再点一次确认");
+  }
+  assert.equal(page.byLabel("API Hash"), undefined);
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved(), options);
+});
+
+test("JSON 保存新服务端口后提示重开配置页", async () => {
+  const page = await loadPage({ providers: {} });
+  page.nav("JSON 源码").fire("click");
+  page.byLabel("JSON 源码").fire("input", JSON.stringify({ providers: {}, pagePort: " 45001 " }));
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().pagePort, " 45001 ");
+  assert.match(page.roots.status.textContent, /请从 Magpie 重新打开配置页/);
+});
+
+test("Telegram 非法 JSON 结构可见且不重写，经明确重置后才可保存", async () => {
+  const page = await loadPage({ providers: {} });
+  const invalid = { providers: {}, global: { maxMessages: 5, telegramAccounts: { ...telegramAccounts, password: "sensitive" } } };
+  page.nav("JSON 源码").fire("click");
+  page.byLabel("JSON 源码").fire("input", JSON.stringify(invalid));
+  await page.roots.save.fire("click");
+  assert.equal(page.saved(), undefined);
+  page.nav("全局设置").fire("click");
+  assert.match(page.field("应用凭据与账号").textContent, /配置结构无效/);
+  assert.doesNotMatch(page.roots.main.textContent, /sensitive/);
+  assert.deepEqual(page.json(), invalid);
+  page.nav("全局设置").fire("click");
+  page.field("应用凭据与账号").children[0].children.find((el) => el.tag === "button").fire("click");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved(), { providers: {}, global: { maxMessages: 5 } });
+});
+
+test("扫码图片过期即隐藏，轮询保留密码输入，提交立即清空，临时信息不进入配置", async () => {
+  const options = { providers: {}, global: { telegramAccounts: { ...telegramAccounts, accounts: ["personal"] } } };
+  const timers = new Map<number, () => unknown>();
+  let seq = 0, now = 1000;
+  const runNext = async () => {
+    const [key, task] = [...timers][0];
+    timers.delete(key);
+    await task();
+  };
+  let reply: PageObject = { state: "qr", image: "data:image/png;base64,AA==", expires: 2 };
+  const submissions: PageObject[] = [];
+  const page = await loadPage(options, {
+    Date: { now: () => now },
+    setTimeout(task: () => unknown) { timers.set(++seq, task); return seq; },
+    clearTimeout(key: number) { timers.delete(key); },
+    fetch(url: string, init: RequestInit) {
+      if (url === "api/telegram/status") return Response.json({ state: "empty" });
+      if (url === "api/telegram/start") return Response.json({ state: "starting", flowId: "fixture-flow" });
+      if (url === "api/telegram/password") {
+        submissions.push(JSON.parse(String(init.body)));
+        return Response.json({ state: "verifying" });
+      }
+      if (url === "api/telegram/poll") return Response.json(reply);
+      throw new Error("unexpected request");
+    },
+  });
+  await nextTurn();
+  assert.match(page.roots.main.textContent, /当前连接未加密/);
+  await clickButton(page, "扫码登录");
+  await runNext();
+  assert.equal(page.all().find((el) => el.tag === "img").attrs.src, reply.image);
+  now = 2000;
+  await runNext();
+  assert.equal(page.all().some((el) => el.tag === "img"), false);
+  reply = { state: "password" };
+  await runNext();
+  const password = page.byLabel("两步验证密码");
+  password.fire("input", " fixture-password ");
+  await runNext();
+  assert.equal(page.byLabel("两步验证密码"), password);
+  clickButton(page, "提交密码");
+  assert.equal(password.value, "");
+  assert.equal(page.byLabel("两步验证密码"), undefined);
+  assert.deepEqual(submissions, [{ flowId: "fixture-flow", password: " fixture-password " }]);
+  await nextTurn();
+  reply = { state: "saved" };
+  await runNext();
+  assert.equal(timers.size, 0);
+  assert.match(page.roots.main.textContent, /本机已保存/);
+  assert.deepEqual(page.json(), options);
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved(), options);
+});
+
+test("宿主隐藏配置页或编辑表单时取消迟到的扫码任务，不重放失效请求", async () => {
+  const events: Record<string, () => void> = {};
+  const cancelled: PageObject[] = [];
+  let start = Promise.withResolvers<Response>();
+  const page = await loadPage({ providers: {}, global: { telegramAccounts: { ...telegramAccounts, accounts: ["personal"] } } }, {
+    addEventListener(name: string, callback: () => void) { events[name] = callback; },
+    fetch(url: string, init: RequestInit) {
+      if (url === "api/telegram/status") return Response.json({ state: "saved" });
+      if (url === "api/telegram/start") return start.promise;
+      if (url === "api/telegram/cancel") {
+        cancelled.push(JSON.parse(String(init.body)));
+        return Response.json({ state: "cancelled" });
+      }
+      throw new Error("unexpected request");
+    },
+  });
+  await nextTurn();
+  const pending = clickButton(page, "重新扫码");
+  events["magpie-hide"]();
+  start.resolve(Response.json({ state: "starting", flowId: "late-flow" }));
+  await pending;
+  assert.deepEqual(cancelled, [{ flowId: "late-flow" }]);
+  start = Promise.withResolvers<Response>();
+  const next = clickButton(page, "重新扫码");
+  start.resolve(Response.json({ state: "starting", flowId: "active-flow" }));
+  await next;
+  page.byLabel("Telegram 账号 1 ID").fire("input", "other");
+  assert.deepEqual(cancelled, [{ flowId: "late-flow" }, { flowId: "active-flow" }]);
+  assert.match(page.roots.main.textContent, /请先保存配置/);
+  await page.roots.revert.fire("click");
+  await nextTurn();
+  start = Promise.withResolvers<Response>();
+  const stale = clickButton(page, "重新扫码");
+  start.resolve(Response.json({ error: "forbidden" }, { status: 403 }));
+  await stale;
+  assert.match(page.roots.main.textContent, /请从 Magpie 重新打开配置页/);
+  assert.doesNotMatch(page.roots.main.textContent, /forbidden/);
+});
+
+test("自定义签到按继承的方式选择 Telegram 账号，保留手填、清除和预设行为", async () => {
+  for (const type of ["code", "module", "upload"]) {
+    const options = wrap({ ...base, templates: ["t"], key: { key: "k", cred: " manual ", extra: true } },
+      { global: { telegramAccounts }, templates: { t: { checkin: { type, source: type === "module" ? "./checkin.mjs" : "return {};" } } } });
+    const page = await loadPage(options);
+    const label = "账号 1 cred 选择 Telegram 账号";
+    assert.deepEqual(page.byLabel(label).children.map((option) => option.value), ["", "personal", "work"]);
+    assert.equal(page.byLabel("账号 1 cred").value, " manual ");
+    page.byLabel(label).fire("change", "work");
+    await page.roots.save.fire("click");
+    assert.deepEqual(page.saved().providers.main.key, { key: "k", cred: "work", extra: true });
+    page.byLabel("账号 1 cred").fire("input", " custom ");
+    assert.equal(page.byLabel(label).value, "");
+    await page.roots.save.fire("click");
+    assert.equal(page.saved().providers.main.key.cred, " custom ");
+    clickButton(page, "清除 账号 1 cred（使用默认凭据）");
+    await page.roots.save.fire("click");
+    assert.deepEqual(page.saved().providers.main.key, { key: "k", extra: true });
+    page.byLabel("签到方式").fire("change", "preset");
+    assert.equal(page.byLabel(label), undefined);
+  }
+});
+
 test("API key 简写、兼容别名和账号池通过表单编辑，未修改保留原格式", async () => {
   for (const source of ["one", { key: "one", cred: "token", extra: "keep" }, ["one", { id: "pool", keys: ["two", { key: "three", cred: "third" }] }]]) {
     const page = await loadPage(wrap({ baseURL: base.baseURL, apiKey: source }));
@@ -697,16 +1038,18 @@ test("API key 简写、兼容别名和账号池通过表单编辑，未修改保
   }
 });
 
-test("账号池只显示逐密钥凭据表单，保存不串改其他账号", async () => {
-  const page = await loadPage(wrap({ ...base, checkin: { type: "code", source: "return {};" }, key: [{ key: "first", cred: "first-cred" }, { id: "pool", keys: ["second", { key: "third", cred: "third-cred", extra: true }] }] }));
-  assert.equal(page.byLabel("账号 2 cred"), undefined, "账号池不显示签到凭据表单");
+test("自定义签到按池选择 Telegram 账号，保留逐密钥表单且不串改其他账号", async () => {
+  const page = await loadPage(wrap({ ...base, checkin: { type: "code", source: "return {};" }, key: [{ key: "first", cred: "first-cred" }, { id: "pool", keys: ["second", { key: "third", cred: "third-cred", extra: true }] }] }, { global: { telegramAccounts } }));
+  assert.equal(page.byLabel("账号 2 池密钥 1 cred 选择 Telegram 账号"), undefined);
+  page.byLabel("账号 2 cred 选择 Telegram 账号").fire("change", "personal");
+  assert.equal(page.byLabel("账号 2 cred").value, "personal");
   assert.equal(page.byLabel("账号 2 balance_key"), undefined, "账号池不显示余额凭据表单");
   page.byLabel("账号 2 池密钥 1").fire("input", "new-second");
   page.byLabel("账号 2 池密钥 1 cred").fire("input", "second-cred");
   page.byLabel("账号 2 池密钥 2 balance_key").fire("input", "third-balance");
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().providers.main.key, [{ key: "first", cred: "first-cred" }, {
-    id: "pool", keys: [
+    id: "pool", cred: "personal", keys: [
       { key: "new-second", cred: "second-cred" }, { key: "third", cred: "third-cred", extra: true, balance_key: "third-balance" },
     ],
   }]);
@@ -961,7 +1304,8 @@ test("renameKey 保持顺序", () => {
 
 test("页面使用的所有脚本都存在并被 HTML 引用", () => {
   const html = readFileSync(new URL("../page/index.html", import.meta.url), "utf8");
-  for (const file of ["presets.generated.js", "logic.js", "app.js", "style.css"]) assert.ok(html.includes(`"${file}"`));
+  for (const file of ["service-bridge.js", "presets.generated.js", "checkin-cron.js", "telegram-config.js", "logic.js", "app.js", "style.css"]) assert.ok(html.includes(`"${file}"`));
+  assert.ok(html.indexOf("telegram-config.js") < html.indexOf("logic.js"));
   assert.ok(html.indexOf("presets.generated.js") < html.indexOf("logic.js"));
   assert.ok(html.indexOf("logic.js") < html.indexOf("app.js"));
 });

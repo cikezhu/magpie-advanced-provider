@@ -37,6 +37,7 @@ interface PageLogic {
   MAX_PROVIDERS: number;
   PROTOCOLS: PageProtocol[];
   PRESETS: ReadonlyMap<string, PagePreset>;
+  checkinCron: typeof AutocompactCheckinCron;
   CATALOG_URL: string;
   LEVELS: string[];
   isObj(value: unknown): value is PageObject;
@@ -124,7 +125,8 @@ declare var AutocompactLogic: PageLogic;
     return null;
   }
 
-  const BOOLEANS = ["http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket"];
+  const checkinCron = globalThis.AutocompactCheckinCron;
+  const BOOLEANS = ["advancedAutoCheckin", "http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket"];
   const BALANCE_STYLES = ["openai", "sub2api", "newapi", "anyrouter", "none"];
   const BALANCE_ERROR = `必须是 ${BALANCE_STYLES.join("、")} 或布尔值`;
   const TEXTS = ["stateDir", "name", "icon"];
@@ -353,12 +355,12 @@ declare var AutocompactLogic: PageLogic;
     };
     if (cfg.enabled !== undefined && typeof cfg.enabled !== "boolean") add("enabled", "必须是布尔值");
     for (const field of BOOLEANS) if (cfg[field] !== undefined && typeof cfg[field] !== "boolean") add(field, "必须是布尔值");
+    if (cfg.checkinCron !== undefined && !checkinCron.parse(cfg.checkinCron)) add("checkinCron", checkinCron.invalidMessage);
     if (cfg.balance !== undefined && typeof cfg.balance !== "boolean" && !BALANCE_STYLES.includes(cfg.balance)) add("balance", BALANCE_ERROR);
     for (const field of TEXTS) text(field, cfg[field]);
     if (cfg.protocol !== undefined && !PROTOCOLS.includes(cfg.protocol)) add("protocol", "必须是 responses、chat 或 anthropic");
     int("maxMessages", cfg.maxMessages, { min: 0, max: 100000 });
     int("maxRequests", cfg.maxRequests, { min: 0, max: 100000 });
-    int("diagnosticsRetentionHours", cfg.diagnosticsRetentionHours, { min: 1, max: 8760, zero: false });
     int("timeoutMs", cfg.timeoutMs, { min: 100 });
     ratio("compactionTargetRatio", cfg.compactionTargetRatio);
     ratio("maxRetainedRatio", cfg.maxRetainedRatio);
@@ -421,7 +423,8 @@ declare var AutocompactLogic: PageLogic;
 
   const mergedFor = (options: PageObject, config: PageObject) => {
     const templates = isObj(options.templates) ? options.templates : {};
-    const merged = mergeConfig({}, isObj(options.global) ? options.global : {});
+    const { telegramAccounts: _registry, ...defaults } = isObj(options.global) ? options.global : {};
+    const merged = mergeConfig({}, defaults);
     for (const name of asList(config.templates)) if (isObj(templates[name])) mergeConfig(merged, templates[name]);
     const { templates: _t, ...own } = config;
     return mergeConfig(merged, own);
@@ -488,6 +491,12 @@ declare var AutocompactLogic: PageLogic;
     const errors: PageError[] = [];
     const add = (scope: PageScope, field: string, message: string) => errors.push({ scope, field, message });
     const layer = (scope: PageScope, cfg: PageObject) => { for (const e of validateLayer(cfg, { partialCheckin: true })) add(scope, e.field, e.message); };
+    const rejectTelegram = (scope: PageScope, layer: PageObject) => {
+      if (Object.hasOwn(layer, "telegramAccounts")) add(scope, "telegramAccounts", "telegramAccounts 只能配置在 global");
+    };
+    rejectTelegram("root", options);
+    const problem = globalThis.AutocompactTelegramConfig.problem(options.global?.telegramAccounts);
+    if (problem) add("global", "telegramAccounts", problem);
     if (Object.hasOwn(options, "provider")) add("root", "provider", "顶层 provider 已移除，请改用 providers");
     if (options.global !== undefined) { if (!isObj(options.global)) add("global", "", "global 必须是配置对象"); else layer("global", options.global); }
     const templates = options.templates ?? {};
@@ -495,7 +504,7 @@ declare var AutocompactLogic: PageLogic;
     else for (const [name, template] of Object.entries(templates)) {
       if (!name.trim()) add(`template:${name}`, "name", "模板 ID 不能为空");
       if (!isObj(template)) add(`template:${name}`, "", "模板必须是配置对象");
-      else layer(`template:${name}`, template);
+      else { rejectTelegram(`template:${name}`, template); layer(`template:${name}`, template); }
     }
     if (options.providers === undefined) return errors;
     if (!isObj(options.providers)) { add("root", "providers", "providers 必须是对象"); return errors; }
@@ -505,6 +514,7 @@ declare var AutocompactLogic: PageLogic;
     for (const [id, config] of entries) {
       const scope = `provider:${id}` as const;
       if (!isObj(config)) { add(scope, "", "供应商必须是配置对象"); continue; }
+      rejectTelegram(scope, config);
       if (!ID_RE.test(id)) add(scope, "id", "ID 只能用小写字母、数字、_ 或 -，且以字母或数字开头");
       const refs = config.templates ?? [];
       if (!Array.isArray(refs) || refs.some((name) => typeof name !== "string" || !isObj(templates) || !Object.hasOwn(templates, name))) {
@@ -565,5 +575,6 @@ declare var AutocompactLogic: PageLogic;
   }
 
   globalThis.AutocompactLogic = { ID_RE, MAX_PROVIDERS, PROTOCOLS, PRESETS, CATALOG_URL, LEVELS, isObj, clone, mergeConfig, mergedFor, getPath, setPath, renameKey, asList,
+    checkinCron,
     hasLegacyCheckinCredentials, migrateLegacyCheckinCredentials, checkinForMode, modelProblems, findCatalogModel, catalogMetadata, fillModel, validateLayer, validateAll };
 })();

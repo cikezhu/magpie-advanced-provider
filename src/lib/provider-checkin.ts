@@ -4,10 +4,12 @@ import { accountHeaders, protocolOf, providerBaseURLs, providerCredentials, type
 import { executePreset } from "./checkin/executor.js";
 import { presetLoaders } from "./checkin/registry.generated.js";
 import type { CheckinPreset } from "./checkin/sdk.js";
-import type { CheckinContext, CheckinResult } from "./checkin/types.js";
+import type { CheckinContext, CheckinResult, ScriptCheckinContext } from "./checkin/types.js";
+import { telegramFailure, withTelegram } from "./telegram/actions.js";
+import type { TelegramBinding } from "./telegram/client.js";
 import type { JsonObject } from "./types.js";
 
-type ScriptCheckin = (ctx: CheckinContext) => unknown;
+type ScriptCheckin = (ctx: ScriptCheckinContext) => unknown;
 type Handler = CheckinPreset | ScriptCheckin;
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -32,8 +34,8 @@ function checkinResult(value: unknown, secrets: string[]): CheckinResult {
 }
 
 // Trusted administrator code, not a sandbox. No import, compilation, network or
-// user code runs until Magpie actually calls auth.checkin.
-export function createProviderCheckin(config: ProviderConfig & { id: string }) {
+// user code runs until the native hook or scheduler invokes the handler.
+export function createProviderCheckin(config: ProviderConfig & { id: string }, binding?: TelegramBinding) {
   const checkin = config.checkin as CheckinConfig;
   let handler: Handler | undefined, pending: Promise<CheckinResult> | undefined, uploadURL: string | undefined;
   const load = async (): Promise<Handler> => {
@@ -79,12 +81,16 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }) {
         const context: CheckinContext = { id: config.id, baseURL: baseURLs[0].replace(/\/$/, ""), baseURLs, protocol,
           key: keys[0], keys, credential, refreshToken, headers, provider: provider === undefined ? undefined : structuredClone(provider),
           signal: controller.signal, fetch: request };
-        const result = typeof action === "function" ? await action(context) : await executePreset(action, config, context, secrets);
+        let result: unknown;
+        if (typeof action !== "function") result = await executePreset(action, config, context, secrets);
+        else if (binding) result = await withTelegram(binding, controller.signal, secrets, async telegram => action({ ...context, telegram }));
+        else result = await action(context);
         return checkinResult(result, secrets);
       };
       return await Promise.race([deadline, execute()]);
-    } catch {
-      return failed(controller.signal.aborted ? "签到超时，请检查签到代码或上游服务" : "签到执行失败，请检查签到代码或上游服务");
+    } catch (error) {
+      if (controller.signal.aborted) return failed("签到超时，请检查签到代码或上游服务");
+      return failed(telegramFailure(error) ?? "签到执行失败，请检查签到代码或上游服务");
     } finally {
       clearTimeout(timer);
       controller.abort();

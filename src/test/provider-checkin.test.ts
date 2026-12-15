@@ -1,19 +1,35 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import plugin, { Provider02 } from "../autocompact.provider.js";
 import { providerAccounts, providerSettings } from "../lib/provider-config.js";
 import { createProviderCheckin } from "../lib/provider-checkin.js";
+import { TelegramSessions } from "../lib/telegram/session.js";
 import type { UpstreamInit } from "../lib/upstream-fallback.js";
-import { configurations } from "../lib/provider-plugin.js";
+import { configurations, providerSlot } from "../lib/provider-plugin.js";
+import xingchi from "../presets/xingchi/index.js";
 
 const base = { id: "checkin", baseURL: "https://checkin.example/v1", key: "configured-key", cred: "configured-cred", models: { test: {} } };
 const client = { client: { auth: { set: async () => {} } } };
 const code = <T extends number | string | null = number>(source: string, timeoutMs?: T) =>
   ({ type: "code" as const, source, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+
+const telegramAccounts = { apiId: 12345, apiHash: "0123456789abcdef0123456789abcdef", accounts: ["personal", "work"] };
+const binding = { apiId: telegramAccounts.apiId, apiHash: telegramAccounts.apiHash, id: "personal" };
+
+async function telegramState(t: TestContext) {
+  const previous = process.env.XDG_STATE_HOME;
+  const home = await mkdtemp(join(tmpdir(), "magpie-script-telegram-"));
+  process.env.XDG_STATE_HOME = home;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  });
+}
 
 async function temporaryModule(t: TestContext, content: string) {
   const dir = await mkdtemp(join(tmpdir(), "magpie-checkin-")), path = join(dir, "checkin.mjs");
@@ -52,7 +68,100 @@ test("configuration rejects malformed checkin before registration without execut
   const hooks = await plugin(client, { providers: { checkin: { ...base, checkin: code("syntax deliberately invalid {") } } });
   assert.equal(typeof hooks.auth.checkin, "function", "syntax is compiled lazily");
   assert.equal((await hooks.auth.checkin()).outcome, "failed");
-  assert.equal(providerSettings({ ...base, checkin: code("return {};") }, base.id).transportOptions.providers.checkin.checkin, undefined);
+  const policy = providerSettings({ ...base, checkin: code("return {};"), advancedAutoCheckin: true, checkinCron: "* * * * *" }, base.id).transportOptions.providers.checkin;
+  for (const field of ["checkin", "advancedAutoCheckin", "checkinCron"]) assert.ok(!Object.hasOwn(policy, field));
+});
+
+async function clockFixture(t: TestContext) {
+  const stateDir = await mkdtemp(join(tmpdir(), "magpie-checkin-clock-"));
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: new Date(2026, 0, 5, 12, 5, 30) });
+  const timers = t.mock.method(globalThis, "setTimeout");
+  const requests: string[] = [];
+  mockFetch(t, async (request) => {
+    requests.push(await request.text());
+    return new Response();
+  });
+  t.after(async () => {
+    await plugin(client, {});
+    timers.mock.restore();
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  const global = { stateDir, baseURL: base.baseURL, models: base.models, advancedAutoCheckin: true, checkinCron: "* * * * *",
+    checkin: code('await ctx.fetch("/checkin", { method: "POST", body: ctx.id + ":" + ctx.credential }); return { outcome: "claimed" };') };
+  return { global, requests, timers };
+}
+
+test("only the primary slot schedules all eligible accounts; native opt-out retains manual checkin", async (t) => {
+  const { global, requests, timers } = await clockFixture(t);
+  const options = { global, templates: { native: { advancedAutoCheckin: false } }, providers: {
+    off: { enabled: false },
+    scheduled: { key: [{ key: "one", cred: "first" }, { key: "two" }, { id: "pool", keys: [{ key: "three", cred: "member" }, "four"], cred: "pool" }] },
+    legacy: { key: "old", checkin: { credential: "migrated" } },
+    native: { templates: ["native"], key: { key: "manual", cred: "native" } },
+    missing: { key: "no-cred" }, disabled: { key: { key: "unused", cred: "unused" }, checkin: false },
+  } };
+  const advanced = await Provider02(client, options);
+  assert.equal(timers.mock.callCount(), 0);
+  assert.equal(typeof advanced.auth.loader, "function");
+  assert.equal(typeof advanced.auth.usage, "function");
+  assert.ok(!Object.hasOwn(advanced.auth, "checkin"));
+  assert.deepEqual(await plugin(client, options), {});
+  for (const index of [2, 4, 5]) assert.ok(!Object.hasOwn((await providerSlot(index, client, options)).auth, "checkin"));
+  const native = await providerSlot(3, client, options);
+  assert.equal(timers.mock.callCount(), 1);
+  assert.deepEqual(requests, []);
+  assert.equal((await native.auth.checkin()).outcome, "claimed");
+  assert.deepEqual(requests.splice(0), ["native:native"]);
+  let round = Promise.withResolvers<void>(), completed = 0;
+  t.mock.method(console, "info", () => { if (++completed % 3 === 0) round.resolve(); });
+  for (const delay of [0, 30000]) {
+    round = Promise.withResolvers<void>();
+    timers.mock.resetCalls();
+    t.mock.timers.tick(delay);
+    await round.promise;
+    assert.deepEqual(requests.splice(0).sort(), ["legacy:migrated", "scheduled:first", "scheduled:pool"]);
+    assert.deepEqual(timers.mock.calls.map(({ arguments: args }) => args[1]).filter((ms) => ms >= 30000), [delay ? 60000 : 30000]);
+  }
+  await plugin(client, { providers: {} });
+  timers.mock.resetCalls();
+  t.mock.timers.tick(60000);
+  assert.equal(timers.mock.callCount(), 0);
+  assert.deepEqual(requests, []);
+});
+
+test("the primary slot schedules the pool's Telegram binding, not a member's credential", async t => {
+  await telegramState(t);
+  const { global, requests } = await clockFixture(t);
+  const completed = Promise.withResolvers<void>();
+  let reports = 0;
+  for (const level of ["info", "warn"] as const) t.mock.method(console, level, () => { if (++reports === 2) completed.resolve(); });
+  await plugin(client, { global: { ...global, telegramAccounts, checkin: code(`
+    await ctx.fetch("/checkin", { method: "POST", body: ctx.key + ":" + Object.hasOwn(ctx, "telegram") });
+    return { outcome: "done" };
+  `) }, providers: { scheduled: { key: [
+    { id: "bound", keys: [{ key: "first", cred: "unmatched" }], cred: " personal " },
+    { id: "legacy", keys: [{ key: "second", cred: "work" }], cred: "unmatched" },
+  ] } } });
+  t.mock.timers.tick(0);
+  await completed.promise;
+  assert.deepEqual(requests.sort(), ["first:true", "second:false"]);
+});
+
+test("empty, disabled, native, ineligible or invalid configurations leave no scheduler or state", async (t) => {
+  const { global, requests, timers } = await clockFixture(t);
+  const eligible = { key: { key: "fixture", cred: "fixture-cred" } };
+  for (const options of [{ global, providers: {} }, { templates: { unused: { ...global, ...eligible } } },
+    { global, providers: { off: { ...eligible, enabled: false, checkinCron: null } } },
+    { global, providers: { noCred: { key: "unused", enabled: false }, missing: { key: "unused" }, off: { ...eligible, checkin: false } } },
+    { global: { ...global, checkin: undefined }, providers: { absent: eligible } }]) await plugin(client, options);
+  const { advancedAutoCheckin, ...onlyCron } = global;
+  assert.equal(typeof (await plugin(client, { global: onlyCron, providers: { native: eligible } })).auth.checkin, "function");
+  const set = t.mock.fn();
+  await assert.rejects(plugin({ client: { auth: { set } } }, { global, providers: { first: eligible, invalid: { ...eligible, summary: { provider: "missing" } } } }), /summary.provider/);
+  assert.equal(set.mock.callCount(), 0);
+  assert.equal(timers.mock.callCount(), 0);
+  assert.deepEqual(await readdir(global.stateDir), []);
+  assert.deepEqual(requests, []);
 });
 
 test("presets and independent credentials validate without executing code", async () => {
@@ -111,6 +220,85 @@ test("legacy check-in credentials migrate to matching API key accounts", async (
   const hooks = await plugin(client, options);
   assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "key-one" })), { outcome: "done", credit: 1, message: "checkin" });
   assert.deepEqual(await hooks.auth.checkin(async () => ({ type: "api", key: "key-two" })), { outcome: "done", credit: 2, message: "checkin" });
+});
+
+test("all custom script forms get only the four frozen methods, preserving cred and lazy session access", async t => {
+  await telegramState(t);
+  const reads = t.mock.method(TelegramSessions.prototype, "read");
+  const source = `
+    if (ctx.credential !== " personal " || "telegramAccounts" in ctx || "apiHash" in ctx) throw new Error("wrong context");
+    if (!Object.isFrozen(ctx.telegram) || Reflect.ownKeys(ctx.telegram).sort().join() !== "clickButton,getMessages,sendMessage,waitForReply") throw new Error("bad capabilities");
+    return { outcome: "done", credit: 2, message: ctx.credential + ":${binding.apiHash}", extra: ctx.telegram };
+  `;
+  const module = `export default async ctx => { ${source} }`;
+  const path = await temporaryModule(t, module);
+  for (const checkin of [code(source), { type: "module", source: path }, { type: "upload", source: module }]) {
+    const options = { global: { telegramAccounts }, providers: { checkin: { ...base, checkin, key: { key: base.key, cred: " personal " } } } };
+    const hooks = await plugin(client, options);
+    assert.deepEqual(await hooks.auth.checkin(), { outcome: "done", credit: 2, message: "[REDACTED]:[REDACTED]" });
+  }
+  assert.equal(reads.mock.callCount(), 0);
+});
+
+test("manual binding requires a trimmed exact ID, ignores pool members, and never extends a preset", async t => {
+  await telegramState(t);
+  const global = { telegramAccounts };
+  const checkin = code('return { outcome: "done", credit: Object.hasOwn(ctx, "telegram") ? 1 : 0 };');
+  const hooks = await plugin(client, { global, providers: { checkin: { ...base, checkin, key: [
+    { id: "pool", keys: [{ key: "a", cred: "unmatched" }, "b"], cred: " work " },
+    { id: "other", keys: [{ key: "c", cred: "personal" }], cred: "legacy" },
+    { id: "case", key: "d", cred: "Personal" },
+  ] } } });
+  for (const key of ["a", "b", "c", "d"]) {
+    const result = await hooks.auth.checkin(async () => ({ type: "api", key }));
+    assert.deepEqual(result, { outcome: "done", credit: key === "a" || key === "b" ? 1 : 0 });
+  }
+  const legacy = await plugin(client, { providers: { checkin: { ...base, checkin, cred: "personal" } } });
+  assert.deepEqual(await legacy.auth.checkin(), { outcome: "done", credit: 0 });
+  t.mock.method(xingchi, "run", async ctx => ({ outcome: "done", credit: Object.hasOwn(ctx, "telegram") ? 1 : 0 }));
+  const panel = await plugin(client, { global, providers: { checkin: { ...base, cred: "personal", checkin: { type: "preset", preset: "xingchi" } } } });
+  assert.deepEqual(await panel.auth.checkin(), { outcome: "done", credit: 0 });
+});
+
+test("Telegram failures are fixed messages; even a rejected saved session is redacted from script results", async t => {
+  await telegramState(t);
+  const config = { ...base, cred: binding.id };
+  const checkin = code(`
+    try { await ctx.telegram.getMessages("@test_bot"); }
+    catch (e) { e.message = "private details"; throw e; }
+  `);
+  const retry = { outcome: "failed", message: "请在 Telegram Accounts 重新扫码登录" };
+  const run = createProviderCheckin({ ...config, checkin }, binding);
+  assert.deepEqual(await run(), retry);
+  const session = "not-a-valid-synthetic-session";
+  await new TelegramSessions().save(binding, { session, userId: "1234" });
+  assert.deepEqual(await run(), retry);
+  const report = createProviderCheckin({ ...config, checkin: code(`
+    try { await ctx.telegram.getMessages("@test_bot"); }
+    catch { return { outcome: "failed", message: "${session}:${binding.apiHash}", session: "${session}" }; }
+  `) }, binding);
+  assert.deepEqual(await report(), { outcome: "failed", message: "[REDACTED]:[REDACTED]" });
+});
+
+test("a bound script locks only its account, including idle time, and timeout releases a stalled owner", async t => {
+  await telegramState(t);
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  mockFetch(t, async () => { started.resolve(); await release.promise; return new Response(); });
+  const held = createProviderCheckin({ ...base, checkin: code('await ctx.fetch("/hold"); return { outcome: "claimed" };') }, binding);
+  const first = held();
+  assert.equal(held(), first);
+  await started.promise;
+  const done = code('return { outcome: "done" };', 1000);
+  const same = createProviderCheckin({ ...base, checkin: { ...done, timeoutMs: 100 } }, binding);
+  const other = createProviderCheckin({ ...base, checkin: done }, { ...binding, id: "work" });
+  assert.deepEqual(await other(), { outcome: "done" });
+  assert.match((await same()).message, /超时/);
+  release.resolve();
+  assert.deepEqual(await first, { outcome: "claimed" });
+  const stalled = createProviderCheckin({ ...base, checkin: code("await Promise.withResolvers().promise;", 100) }, binding);
+  assert.match((await stalled()).message, /超时/);
+  assert.deepEqual(await createProviderCheckin({ ...base, checkin: done }, binding)(), { outcome: "done" });
 });
 
 test("credential reaches custom code independently and is redacted including Bearer form", async () => {

@@ -25,6 +25,24 @@ export interface CheckinContext {
   fetch: FetchImpl;
 }
 
+export interface TelegramMessage {
+  id: number;
+  text: string;
+  out: boolean;
+  buttons: string[][];
+}
+
+export interface TelegramActions {
+  sendMessage(peer: string, text: string): Promise<TelegramMessage>;
+  getMessages(peer: string, limit?: number): Promise<TelegramMessage[]>;
+  waitForReply(peer: string, afterId: number): Promise<TelegramMessage>;
+  clickButton(peer: string, messageId: number, text: string): Promise<string>;
+}
+
+export interface ScriptCheckinContext extends CheckinContext {
+  telegram?: TelegramActions;
+}
+
 export interface CheckinResult {
   outcome: "claimed" | "done" | "ineligible" | "inactive" | "captcha" | "failed";
   message?: string;

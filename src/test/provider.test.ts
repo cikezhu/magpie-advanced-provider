@@ -38,6 +38,19 @@ before(() => {
   assert.throws(() => providerSettings({ id: "p", baseURL: inputs.baseURL, key: "key", models: { old: { keyPools: "pool" } } }, "p"), /models.keyPools 已移除/);
 });
 
+test("Telegram application credentials never become provider or account defaults", () => {
+  const telegramAccounts = { apiId: 12345, apiHash: "0123456789abcdef0123456789abcdef", accounts: ["personal"] };
+  const configs = configurations({ global: { telegramAccounts, maxMessages: 10 }, templates: { shared: { timeoutMs: 1000 } },
+    providers: { active: { templates: ["shared"], key: { keys: [{ key: "a", cred: "other" }], cred: "personal" } }, disabled: { enabled: false } } });
+  for (const config of configs) {
+    assert.equal(config.maxMessages, 10);
+    assert.equal(Object.hasOwn(config, "telegramAccounts"), false);
+  }
+  const [account] = providerAccounts(configs[0], "active");
+  assert.equal(account.config.cred, "personal");
+  assert.equal(JSON.stringify(account).includes(telegramAccounts.apiHash), false);
+});
+
 test("global and ordered templates merge before provider overrides", () => {
   const options = { global: { maxMessages: 10, summary: { enabled: true, maxTokens: 100 } },
     templates: { base: { maxMessages: 20, summary: { maxInputChars: 500 } }, strict: { maxMessages: 30, summary: { enabled: false } } },

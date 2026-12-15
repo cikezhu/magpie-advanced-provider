@@ -1,0 +1,82 @@
+import { join } from "node:path";
+import { createProviderCheckin } from "../provider-checkin.js";
+import { providerStateDir, type ProviderAccount } from "../provider-config.js";
+import { hash, SessionLocks, SessionStore } from "../session-store.js";
+import type { TelegramBinding } from "../telegram/client.js";
+
+export interface ScheduledCheckin {
+  account: ProviderAccount;
+  telegram?: TelegramBinding;
+  baseURL: string;
+  matches: (date: Date) => boolean;
+}
+
+const prefix = "[magpie-advanced-provider] advanced-checkin";
+const minuteMs = 60_000;
+
+function prepare({ account, telegram, baseURL, matches }: ScheduledCheckin) {
+  const { config, keyId } = account;
+  const directory = join(providerStateDir(config), "checkin-schedule");
+  const store = new SessionStore(directory), locks = new SessionLocks(directory);
+  const id = hash(JSON.stringify([config.id, baseURL, keyId, config.cred!.trim()]));
+  const checkin = createProviderCheckin(config, telegram);
+  return { matches, async run(minute: number, signal: AbortSignal) {
+    const expired = () => signal.aborted || Math.floor(Date.now() / minuteMs) !== minute;
+    try {
+      await store.start();
+      await locks.run(id, signal, async () => {
+        if (expired()) return;
+        const saved = await store.get("advanced-checkin", "attempt", id);
+        if (saved !== null) {
+          if (!Number.isSafeInteger(saved.minute) || saved.minute < 0) throw new Error("Invalid checkin minute");
+          if (saved.minute >= minute) return;
+        }
+        // Reserve before dispatch: a crash can lose an attempt, never replay it.
+        if (expired()) return;
+        await store.put("advanced-checkin", "attempt", id, { minute });
+        if (expired()) return;
+        const { outcome } = await checkin();
+        if (outcome === "failed") console.warn(prefix, config.id, keyId, outcome);
+        else console.info(prefix, config.id, keyId, outcome);
+      });
+    } catch (error) {
+      if (signal.aborted && error === signal.reason) return;
+      console.warn(prefix, config.id, keyId, "state-error");
+    }
+  } };
+}
+
+export class CheckinScheduler {
+  private readonly jobs;
+  private readonly controller = new AbortController();
+  private timer?: NodeJS.Timeout;
+
+  constructor(jobs: readonly ScheduledCheckin[]) {
+    this.jobs = jobs.map(prepare);
+  }
+
+  start(): void {
+    if (this.timer !== undefined || this.controller.signal.aborted) return;
+    const wake = () => {
+      this.timer = setTimeout(wake, minuteMs - Date.now() % minuteMs);
+      this.timer.unref?.();
+      void this.runDue();
+    };
+    this.timer = setTimeout(wake, 0);
+    this.timer.unref?.();
+  }
+
+  stop(): void {
+    clearTimeout(this.timer);
+    this.controller.abort();
+  }
+
+  async runDue(): Promise<void> {
+    if (this.controller.signal.aborted) return;
+    const now = Date.now(), date = new Date(now), minute = Math.floor(now / minuteMs);
+    const due = this.jobs.filter((job) => job.matches(date));
+    if (!due.length) return;
+    const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(minuteMs - now % minuteMs)]);
+    await Promise.all(due.map((job) => job.run(minute, signal)));
+  }
+}

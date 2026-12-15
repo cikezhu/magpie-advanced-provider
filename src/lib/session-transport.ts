@@ -44,7 +44,6 @@ interface Route {
   target: SummaryTarget | null;
   models: ModelMap;
   scope: string | null;
-  log?: Diagnostic;
 }
 
 interface Client {
@@ -53,7 +52,6 @@ interface Client {
   prefix?: StreamPrefix | null;
 }
 
-type Diagnostic = (event: JsonObject) => Promise<void> | undefined;
 type CompactionRun = (progress: Progress | undefined, callbacks: CompactionCallbacks) => Promise<CompactedBody | null>;
 interface RotationRecord {
   rotationVersion?: number;
@@ -91,13 +89,12 @@ export async function createSessionTransport(options: PolicyOptions,
     // Keep credentials only in memory; cache scope contains a digest alone.
     const scope = target ? hash(JSON.stringify(identity ? [target, identity] : target))
       : local ? hash(JSON.stringify({ models: local.models })) : null;
-    configured.set(id, { policy: policy as StatefulPolicy, target, models: local?.models ?? {}, scope,
-      log: policy.diagnostics ? createDiagnosticLog(store.directory, locks, policy.diagnosticsRetentionHours) : undefined });
+    configured.set(id, { policy: policy as StatefulPolicy, target, models: local?.models ?? {}, scope });
   }
   await store.start();
 
   async function handle(req: Request, provider: string, context: Route, client: Client, controller: AbortController,
-    requestTimeout: IdleTimeout, diagnostic: Diagnostic) {
+    requestTimeout: IdleTimeout, diagnostic?: (event: JsonObject) => void) {
     const { deliver } = client;
     const { policy } = context;
     const protocol = protocolOf(policy), endpoint = PROTOCOLS[protocol].path;
@@ -198,13 +195,13 @@ export async function createSessionTransport(options: PolicyOptions,
         await progress.progress();
       } : undefined;
       const options: CompactionCallbacks = { signal, summarySameProvider: !context.target,
-        onFailure: policy.diagnostics ? (method, durationMs, error) => diagnostic({ event: "compaction_attempt_failed",
+        onFailure: diagnostic ? (method, durationMs, error) => diagnostic({ event: "compaction_attempt_failed",
           method, durationMs, ...failureDetails(error, signal) }) : undefined };
       try {
         // Both callers have already tested the same history against the policy limit.
         return (await withKeepalive(controller, signal, pulse, (onProgress) => run(onProgress, options)))!;
       } catch (error) {
-        await diagnostic({ event: "compaction_failed", ...failureDetails(error, signal) });
+        diagnostic?.({ event: "compaction_failed", ...failureDetails(error, signal) });
         throw error;
       }
     }
@@ -216,7 +213,7 @@ export async function createSessionTransport(options: PolicyOptions,
       return output;
     }
     async function rejectInference(response: Response, noticeOutput?: StreamOutput) {
-      await diagnostic({ event: "inference_rejected", status: response.status });
+      diagnostic?.({ event: "inference_rejected", status: response.status });
       if (noticeOutput && !response.headers.get("content-type")?.includes("text/event-stream")) await requireUpstreamSuccess(response);
       return copyBody(response, noticeOutput ?? stream(response));
     }
@@ -358,7 +355,7 @@ export async function createSessionTransport(options: PolicyOptions,
           matchedPrefix = i + 1;
           break;
         }
-        if (policy.diagnostics) await diagnostic({ event: "planning", session: sessionKey, stream: original.stream === true,
+        diagnostic?.({ event: "planning", session: sessionKey, stream: original.stream === true,
           maxMessages: policy.maxMessages ?? null, compactionTargetRatio: policy.compactionTargetRatio ?? 0.5,
           maxRetainedRatio: policy.maxRetainedRatio ?? null, cache: { eligible: compressionEnabled, matchedPrefix },
           incoming: describeItems(original.messages), effective: describeItems(body.messages),
@@ -369,7 +366,7 @@ export async function createSessionTransport(options: PolicyOptions,
             ...options, summaryPost: (payload) => summaryPost(payload, upstreamSessionId, undefined, onProgress),
           }));
           body = compacted;
-          if (policy.diagnostics) await diagnostic({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(body.messages) });
+          diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(body.messages) });
         }
         // A completed compaction is reusable even if the following inference
         // fails or its stream is interrupted. Session counters remain tentative.
@@ -382,13 +379,13 @@ export async function createSessionTransport(options: PolicyOptions,
         const commit = async () => {
           if (committed) return;
           if (sessionKey) await store.put(namespace, "session", sessionKey, { upstreamSessionId, requests: requests + 1, rotationVersion: ROTATION_VERSION });
-          await diagnostic({ event: "inference_completed" });
+          diagnostic?.({ event: "inference_completed" });
           committed = true;
         };
         if (response.headers.get("content-type")?.includes("text/event-stream")) {
           client.prefix = null;
           try { await relayMessageSSE(response, noticeOutput ? notice!.writer(noticeOutput) : stream(response), protocol, commit, original.n ?? 1); }
-          catch (error) { await diagnostic({ event: "inference_stream_failed", ...failureDetails(error, signal) }); throw error; }
+          catch (error) { diagnostic?.({ event: "inference_stream_failed", ...failureDetails(error, signal) }); throw error; }
         } else {
           const text = await response.text();
           let reply;
@@ -581,7 +578,7 @@ export async function createSessionTransport(options: PolicyOptions,
           break;
         }
       }
-      if (policy.diagnostics) await diagnostic({ event: "planning", session: sessionKey, stream: original.stream === true,
+      diagnostic?.({ event: "planning", session: sessionKey, stream: original.stream === true,
         chain: conversationId ? "conversation" : previous ? "previous_response" : "full_history",
         maxMessages: policy.maxMessages ?? null, compactionTargetRatio: policy.compactionTargetRatio ?? 0.5,
         maxRetainedRatio: policy.maxRetainedRatio ?? null, cache: { eligible: !!replayKeys, matchedPrefix },
@@ -607,7 +604,7 @@ export async function createSessionTransport(options: PolicyOptions,
           // Only that stage may need the client's original plaintext history.
           ...(matchedPrefix && context.target ? { fallbackBody: { ...full, input: incoming } } : {}),
         }));
-        if (policy.diagnostics) await diagnostic({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(compacted.input) });
+        diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(compacted.input) });
       }
       if (compacted) {
         full = compacted;
@@ -703,13 +700,13 @@ export async function createSessionTransport(options: PolicyOptions,
         if (!conversationId && sessionKey && ["completed", "incomplete"].includes(reply.status)) {
           await store.put(namespace, "session", sessionKey, { upstreamSessionId, requests: requests + 1, rotationVersion: ROTATION_VERSION });
         }
-        if (policy.diagnostics) await diagnostic({ event: "inference_completed", status: reply.status, output: describeItems(reply.output) });
+        diagnostic?.({ event: "inference_completed", status: reply.status, output: describeItems(reply.output) });
         committed = true;
       }
       if (response.headers.get("content-type")?.includes("text/event-stream")) {
         client.prefix = null;
         try { await relaySSE(response, noticeOutput ? notice!.writer(noticeOutput) : stream(response), original, commit, observe); }
-        catch (error) { await diagnostic({ event: "inference_stream_failed", ...failureDetails(error, signal) }); throw error; }
+        catch (error) { diagnostic?.({ event: "inference_stream_failed", ...failureDetails(error, signal) }); throw error; }
       }
       else {
         const text = await response.text();
@@ -731,16 +728,14 @@ export async function createSessionTransport(options: PolicyOptions,
     fetch(provider, input, init) {
       const req = new Request(input, init), controller = new AbortController();
       const context = configured.get(provider)!;
-      const { policy, log } = context, protocol = protocolOf(policy);
+      const { policy } = context, protocol = protocolOf(policy);
       const requestTimeout = idleTimeout([req.signal, controller.signal], policy.stateful.timeoutMs ?? 120000);
-      const started = performance.now(), requestId = log ? randomUUID() : undefined;
-      const diagnostic: Diagnostic = (event) => log?.({ requestId, provider, protocol,
-        elapsedMs: Math.round(performance.now() - started), ...event });
+      const diagnostic = policy.diagnostics ? createDiagnosticLog(provider, protocol) : undefined;
       const { promise: response, resolve } = Promise.withResolvers<Response>();
       const client: Client = { deliver: resolve };
-      const task = handle(req, provider, context, client, controller, requestTimeout, diagnostic).catch(async (error) => {
+      const task = handle(req, provider, context, client, controller, requestTimeout, diagnostic).catch((error) => {
         const { output, prefix } = client;
-        if (!(error instanceof CompactionError)) await diagnostic({ event: "request_failed", ...failureDetails(error, requestTimeout.signal) });
+        if (!(error instanceof CompactionError)) diagnostic?.({ event: "request_failed", ...failureDetails(error, requestTimeout.signal) });
         if (output && (!prefix || requestTimeout.signal.aborted)) return output.abort(error).catch(() => {});
         const detail = errorBody(error, req, policy, context.target?.key, upstreams);
         if (output) return writeStreamError(protocol, prefix, output, detail).catch(() => output.abort(error).catch(() => {}));
