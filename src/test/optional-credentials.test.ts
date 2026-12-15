@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import plugin, { Provider02 } from "../autocompact.provider.js";
-import { providerUsage } from "../lib/provider-balance.js";
-import { providerSettings } from "../lib/provider-config.js";
+import plugin, { Provider02 } from "../autocompact.provider.ts";
+import { providerUsage } from "../lib/provider-balance.ts";
+import { providerSettings } from "../lib/provider-config.ts";
 
 const client = { client: { auth: { set: async () => {} } } };
 const code = { type: "code", source: 'return { outcome: "done" };' };

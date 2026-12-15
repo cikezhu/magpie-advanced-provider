@@ -4,13 +4,13 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import plugin, { Provider02 } from "../autocompact.provider.js";
-import { providerAccounts, providerSettings } from "../lib/provider-config.js";
-import { createProviderCheckin } from "../lib/provider-checkin.js";
-import { TelegramSessions } from "../lib/telegram/session.js";
-import type { UpstreamInit } from "../lib/upstream-fallback.js";
-import { configurations, providerSlot } from "../lib/provider-plugin.js";
-import xingchi from "../presets/xingchi/index.js";
+import plugin, { Provider02 } from "../autocompact.provider.ts";
+import { providerAccounts, providerSettings } from "../lib/provider-config.ts";
+import { createProviderCheckin } from "../lib/provider-checkin.ts";
+import { TelegramSessions } from "../lib/telegram/session.ts";
+import type { UpstreamInit } from "../lib/upstream-fallback.ts";
+import { configurations, providerSlot } from "../lib/provider-plugin.ts";
+import { presets } from "../lib/checkin/registry.ts";
 
 const base = { id: "checkin", baseURL: "https://checkin.example/v1", key: "configured-key", cred: "configured-cred", models: { test: {} } };
 const client = { client: { auth: { set: async () => {} } } };
@@ -255,6 +255,7 @@ test("manual binding requires a trimmed exact ID, ignores pool members, and keep
   }
   const legacy = await plugin(client, { providers: { checkin: { ...base, checkin, cred: "personal" } } });
   assert.deepEqual(await legacy.auth.checkin(), { outcome: "done", credit: 0 });
+  const xingchi = await presets.get("xingchi").load();
   t.mock.method(xingchi, "run", async ctx => ({ outcome: "done", credit: Object.hasOwn(ctx, "telegram") ? 1 : 0 }));
   const panel = await plugin(client, { global, providers: { checkin: { ...base, cred: "personal", checkin: { type: "preset", preset: "xingchi" } } } });
   assert.deepEqual(await panel.auth.checkin(), { outcome: "done", credit: 0 });

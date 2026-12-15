@@ -1,5 +1,5 @@
-import { packContent } from "./summary-input.js";
-import type { JsonObject, Protocol } from "./types.js";
+import { packContent } from "./summary-input.ts";
+import type { JsonObject, Protocol } from "./types.ts";
 
 export interface Policy {
   [setting: string]: unknown;

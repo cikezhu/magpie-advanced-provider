@@ -1,6 +1,6 @@
-import { accountHeaders, balanceStyle, providerBaseURLs, providerBalanceCredentials, type ProviderConfig } from "./provider-config.js";
-import { anyRouterHeaders } from "./anyrouter.js";
-import type { JsonObject } from "./types.js";
+import { accountHeaders, balanceStyle, providerBaseURLs, providerBalanceCredentials, type ProviderConfig } from "./provider-config.ts";
+import { anyRouterHeaders } from "./anyrouter.ts";
+import type { JsonObject } from "./types.ts";
 
 export interface ProviderUsage {
   windows: { name: string; balance: number; aside: true }[];

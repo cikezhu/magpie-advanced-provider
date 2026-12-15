@@ -1,4 +1,4 @@
-import { definePanelPreset, panelResponse, type PanelResponse, type CheckinResult, type JsonObject } from "../../lib/checkin/sdk.js";
+import { definePanelPreset, panelResponse, type PanelResponse, type CheckinResult, type JsonObject } from "../../src/lib/checkin/sdk.ts";
 
 const object = (value: unknown): value is JsonObject => value !== null && typeof value === "object" && !Array.isArray(value);
 const token = (value: unknown) => typeof value === "string" && value.trim();

@@ -1,8 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Api, TelegramClient } from "teleproto";
-import type { TelegramActions, TelegramMessage, TelegramPeer } from "../checkin/types.js";
-import { createClient, TelegramProxyError, type TelegramBinding } from "./client.js";
-import { TelegramSessions } from "./session.js";
+import type { TelegramActions, TelegramMessage, TelegramPeer } from "../checkin/types.ts";
+import { createClient, TelegramProxyError, type TelegramBinding } from "./client.ts";
+import { TelegramSessions } from "./session.ts";
 
 const loginRequired = "请在 Telegram Accounts 重新扫码登录";
 const connectionFailed = "Telegram 连接失败";

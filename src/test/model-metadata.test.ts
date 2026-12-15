@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { HostConfig } from "../lib/provider-plugin.js";
-import { createCatalogLoader, enrichModels } from "../lib/model-metadata.js";
-import { modelMap, PROTOCOLS } from "../lib/provider-config.js";
-import plugin, { clearFaviconCache } from "../autocompact.provider.js";
+import type { HostConfig } from "../lib/provider-plugin.ts";
+import { createCatalogLoader, enrichModels } from "../lib/model-metadata.ts";
+import { modelMap, PROTOCOLS } from "../lib/provider-config.ts";
+import plugin, { clearFaviconCache } from "../autocompact.provider.ts";
 
 const source = { id: "reasoner", name: "Reasoner", api: "openai-responses", provider: "openai",
   baseUrl: "https://api.openai.com/v1", reasoning: true, input: ["text", "image"],

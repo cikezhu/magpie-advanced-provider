@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSessionTransport } from "../lib/session-transport.js";
-import { compactionNotice } from "../lib/compaction-notice.js";
-import type { UpstreamInit } from "../lib/upstream-fallback.js";
+import { createSessionTransport } from "../lib/session-transport.ts";
+import { compactionNotice } from "../lib/compaction-notice.ts";
+import type { UpstreamInit } from "../lib/upstream-fallback.ts";
 
 type PassthroughCase = [contentType: string, payload: string, status?: number];
 const frame = (value: unknown) => `id: upstream-event\r\ndata: ${JSON.stringify(value)}\r\n\r\n`;

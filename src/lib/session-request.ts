@@ -1,4 +1,4 @@
-import type { FetchImpl } from "./types.js";
+import type { FetchImpl } from "./types.ts";
 
 export type TransportFetch = (...args: Parameters<FetchImpl>) => Response | Promise<Response>;
 export type Progress = () => void | Promise<void>;
@@ -9,7 +9,13 @@ export interface IdleTimeout {
 }
 
 export class HTTPError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
 }
 
 // Each upstream stage starts a fresh idle window. Downstream writes never renew it.

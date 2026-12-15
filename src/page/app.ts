@@ -653,9 +653,8 @@
     if (typeof value === "string" && Object.hasOwn(BALANCE_SPECS, value)) return value as keyof typeof BALANCE_SPECS;
   }
   const customOrLegacy = (value: PageObject) => value?.type === "code" || value?.type === "upload" || value?.type === "module";
-  function credSpec(checkin: unknown): CredentialSpec {
+  function credSpec(checkin: unknown, preset?: PagePreset): CredentialSpec {
     if (!isObj(checkin)) return { mode: "none", title: "未启用" };
-    const preset = checkin.type === "preset" ? L.PRESETS.get(checkin.preset) : undefined;
     if (preset) return { ...preset.credential, title: presetTitle(preset) };
     if (customOrLegacy(checkin)) return { mode: "free", title: "自定义签到", hint: "ctx.credential 保留 cred 原文。去除首尾空白后与全局账号 ID 相同，脚本即可使用 ctx.telegram。" };
     return { mode: "free", title: "签到预设" };
@@ -735,14 +734,15 @@
       write(JSON.stringify(object));
     };
     const render = () => {
-      const entry = parsed(), value = read();
+      const entry = parsed(), key = entry ? entry.key : read();
+      const text = typeof key === "string" ? key : JSON.stringify(key);
       const body = systemToken || entry
         ? h("div", { class: "model-grid" },
-          secretInput(label, entry ? (typeof entry.key === "string" ? entry.key : JSON.stringify(entry.key)) : typeof value === "string" || value === undefined ? value : JSON.stringify(value), writeKey,
+          secretInput(label, text, writeKey,
             { caption: `${label}（系统访问令牌）`, placeholder: "系统访问令牌" }),
           h("label", { class: "inline" }, `${label} 用户 ID`, h("input", { type: "text", inputmode: "numeric", pattern: "[0-9]*", value: entry?.user_id ?? "", placeholder: "可选，正整数", "aria-label": `${label} 用户 ID`, autocomplete: "off", spellcheck: "false",
             oninput(e) { writeUserId(e.target.value); touch(); } })))
-        : secretInput(label, typeof value === "string" || value === undefined ? value : JSON.stringify(value), write, { placeholder: "留空使用 API key" });
+        : secretInput(label, text, write, { placeholder: "留空使用 API key" });
       const warn = unused ? spec.hint : entry && !systemToken ? "JSON 字符串中的 user_id 仅 NewAPI style 和 AnyRouter 使用。" : null;
       fill(box, bindingHead("余额令牌 balance_key", `${spec.name} · ${spec.tag}`, systemToken), body,
         warn ? h("p", { class: "hint warn" }, warn) : h("p", { class: "hint" }, spec.hint),
@@ -815,10 +815,9 @@
     };
     const style = balanceChoice(ctx.layer.balance ?? ctx.inherited.balance) ?? "openai";
     const checkin = mergedCheckin(ctx);
-    const anyRouter = checkin?.type === "preset" && checkin.preset === "anyrouter";
-    const keyruo = checkin?.type === "preset" && checkin.preset === "keyruo";
-    const poolOnly = anyRouter || keyruo;
-    const spec = credSpec(checkin);
+    const preset = checkin?.type === "preset" ? L.PRESETS.get(checkin.preset) : undefined;
+    const poolOnly = preset?.credential.scope === "account";
+    const spec = credSpec(checkin, preset);
     const custom = customOrLegacy(checkin);
     const registry = state.options.global?.telegramAccounts;
     const memberSpec = custom ? { ...spec, hint: "池成员的 cred 单独保留，自定义签到使用池外层的 cred。" } : spec;
@@ -826,7 +825,7 @@
       h("p", { class: "hint" }, h("strong", {}, "签到："), credSummary(spec)),
       h("p", { class: "hint" }, h("strong", {}, "余额："), `${BALANCE_SPECS[style].name}，${BALANCE_SPECS[style].summary}`));
     const render = () => {
-      const telegramIds: string[] | undefined = (custom || keyruo) && registry && !globalThis.AutocompactTelegramConfig.problem(registry) ? registry.accounts : undefined;
+      const telegramIds: string[] | undefined = (custom || preset?.telegram) && registry && !globalThis.AutocompactTelegramConfig.problem(registry) ? registry.accounts : undefined;
       fill(wrap, summary, read() === undefined ? h("p", { class: "hint" }, inherited === undefined ? "尚未配置 API key。" : "正在继承 API key；添加或编辑前可复制继承配置。") : null,
         ...entries().map((entry, index) => {
           const get = () => entries()[index];
@@ -861,7 +860,7 @@
             h("button", { type: "button", class: "icon", "aria-label": `移除 ${label}`, onclick() { const next = entries().filter((_, i) => i !== index); write(next.length ? next : undefined); render(); touch(); } }, "✕")),
             h("div", { class: "model-grid" }, metadata("id", "账号 ID（可选）"), metadata("name", "显示名称（可选）")),
             pool ? keys : secretInput(`${label} API key`, isObj(entry) ? entry.key : entry, (value) => { if (isObj(get())) set("key", value); else update(index, value); }),
-            keyruo ? h("label", { class: "inline" }, "Telegram 账号", h("select", { "aria-label": `${label} Telegram 账号`,
+            preset?.telegram ? h("label", { class: "inline" }, "Telegram 账号", h("select", { "aria-label": `${label} Telegram 账号`,
               onchange(e) { set("telegramAccount", e.target.value || undefined); touch(); } },
               h("option", { value: "", selected: !telegramAccount }, telegramIds?.length ? "请选择账号" : "请先配置全局 Telegram Accounts"),
               telegramAccount && !telegramIds?.includes(telegramAccount) ? h("option", { value: telegramAccount, selected: true }, `${telegramAccount}（未配置）`) : null,
@@ -873,7 +872,7 @@
           h("button", { type: "button", class: "ghost", onclick() { write([...entries(), ""]); render(); touch(); } }, "添加 API key 账号"),
           h("button", { type: "button", class: "ghost", onclick() { write([...entries(), { keys: [""] }]); render(); touch(); } }, "添加账号池")));
     };
-    if (ctx.kind === "global" && (custom || keyruo)) refreshGlobalCredentials = render;
+    if (ctx.kind === "global" && (custom || preset?.telegram)) refreshGlobalCredentials = render;
     render();
     return field({ ...ctx, set: (_, value) => write(value) }, { ...def, own: read() !== undefined }, wrap);
   }
@@ -935,7 +934,7 @@
     const picker = h("select", { "aria-label": "签到方式", onchange: (e) => switchMode(e.target.value) },
       h("option", { value: "", selected: mode === "" }, isInheritedScope(ctx) ? `继承（${label(inherited)}）` : `默认（${label(inherited)}）`),
       h("option", { value: "disabled", selected: mode === "disabled" }, "关闭"),
-      h("option", { value: "preset", selected: mode === "preset" }, "预设"),
+      h("option", { value: "preset", selected: mode === "preset", disabled: !L.PRESETS.size }, L.PRESETS.size ? "预设" : "预设（暂无可用预设）"),
       h("option", { value: "custom", selected: mode === "custom" }, "自定义"),
       !["", "disabled", "preset", "custom"].includes(mode) ? h("option", { value: mode ?? "invalid", selected: true }, "无效配置，请选择方式") : null);
     const active = isObj(effective), preset = effective?.type === "preset", custom = customOrLegacy(effective), code = effective?.type === "code";
@@ -1054,7 +1053,7 @@
         B(["advancedAutoCheckin"], "高级自动签到服务", "开启后由插件后台签到，Magpie 的手动和自动签到入口不再可用。需配置签到方式和账号 cred。", { def: false, rerender: true }),
         ...(advanced ? [{ type: "cron" as const, path: ["checkinCron"], label: "签到 Cron", def: L.checkinCron.defaultExpression, wide: true, hint: "点击各项选择时间，或直接填写五段表达式。按宿主本地时间执行，错过不补，失败不重试。" }] : []),
       ] },
-      ...(ctx.kind === "global" ? [{ title: "Telegram Accounts", desc: "供 Keyruo 和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在宿主本机。", fields: [
+      ...(ctx.kind === "global" ? [{ title: "Telegram Accounts", desc: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在宿主本机。", fields: [
         { type: "telegramAccounts" as const, path: ["telegramAccounts"], label: "应用凭据与账号", wide: true },
       ] }] : []),
       { title: "账号与密钥", desc: "同一供应商下的每个 API key / 池注册为独立 Magpie auth 账号。", fields: [

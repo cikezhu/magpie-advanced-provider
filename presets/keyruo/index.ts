@@ -1,5 +1,5 @@
-import { openPanel } from "../../lib/checkin/panel.js";
-import { definePanelPreset } from "../../lib/checkin/sdk.js";
+import { openPanel } from "../../src/lib/checkin/panel.ts";
+import { definePanelPreset } from "../../src/lib/checkin/sdk.ts";
 
 const bot = { username: "@keyruobot", botId: "9043183295" };
 const panel = new URL("https://keyruo.com/api/v1/");

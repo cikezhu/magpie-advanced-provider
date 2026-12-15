@@ -3,8 +3,8 @@ import test, { type TestContext } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createProviderCheckin } from "../lib/provider-checkin.js";
-import type { UpstreamInit } from "../lib/upstream-fallback.js";
+import { createProviderCheckin } from "../lib/provider-checkin.ts";
+import type { UpstreamInit } from "../lib/upstream-fallback.ts";
 
 const config = { id: "xingchi", baseURL: "https://panel.example/v1", key: "inference-secret", cred: "panel-refresh", models: { test: {} },
   headers: { cookie: "inference-cookie", "x-api-key": "stale-key", "user-agent": "custom-ua" },

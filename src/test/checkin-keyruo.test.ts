@@ -3,9 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { executePreset } from "../lib/checkin/executor.js";
-import type { CheckinContext } from "../lib/checkin/types.js";
-import keyruo from "../presets/keyruo/index.js";
+import { executePreset } from "../lib/checkin/executor.ts";
+import type { CheckinContext } from "../lib/checkin/types.ts";
+import { presets } from "../lib/checkin/registry.ts";
+
+const keyruo = await presets.get("keyruo").load();
 
 async function setup(t: TestContext) {
   const stateDir = await mkdtemp(join(tmpdir(), "magpie-keyruo-"));

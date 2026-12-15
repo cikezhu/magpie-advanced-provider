@@ -1,7 +1,7 @@
-import { HTTPError } from "./session-request.js";
-import { failureCode } from "./diagnostics.js";
-import type { CompactionError } from "./session-compaction.js";
-import type { JsonObject, Protocol } from "./types.js";
+import { HTTPError } from "./session-request.ts";
+import { failureCode } from "./diagnostics.ts";
+import type { CompactionError } from "./session-compaction.ts";
+import type { JsonObject, Protocol } from "./types.ts";
 
 export interface StreamOutput {
   write(bytes: Uint8Array): Promise<unknown>;

@@ -1,4 +1,4 @@
-import { providerSlot, clearFaviconCache, type HostInput, type ProviderOptions } from "./lib/provider-plugin.js";
+import { providerSlot, clearFaviconCache, type HostInput, type ProviderOptions } from "./lib/provider-plugin.ts";
 
 // Use function exports: default {server} makes Magpie ignore all other exports.
 // Each distinct exported function registers one native Magpie Provider.

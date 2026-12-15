@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createProviderCheckin } from "../lib/provider-checkin.js";
+import { createProviderCheckin } from "../lib/provider-checkin.ts";
 
 const base = { id: "apikey-casa-checkin", baseURL: "https://casa.example/deploy/v1", key: "inference-secret", cred: "initial-refresh-token",
   models: { test: {} }, headers: { cookie: "inference-cookie", "x-api-key": "inference-key" },

@@ -2,9 +2,10 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import "../page/telegram-config.js";
-import type { ProviderOptions } from "./provider-plugin.js";
-import { LoginError, TelegramLogins } from "./telegram/login.js";
+import "../../page/telegram-config.js";
+import { presets } from "./checkin/registry.ts";
+import type { ProviderOptions } from "./provider-plugin.ts";
+import { LoginError, TelegramLogins } from "./telegram/login.ts";
 
 let active: { port: number; server: Server; logins: TelegramLogins } | undefined;
 let changing = Promise.resolve();
@@ -49,7 +50,7 @@ const assets: Record<string, string> = {
   "/index.html": "text/html",
   "/style.css": "text/css",
   "/service-bridge.js": "text/javascript",
-  "/presets.generated.js": "text/javascript",
+  "/presets.js": "text/javascript",
   "/checkin-cron.js": "text/javascript",
   "/telegram-config.js": "text/javascript",
   "/logic.js": "text/javascript",
@@ -111,6 +112,20 @@ async function loginRequest(req: IncomingMessage, res: ServerResponse, logins: T
   json(res, 200, await (action === "poll" ? logins.poll(flowId) : logins.cancel(flowId)));
 }
 
+// The boot page is static. The editor's classic scripts are served directly from TS sources.
+const scripts = new Map<string, string>();
+async function editorScript(path: string) {
+  const cached = scripts.get(path);
+  if (cached !== undefined) return cached;
+  const source = await readFile(new URL(`../page${path.slice(0, -3)}.ts`, import.meta.url), "utf8");
+  const Transpiler = globalThis.Bun?.Transpiler;
+  const code = Transpiler
+    ? new Transpiler({ loader: "ts", target: "browser" }).transformSync(source)
+    : (await import("node:module")).stripTypeScriptTypes(source);
+  scripts.set(path, code);
+  return code;
+}
+
 export function createPageServer(logins: TelegramLogins): Server {
   let token: string, host: string, origin: string;
   const server = createServer(async (req, res) => {
@@ -126,9 +141,16 @@ export function createPageServer(logins: TelegramLogins): Server {
       if (path.includes("?")) return fail(res, 400);
       if (!Object.hasOwn(assets, path)) return fail(res, 404, "页面不存在");
       if (req.method !== "GET") return fail(res, 405);
-      const data = await readFile(new URL(`../page${path}`, import.meta.url));
-      const html = path === "/index.html";
       res.setHeader("Content-Type", `${assets[path]}; charset=utf-8`);
+      if (path === "/presets.js") {
+        const metadata = Array.from(presets.values(), preset => preset.metadata);
+        return res.end(`globalThis.CheckinPresets = ${JSON.stringify(metadata)};`);
+      }
+      if (path.endsWith(".js") && path !== "/catalog.js" && path !== "/telegram-config.js") {
+        return res.end(await editorScript(path));
+      }
+      const data = await readFile(new URL(`../../page${path}`, import.meta.url));
+      const html = path === "/index.html";
       res.end(html ? data.toString().replace('name="page-token" content=""', `name="page-token" content="${token}"`) : data);
     } catch (error) {
       if (error instanceof LoginError) fail(res, error.status, error.message);

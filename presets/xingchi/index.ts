@@ -22,8 +22,8 @@
  * SOFTWARE.
  */
 import { setTimeout as delay } from "node:timers/promises";
-import { openPanel } from "../../lib/checkin/panel.js";
-import { definePanelPreset, type CheckinResult } from "../../lib/checkin/sdk.js";
+import { openPanel } from "../../src/lib/checkin/panel.ts";
+import { definePanelPreset, type CheckinResult } from "../../src/lib/checkin/sdk.ts";
 
 const MAX_ACTIONS = 20;
 const count = (value: unknown) => (typeof value === "number" || typeof value === "string" && value.trim())

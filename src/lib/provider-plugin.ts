@@ -1,19 +1,20 @@
 import { join } from "node:path";
-import "../page/checkin-cron.js";
-import "../page/telegram-config.js";
-import { PROTOCOLS, providerSettings, balanceStyle, providerBalanceCredentials, hasCheckinCredential, accountModels, modelMap, providerBaseURLs, accountHeaders, providerCredentials, providerAccounts, resolveSummaryProvider, protocolOf } from "./provider-config.js";
-import type { ModelConfig, ModelMap, ProviderAccount, ProviderConfig } from "./provider-config.js";
-import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallback.js";
-import { createSessionTransport, type SessionTransport } from "./session-transport.js";
-import { enrichModels, loadModelCatalog } from "./model-metadata.js";
-import { providerUsage, type ProviderUsage } from "./provider-balance.js";
-import { createProviderCheckin } from "./provider-checkin.js";
-import { configurePageLogins, ensurePageService } from "./page-service.js";
-import type { TelegramBinding } from "./telegram/client.js";
-import { CheckinScheduler, type ScheduledCheckin } from "./checkin/scheduler.js";
-import { failureCode } from "./diagnostics.js";
-import type { CheckinResult } from "./checkin/types.js";
-import type { FetchImpl, JsonObject, Protocol } from "./types.js";
+import "../page/checkin-cron.ts";
+import "../../page/telegram-config.js";
+import { PROTOCOLS, providerSettings, balanceStyle, providerBalanceCredentials, hasCheckinCredential, accountModels, modelMap, providerBaseURLs, accountHeaders, providerCredentials, providerAccounts, resolveSummaryProvider, protocolOf } from "./provider-config.ts";
+import type { ModelConfig, ModelMap, ProviderAccount, ProviderConfig } from "./provider-config.ts";
+import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallback.ts";
+import { createSessionTransport, type SessionTransport } from "./session-transport.ts";
+import { enrichModels, loadModelCatalog } from "./model-metadata.ts";
+import { providerUsage, type ProviderUsage } from "./provider-balance.ts";
+import { createProviderCheckin } from "./provider-checkin.ts";
+import { configurePageLogins, ensurePageService } from "./page-service.ts";
+import type { TelegramBinding } from "./telegram/client.ts";
+import { presets } from "./checkin/registry.ts";
+import { CheckinScheduler, type ScheduledCheckin } from "./checkin/scheduler.ts";
+import { failureCode } from "./diagnostics.ts";
+import type { CheckinResult } from "./checkin/types.ts";
+import type { FetchImpl, JsonObject, Protocol } from "./types.ts";
 
 const checkinCron = globalThis.AutocompactCheckinCron;
 let scheduler: CheckinScheduler | undefined;
@@ -289,7 +290,7 @@ export function configurations(options: ProviderOptions = {}): NamedConfig[] {
 function telegramFor(config: ProviderConfig, registry?: TelegramAccounts): TelegramBinding | undefined {
   if (!registry || !config.checkin) return;
   const id = config.checkin.type !== "preset" ? config.cred?.trim()
-    : config.checkin.preset === "keyruo" ? config.telegramAccount : undefined;
+    : presets.get(config.checkin.preset)!.metadata.telegram ? config.telegramAccount : undefined;
   if (id && registry.accounts.includes(id)) return { id, apiId: registry.apiId, apiHash: registry.apiHash };
 }
 

@@ -3,8 +3,8 @@ import test, { type TestContext } from "node:test";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createProviderCheckin } from "../lib/provider-checkin.js";
-import { SessionStore } from "../lib/session-store.js";
+import { createProviderCheckin } from "../lib/provider-checkin.ts";
+import { SessionStore } from "../lib/session-store.ts";
 
 const envelope = (data: unknown, status = 200) => Response.json({ code: 0, data }, { status });
 const done = () => envelope({ enabled: true, claimed_today: true });

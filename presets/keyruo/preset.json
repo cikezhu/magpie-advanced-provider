@@ -3,7 +3,9 @@
   "name": "Keyruo",
   "description": "Telegram 签到并兑换",
   "order": 15,
+  "telegram": true,
   "credential": {
+    "scope": "account",
     "mode": "token",
     "label": "Keyruo 网页 refresh token",
     "placeholder": "Keyruo 网页 refresh token",

@@ -1,15 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { configurations, providerSlot, type ProviderOptions } from "../lib/provider-plugin.js";
-import { providerAccounts, type ModelConfig } from "../lib/provider-config.js";
-import { presetLoaders } from "../lib/checkin/registry.generated.js";
+import { configurations, providerSlot, type ProviderOptions } from "../lib/provider-plugin.ts";
+import { providerAccounts, type ModelConfig } from "../lib/provider-config.ts";
+import { presets } from "../lib/checkin/registry.ts";
 import { runInNewContext } from "node:vm";
-import "../page/presets.generated.js";
-import "../page/checkin-cron.js";
-import "../page/telegram-config.js";
-import "../page/logic.js";
+import "../page/checkin-cron.ts";
+import "../../page/telegram-config.js";
+
+// Match the page service's script order: runtime metadata precedes logic initialization.
+globalThis.CheckinPresets = Array.from(presets.values(), preset => preset.metadata);
+await import(new URL("../page/logic.ts", import.meta.url).href);
+
+function pageScript(name: string) {
+  return stripTypeScriptTypes(readFileSync(new URL(`../page/${name}.ts`, import.meta.url), "utf8"));
+}
+const modelEditor = pageScript("model-editor"), app = pageScript("app");
 
 const L = globalThis.AutocompactLogic;
 const base = { baseURL: "https://example.test/v1", key: "k" };
@@ -146,7 +154,7 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
     { type: "code", source: "const response = await ctx.fetch(\"checkin\", { headers: ctx.headers }); return { outcome: \"done\" };" },
     { type: "code", source: "return { outcome: \"inactive\" };", timeoutMs: 100 },
     { type: "module", source: "./checkin.mjs", timeoutMs: 15000 },
-    ...Object.keys(presetLoaders).map((preset) => ({ type: "preset", preset })),
+    ...Array.from(presets.keys(), preset => ({ type: "preset", preset })),
     { type: "preset", preset: "xingchi", timeoutMs: 100 },
     ...["module", "code"].flatMap((type) => ["", "custom-refresh"].map((refreshToken) => ({ type, source: "return {};", refreshToken }))),
     ...[null, false, 1, {}, [], "", "node:fs"].map((source) => ({ type: "preset", preset: "xingchi", source })),
@@ -175,9 +183,9 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
   for (const place of placements) for (const [values, expected] of [[valid, true], [invalid, false]] as const) for (const checkin of values) {
     const options = place(checkin);
     if (expected && typeof checkin === "object" && checkin && "type" in checkin && checkin.type === "preset") {
-      const anyRouter = "preset" in checkin && checkin.preset === "anyrouter";
-      if (anyRouter) options.providers.main.baseURL = "https://anyrouter.top/v1";
-      options.providers.main.key = { key: "k", cred: anyRouter ? JSON.stringify({ username: "alice", secret: "fixture" }) : "preset-cred" };
+      const preset = presets.get(String("preset" in checkin && checkin.preset)).metadata;
+      if (preset.baseURLs) options.providers.main.baseURL = preset.baseURLs[0];
+      options.providers.main.key = { key: "k", cred: preset.credential.mode === "login" ? JSON.stringify({ username: "alice", secret: "fixture" }) : "preset-cred" };
     }
     assert.equal(L.validateAll(options).length === 0, expected, JSON.stringify(options));
     assert.equal(await serverAccepts(options), expected, JSON.stringify(options));
@@ -281,11 +289,11 @@ test("旧版 checkin 凭据仍通过配置校验以便升级迁移", async () =>
 });
 
 test("浏览器签到校验不编译、执行用户代码或导入本地模块", () => {
-  const sandbox: { URL: typeof URL; Function(): never; eval(): never; AutocompactLogic?: typeof L; executed?: boolean } = {
-    URL, Function() { throw new Error("不能编译代码"); }, eval() { throw new Error("不能执行代码"); },
+  const sandbox: { URL: typeof URL; CheckinPresets: typeof CheckinPresets; Function(): never; eval(): never; AutocompactLogic?: typeof L; executed?: boolean } = {
+    URL, CheckinPresets, Function() { throw new Error("不能编译代码"); }, eval() { throw new Error("不能执行代码"); },
   };
-  for (const file of ["presets.generated.js", "checkin-cron.js", "telegram-config.js", "logic.js"]) {
-    runInNewContext(readFileSync(new URL(`../page/${file}`, import.meta.url), "utf8"), sandbox, {
+  for (const script of [pageScript("checkin-cron"), readFileSync(new URL("../../page/telegram-config.js", import.meta.url), "utf8"), pageScript("logic")]) {
+    runInNewContext(script, sandbox, {
       importModuleDynamically() { throw new Error("不能导入模块"); },
     });
   }
@@ -354,7 +362,8 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
     dataset: Record<string, string> = {};
     classList = { toggle() {}, add() {}, remove() {} };
 
-    constructor(public tag: string) {}
+    tag: string;
+    constructor(tag: string) { this.tag = tag; }
     set innerHTML(value: string) { this.html = String(value); this.children = []; }
     get innerHTML() { return this.html ?? ""; }
     append(...nodes: Element[]) { for (const node of nodes) { node.parentElement = this; this.children.push(node); } }
@@ -373,8 +382,8 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
       getElementById: (id: string) => roots[id], createElement: (tag: string) => new Element(tag), createTextNode: (text: string) => { const el = new Element("#text"); el.textContent = text; return el; } },
     magpie: { ready: Promise.resolve(), options: { get: async () => options, set: async (value: TestOptions) => { saved = L.clone(value); return value; } } },
   };
-  await runInNewContext(readFileSync(new URL("../page/model-editor.js", import.meta.url), "utf8"), sandbox);
-  await runInNewContext(readFileSync(new URL("../page/app.js", import.meta.url), "utf8"), sandbox);
+  await runInNewContext(modelEditor, sandbox);
+  await runInNewContext(app, sandbox);
   assert.doesNotMatch(roots.status.textContent, /初始化失败/);
   const all = (root = roots.main): Element[] => [root, ...root.children.flatMap((child) => all(child))];
   const byLabel = (label: string) => all().find((el) => el.attrs["aria-label"] === label);
@@ -639,8 +648,8 @@ test("签到选择器列出全部服务端预设，切换时更新说明和账�
   const page = await loadPage(wrap({ ...base }));
   page.byLabel("签到方式").fire("change", "preset");
   const options = page.byLabel("签到预设").children;
-  assert.deepEqual(options.map((option) => option.value).sort(), Object.keys(presetLoaders).sort());
-  assert.equal(options.find((option) => option.selected).value, "xingchi");
+  assert.deepEqual(options.map((option) => option.value), [...presets.keys()]);
+  assert.equal(options.find((option) => option.selected).value, CheckinPresets.find(preset => preset.default).id);
   for (const preset of globalThis.CheckinPresets) {
     page.byLabel("签到预设").fire("change", preset.id);
     assert.ok(page.field("签到预设").textContent.includes(preset.ui.hint), preset.id);
@@ -1314,18 +1323,10 @@ test("renameKey 保持顺序", () => {
   assert.deepEqual(Object.keys(o), ["a", "x", "c"]);
 });
 
-test("页面使用的所有脚本都存在并被 HTML 引用", () => {
-  const html = readFileSync(new URL("../page/index.html", import.meta.url), "utf8");
-  for (const file of ["service-bridge.js", "presets.generated.js", "checkin-cron.js", "telegram-config.js", "logic.js", "app.js", "style.css"]) assert.ok(html.includes(`"${file}"`));
-  assert.ok(html.indexOf("telegram-config.js") < html.indexOf("logic.js"));
-  assert.ok(html.indexOf("presets.generated.js") < html.indexOf("logic.js"));
-  assert.ok(html.indexOf("logic.js") < html.indexOf("app.js"));
-});
-
 test("插件与配置页使用高级供应商名称，顶栏随页面滚动", () => {
-  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  const html = readFileSync(new URL("../page/index.html", import.meta.url), "utf8");
-  const css = readFileSync(new URL("../page/style.css", import.meta.url), "utf8");
+  const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+  const html = readFileSync(new URL("../../page/index.html", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../../page/style.css", import.meta.url), "utf8");
   assert.equal(pkg.name, "magpie-advanced-provider");
   assert.equal(pkg.magpie.name, "高级供应商");
   assert.equal(pkg.magpie.page.title, "高级供应商");
@@ -1341,17 +1342,17 @@ test("插件与配置页使用高级供应商名称，顶栏随页面滚动", ()
 });
 
 test("插件图标引用随包发布的 logo.svg", () => {
-  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
   assert.match(pkg.magpie.icon, /^data:image\/svg\+xml;base64,/);
   assert.ok(pkg.files.includes("logo.svg"));
-  const svg = readFileSync(new URL("../logo.svg", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const svg = readFileSync(new URL("../../logo.svg", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   assert.equal(Buffer.from(pkg.magpie.icon.split(",")[1], "base64").toString("utf8"), svg);
   assert.match(svg, /<svg\b[^>]*xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
 });
 
 // ---------- 手动模型元数据与 pi catalog ----------
-import { CATALOG_URL, LEVELS, enrichModels } from "../lib/model-metadata.js";
-import { accountModels, providerSettings } from "../lib/provider-config.js";
+import { CATALOG_URL, LEVELS, enrichModels } from "../lib/model-metadata.ts";
+import { accountModels, providerSettings } from "../lib/provider-config.ts";
 
 const catalog = {
   openai: {
@@ -1447,7 +1448,7 @@ test("手动模型字段类型校验", () => {
 });
 
 test("离线快照：结构有效，并与完整目录的补全结果一致", async () => {
-  const code = readFileSync(new URL("../page/catalog.js", import.meta.url), "utf8");
+  const code = readFileSync(new URL("../../page/catalog.js", import.meta.url), "utf8");
   const sandbox: { PiCatalog?: typeof PiCatalog } = {}; new Function("globalThis", code)(sandbox);
   const snap = sandbox.PiCatalog;
   assert.match(snap.generatedAt, /^\d{4}-\d{2}-\d{2}$/);

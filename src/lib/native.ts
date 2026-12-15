@@ -1,6 +1,6 @@
-import { HTTPError } from "./session-request.js";
-import { BODY_LIMIT } from "./session-http.js";
-import type { JsonObject } from "./types.js";
+import { HTTPError } from "./session-request.ts";
+import { BODY_LIMIT } from "./session-http.ts";
+import type { JsonObject } from "./types.ts";
 
 // Native compression may return JSON or SSE, independently of Content-Type.
 function nativeParser() {

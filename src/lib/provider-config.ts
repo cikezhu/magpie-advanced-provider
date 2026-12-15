@@ -1,11 +1,11 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { isPresetId, type PresetId } from "./checkin/registry.generated.js";
-import type { Policy, StatefulPolicy } from "./core.js";
-import type { JsonObject, Protocol } from "./types.js";
+import { presets } from "./checkin/registry.ts";
+import type { Policy, StatefulPolicy } from "./core.ts";
+import type { JsonObject, Protocol } from "./types.ts";
 
 export type CheckinConfig = { timeoutMs?: number; refreshToken?: string } & (
-  | { type: "preset"; preset: PresetId }
+  | { type: "preset"; preset: string }
   | { type: "module" | "upload" | "code"; source: string }
 );
 
@@ -319,7 +319,7 @@ export function validateCheckin(checkin?: false | JsonObject, credential?: unkno
   if (Object.hasOwn(checkin, "credential") || Object.hasOwn(checkin, "credentials")) throw new Error("签到凭据必须配置在对应 API key 的 cred 字段，不再支持 checkin.credential/credentials");
   if (checkin.refreshToken !== undefined && typeof checkin.refreshToken !== "string") throw new Error("checkin.refreshToken 必须是字符串");
   if (checkin.type === "preset") {
-    if (!isPresetId(checkin.preset)) throw new Error("checkin.preset 无效");
+    if (!presets.has(checkin.preset)) throw new Error("checkin.preset 无效");
     if (credential !== undefined && typeof credential !== "string") throw new Error(`${checkin.preset} 预设的 API key cred 必须是字符串`);
   } else if (typeof checkin.source !== "string" || !checkin.source.trim()) throw new Error("checkin.source 必须是非空字符串");
   if (checkin.type === "module" && /^[a-z][a-z0-9+.-]*:/i.test(checkin.source.trim()) && !/^[a-z]:[\\/]/i.test(checkin.source.trim())) throw new Error("checkin.source 必须是本地模块路径，不能是 URL");
@@ -365,10 +365,11 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.enableAlphaSearch !== undefined && typeof config.enableAlphaSearch !== "boolean") throw new Error("enableAlphaSearch 必须是布尔值");
   if (config.enableSearch !== undefined && typeof config.enableSearch !== "boolean") throw new Error("enableSearch 必须是布尔值");
   const base = new URL(providerBaseURLs(config)[0]);
-  const preset = config.checkin && config.checkin.type === "preset" ? config.checkin.preset : undefined;
-  if (config.balance === "anyrouter" || preset === "anyrouter") {
-    if (base.href !== "https://anyrouter.top/v1/") throw new Error("AnyRouter 的首个 Base URL 必须是 https://anyrouter.top/v1");
-    if (preset === "anyrouter" && hasCheckinCredential(config) && !accountCredential(config.cred)) throw new Error("AnyRouter 的 cred 必须包含用户名和登录口令");
+  if (config.balance === "anyrouter" && base.href !== "https://anyrouter.top/v1/") throw new Error("AnyRouter 的首个 Base URL 必须是 https://anyrouter.top/v1");
+  if (config.checkin && config.checkin.type === "preset") {
+    const { name, baseURLs, credential } = presets.get(config.checkin.preset)!.metadata;
+    if (baseURLs && !baseURLs.includes(base.href.slice(0, -1))) throw new Error(`${name} 的首个 Base URL 必须是 ${baseURLs.join(" 或 ")}`);
+    if (credential.validateLogin && hasCheckinCredential(config) && !accountCredential(config.cred)) throw new Error(`${name} 的 cred 必须包含用户名和登录口令`);
   }
   const protocol = protocolOf(config), { path, npm } = PROTOCOLS[protocol];
   if (config.enableAlphaSearch === true && protocol !== "responses") throw new Error("enableAlphaSearch 仅支持 responses 上游");

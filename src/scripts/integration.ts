@@ -9,8 +9,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, rm, readFile, readdir, mkdir, copyFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import type { JsonObject } from "../lib/types.js";
-import type { ProviderConfig } from "../lib/provider-config.js";
+import type { JsonObject } from "../lib/types.ts";
+import type { ProviderConfig } from "../lib/provider-config.ts";
 
 interface PluginListing {
   loaded: { spec: string; provides: string[] }[];

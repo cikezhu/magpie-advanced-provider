@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { accountHeaders, protocolOf, providerBaseURLs, providerCredentials, type ProviderConfig } from "./provider-config.js";
+import { accountHeaders, protocolOf, providerBaseURLs, providerCredentials, type ProviderConfig } from "./provider-config.ts";
 
 export interface UpstreamInit extends RequestInit {
   protocol?: string;

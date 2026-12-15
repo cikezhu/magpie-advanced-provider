@@ -1,6 +1,6 @@
-import { hash } from "./session-store.js";
-import type { Policy } from "./core.js";
-import type { JsonObject } from "./types.js";
+import { hash } from "./session-store.ts";
+import type { Policy } from "./core.ts";
+import type { JsonObject } from "./types.ts";
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);

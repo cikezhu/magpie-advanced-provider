@@ -3,8 +3,8 @@ import test, { type TestContext } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createProviderCheckin } from "../lib/provider-checkin.js";
-import { providerSettings } from "../lib/provider-config.js";
+import { createProviderCheckin } from "../lib/provider-checkin.ts";
+import { providerSettings } from "../lib/provider-config.ts";
 
 const credential = "zenshi_session=0123456789abcdef0123456789abcdef; unrelated=discard-me";
 const base = { id: "zenshi-checkin", baseURL: "https://api.example/v1", key: "api-key", cred: credential, models: { test: {} },

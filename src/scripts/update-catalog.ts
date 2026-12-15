@@ -1,14 +1,13 @@
 // 拉取 pi catalog，裁剪为配置页补全所需的字段，写入 page/catalog.js。
 // 配置页运行在 connect-src 'none' 的沙箱里不能联网，所以用 <script> 加载这份快照。
-// 用法：node scripts/update-catalog.js [输出路径]
+// 用法：npm run update:catalog -- [输出路径]
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import "../page/presets.generated.js";
-import "../page/checkin-cron.js";
-import "../page/logic.js";
+import "../page/checkin-cron.ts";
+import "../page/logic.ts";
 
 const { CATALOG_URL } = globalThis.AutocompactLogic;
-const out = process.argv[2] ?? fileURLToPath(new URL("../page/catalog.js", import.meta.url));
+const out = process.argv[2] ?? fileURLToPath(new URL("../../page/catalog.js", import.meta.url));
 
 const response = await fetch(CATALOG_URL, { redirect: "error", signal: AbortSignal.timeout(30000) });
 if (!response.ok) throw new Error(`catalog 请求失败：HTTP ${response.status}`);
@@ -33,5 +32,5 @@ for (const [provider, models] of Object.entries(catalog).sort(([a], [b]) => a.lo
 if (!count) throw new Error("catalog 中没有可用的 chat 模型");
 
 const generatedAt = new Date().toISOString().slice(0, 10);
-writeFileSync(out, `// 由 scripts/update-catalog.js 生成，请勿手动编辑。来源：${CATALOG_URL}\nglobalThis.PiCatalog = ${JSON.stringify({ generatedAt, data })};\n`);
+writeFileSync(out, `// 由 src/scripts/update-catalog.ts 生成，请勿手动编辑。来源：${CATALOG_URL}\nglobalThis.PiCatalog = ${JSON.stringify({ generatedAt, data })};\n`);
 console.log(`已写入 ${out}：${Object.keys(data).length} 个供应商，${count} 个模型，日期 ${generatedAt}`);

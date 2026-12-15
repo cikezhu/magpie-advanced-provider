@@ -391,29 +391,26 @@ return reply.text === "今日签到成功" ? { outcome: "claimed" } : { outcome:
 
 ## 开发
 
-环境要求：Node.js 22.13+ 和 npm。TypeScript 源码位于 `src/`，`npm run build` 编译插件和页面。配置页源码在 `page/index.html`、`page/style.css` 和 `src/page/`。
+开发环境要求：Node.js 22.13+ 和 npm。Magpie 的 Bun 宿主直接加载 `src/autocompact.provider.ts`，配置页服务按需将 `src/page/` 下的脚本转换为浏览器可执行的 JavaScript。静态启动页和离线模型目录位于 `page/`。
 
-本地编译并安装：
+本地安装：
 
 ```powershell
 git clone https://github.com/originalFactor/magpie-advanced-provider.git
 Set-Location magpie-advanced-provider
 npm ci
-npm run build
 magpie plugin add "$PWD"
 ```
 
-更新源码后重新运行 `npm run build`；依赖锁文件变化时先运行 `npm ci`。本地路径安装时，Magpie 按目录名识别插件。
+更新源码后重启插件宿主；依赖锁文件变化时先运行 `npm ci`。本地路径安装时，Magpie 按目录名识别插件。
 
 常用命令：
 
 ```sh
 npm ci
-npm run build
 npm run typecheck
 npm test
 npm pack
-npm run clean
 ```
 
 - `npm run update:catalog` 更新离线模型目录。
@@ -421,12 +418,20 @@ npm run clean
   - `--images-only`：同一供应商的生图与文本模型。
   - `--fallback-only`：多地址与密钥 fallback。
   - `--checkin-only`：供应商签到。
-- 新增签到预设：在 `src/presets/<id>/` 添加 `preset.json` 和 `index.ts`，参考 [OmniAI](src/presets/omniai/index.ts)，再运行 `npm run build`。
-- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 会构建并测试。推送与 `package.json` 版本一致的标签后发布到 npm；首次发布使用本地 `npm publish`。
+- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 会检查类型、测试并打包源码。推送与 `package.json` 版本一致的标签后发布到 npm；首次发布使用本地 `npm publish`。
+
+### 安装和更新签到预设
+
+在插件安装目录的 `presets/<id>/` 放入 `preset.json` 和入口文件 `index.ts`，参考 [OmniAI](presets/omniai/)。增删或修改后重启插件宿主，重新打开配置页即可，无需重新编译。只安装可信来源的预设：入口以宿主权限运行。
+
+- 宿主启动时读取声明，配置页使用同一份清单。目录名与 `id` 必须一致，使用小写字母、数字和单个连字符分段。声明无效或缺少入口的预设会被跳过并记录警告。未安装的 ID 会报配置错误。
+- 按 `order`、`id` 升序排列，优先选第一个 `default: true` 的预设，否则选列表首项。没有可用预设时仍可使用自定义签到。
+- `name`、`description`、`ui.hint` 和 `credential` 控制页面说明与输入方式。`credential.mode` 为 `token` 或 `login`，`credential.scope: "account"` 将密钥池的输入框放在池外层。`login` 可设 `credential.validateLogin: true` 在保存时检查用户名和口令。`telegram: true` 启用独立的 Telegram 账号选择，`baseURLs` 可限定首个 API 根地址。
+- 入口默认导出带 `run(ctx)` 的对象，仅在签到时加载。可使用 [签到 SDK](src/lib/checkin/sdk.ts) 的 `definePreset` 或 `definePanelPreset`。TypeScript 入口使用可擦除的类型语法；`npm run typecheck` 同时检查主体和预设，不生成文件。
 
 ## 参与贡献
 
-欢迎通过 [Issues](https://github.com/originalFactor/magpie-advanced-provider/issues) 报告问题或提出建议，也欢迎提交 Pull Request。本地编译安装与开发命令见[开发](#开发)。
+欢迎通过 [Issues](https://github.com/originalFactor/magpie-advanced-provider/issues) 报告问题或提出建议，也欢迎提交 Pull Request。本地安装与开发命令见[开发](#开发)。
 
 1. Fork 本仓库并创建功能分支。
 2. 修改代码，为行为变化补充测试，并同步配置示例和文档。

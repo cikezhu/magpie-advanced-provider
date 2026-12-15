@@ -6,10 +6,12 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { closePageService, createPageServer, ensurePageService } from "../lib/page-service.js";
-import { providerSlot } from "../lib/provider-plugin.js";
-import { TelegramLogins } from "../lib/telegram/login.js";
-import { TelegramSessions } from "../lib/telegram/session.js";
+import { runInNewContext } from "node:vm";
+import { presets } from "../lib/checkin/registry.ts";
+import { closePageService, createPageServer, ensurePageService } from "../lib/page-service.ts";
+import { providerSlot } from "../lib/provider-plugin.ts";
+import { TelegramLogins } from "../lib/telegram/login.ts";
+import { TelegramSessions } from "../lib/telegram/session.ts";
 
 const binding = { id: "personal", apiId: 12345, apiHash: "0123456789abcdef0123456789abcdef" };
 const registry = { apiId: binding.apiId, apiHash: binding.apiHash, accounts: [binding.id] };
@@ -80,6 +82,19 @@ test("editor serves only relative, typed assets under a restricted policy and a 
   const [res] = await once(req, "response");
   assert.equal(res.statusCode, 403);
   res.resume();
+});
+
+test("editor initializes from the host catalog without exposing executable preset files", async t => {
+  const { base } = await fixture(t);
+  const html = await (await fetch(base)).text();
+  const sandbox: { AutocompactLogic?: PageLogic } = {};
+  for (const [, path] of html.matchAll(/<script src="([^"/]+)" defer>/g)) {
+    runInNewContext(await (await fetch(base + path)).text(), sandbox);
+    if (sandbox.AutocompactLogic) break;
+  }
+  const catalog = Array.from(presets.values(), preset => preset.metadata);
+  assert.deepEqual(structuredClone([...sandbox.AutocompactLogic.PRESETS.values()]), catalog);
+  assert.equal((await fetch(`${base}presets/${catalog[0].id}/index.ts`)).status, 404);
 });
 
 test("sandbox preflight only allows the login API, no credentials, exact origin, nonce and saved binding required", async (t) => {

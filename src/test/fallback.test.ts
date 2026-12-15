@@ -3,12 +3,12 @@ import { test, type TestContext } from "node:test";
 import { mkdtemp, rm, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import plugin, { Provider02 } from "../autocompact.provider.js";
-import { providerBaseURLs, providerCredentials, providerSettings, type ProviderConfig } from "../lib/provider-config.js";
-import type { Policy } from "../lib/core.js";
-import { createUpstreamFallback, type Affinity, type AffinityBinding, type UpstreamFetch } from "../lib/upstream-fallback.js";
-import { createSessionTransport, type SessionTransport } from "../lib/session-transport.js";
-import type { JsonObject, Protocol } from "../lib/types.js";
+import plugin, { Provider02 } from "../autocompact.provider.ts";
+import { providerBaseURLs, providerCredentials, providerSettings, type ProviderConfig } from "../lib/provider-config.ts";
+import type { Policy } from "../lib/core.ts";
+import { createUpstreamFallback, type Affinity, type AffinityBinding, type UpstreamFetch } from "../lib/upstream-fallback.ts";
+import { createSessionTransport, type SessionTransport } from "../lib/session-transport.ts";
+import type { JsonObject, Protocol } from "../lib/types.ts";
 
 type AffinityCall = { pair: string; url: string; body?: JsonObject; headers: Headers };
 type Intercept = (call: AffinityCall) => Response | undefined;

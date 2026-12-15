@@ -1,8 +1,8 @@
-import type { JsonObject } from "../types.js";
-import type { CheckinContext, CheckinResult, PanelCheckin } from "./types.js";
+import type { JsonObject } from "../types.ts";
+import type { CheckinContext, CheckinResult, PanelCheckin } from "./types.ts";
 
-export type { JsonObject } from "../types.js";
-export type { CheckinContext, CheckinResult, CheckinSession } from "./types.js";
+export type { JsonObject } from "../types.ts";
+export type { CheckinContext, CheckinResult, CheckinSession } from "./types.ts";
 
 export interface PresetContext extends CheckinContext {
   readonly stateDir: string;

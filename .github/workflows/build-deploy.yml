@@ -33,7 +33,7 @@ jobs:
           commits=$(
             jq -r '.commits[].id' "$GITHUB_EVENT_PATH" |
             git diff-tree --stdin --root --diff-merges=first-parent -r --name-only --format='commit %H' -- \
-              src/ tools/ page/ test/fixtures/ examples/ logo.svg package.json package-lock.json 'tsconfig*.json' |
+              src/ presets/ page/ test/fixtures/ examples/ logo.svg package.json package-lock.json 'tsconfig*.json' |
             sed -n 's/^commit //p' | jq -Rnc '[inputs]'
           )
           echo "commits=$commits" >> "$GITHUB_OUTPUT"

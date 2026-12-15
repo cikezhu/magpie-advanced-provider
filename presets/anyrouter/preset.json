@@ -3,7 +3,10 @@
   "name": "AnyRouter",
   "description": "每日签到",
   "order": 65,
+  "baseURLs": ["https://anyrouter.top/v1", "https://anyrouter.top"],
   "credential": {
+    "scope": "account",
+    "validateLogin": true,
     "mode": "login",
     "label": "站点登录账号和口令",
     "hint": "仅登录 anyrouter.top。"

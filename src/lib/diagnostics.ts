@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { JsonObject, Protocol } from "./types.js";
+import type { JsonObject, Protocol } from "./types.ts";
 
 const types = new Set(["message", "reasoning", "compaction", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "tool_search_call", "tool_search_output"]);
 const roles = new Set(["system", "developer", "user", "assistant", "tool", "function"]);

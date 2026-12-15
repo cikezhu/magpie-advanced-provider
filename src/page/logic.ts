@@ -1,5 +1,5 @@
-// 配置页的纯逻辑：合并、路径读写与校验。校验规则与 lib/provider-config.js、
-// lib/provider-plugin.js 保持一致；test/page-logic.test.js 会交叉验证两者。
+// 配置页的纯逻辑：合并、路径读写与校验。校验规则与 lib/provider-config.ts、
+// lib/provider-plugin.ts 保持一致；test/page-logic.test.ts 会交叉验证两者。
 type PageScope = "global" | "root" | `template:${string}` | `provider:${string}`;
 interface PageProblem { field: string; message: string }
 interface PageError extends PageProblem { scope: PageScope }
@@ -31,7 +31,6 @@ interface PiModelMetadata {
   limit: { context: number; output: number };
   variants: Record<string, PageObject>;
 }
-type PagePreset = (typeof CheckinPresets)[number];
 interface PageLogic {
   ID_RE: RegExp;
   MAX_PROVIDERS: number;
@@ -67,9 +66,9 @@ declare var AutocompactLogic: PageLogic;
   const ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
   const MAX_PROVIDERS = 64;
   const PROTOCOLS: PageProtocol[] = ["responses", "chat", "anthropic"];
-  const PRESETS = new Map(globalThis.CheckinPresets.map((preset) => [preset.id, preset]));
-  // 生成器保证恰有一个默认预设；已配置的未知 ID 仍须报错。
-  const defaultPreset = globalThis.CheckinPresets.find((preset) => preset.default)!.id;
+  const catalog = globalThis.CheckinPresets ?? [];
+  const PRESETS = new Map(catalog.map(preset => [preset.id, preset]));
+  const defaultPreset = (catalog.find(preset => preset.default) ?? catalog[0])?.id;
   const isObj = (v: unknown): v is PageObject => v !== null && typeof v === "object" && !Array.isArray(v);
   const clone = <T>(v: T): T => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
 
@@ -194,7 +193,7 @@ declare var AutocompactLogic: PageLogic;
       if ((!partial || checkin.preset !== undefined) && !PRESETS.has(checkin.preset)) {
         const ids = Array.from(PRESETS.keys());
         const last = ids.pop();
-        add("checkin.preset", `必须是 ${ids.length ? `${ids.join("、")} 或 ` : ""}${last}`);
+        add("checkin.preset", last ? `必须是 ${ids.length ? `${ids.join("、")} 或 ` : ""}${last}` : "当前没有可用的签到预设");
       }
     } else if (!partial || ["module", "code", "upload"].includes(checkin.type)) {
       if ((!partial || checkin.source !== undefined) && (typeof checkin.source !== "string" || !checkin.source.trim())) add("checkin.source", "必须是非空字符串");
@@ -257,7 +256,7 @@ declare var AutocompactLogic: PageLogic;
     return out;
   }
 
-  // ---------- pi catalog（与 lib/model-metadata.js 保持同样的匹配和映射） ----------
+  // ---------- pi catalog（与 lib/model-metadata.ts 保持同样的匹配和映射） ----------
   const CATALOG_URL = "https://pi.dev/api/models";
   const LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
   const NATIVE_PROVIDERS = ["openai", "anthropic", "google", "deepseek", "xai", "mistral", "moonshotai", "minimax", "zai"];
@@ -534,16 +533,18 @@ declare var AutocompactLogic: PageLogic;
       const scope = `provider:${id}` as const, cfg = merged[id];
       // 必填项及依赖 type 的路径规则必须在递归合并后检查。
       for (const e of checkinProblems(cfg.checkin)) if (!errors.some((error) => error.scope === scope && error.field === e.field)) add(scope, e.field, e.message);
-      const preset = cfg.checkin?.type === "preset" ? cfg.checkin.preset : undefined;
-      if (cfg.balance === "anyrouter" || preset === "anyrouter") {
+      const preset = cfg.checkin?.type === "preset" ? PRESETS.get(cfg.checkin.preset) : undefined;
+      if (cfg.balance === "anyrouter" || preset?.baseURLs) {
         const first = asList(cfg.baseURL)[0];
         if (typeof first === "string" && !checkBase(first)) {
-          const url = new URL(first);
-          if (url.origin !== "https://anyrouter.top" || !["", "/v1"].includes(url.pathname.replace(/\/+$/, "")))
+          const base = new URL(first).href.replace(/\/+$/, "");
+          if (cfg.balance === "anyrouter" && !["https://anyrouter.top", "https://anyrouter.top/v1"].includes(base))
             add(scope, "baseURL", "AnyRouter 的首个 Base URL 必须是 https://anyrouter.top/v1");
+          else if (preset?.baseURLs && !preset.baseURLs.includes(base))
+            add(scope, "baseURL", `${preset.name} 的首个 Base URL 必须是 ${preset.baseURLs.join(" 或 ")}`);
         }
       }
-      if (preset === "anyrouter") {
+      if (preset?.credential.validateLogin) {
         const accounts = asList(cfg.key ?? cfg.apiKey);
         const legacy = asList(cfg.checkin?.credentials ?? cfg.checkin?.credential);
         if (accounts.some((entry, index) => {
@@ -555,7 +556,7 @@ declare var AutocompactLogic: PageLogic;
               || username.length > 512 || secret.length > 16 * 1024 || new TextEncoder().encode(cred).length > 32 * 1024
               || /[\x00-\x1f\x7f]/.test(username) || /[\x00-\x1f\x7f]/.test(secret);
           } catch { return true; }
-        })) add(scope, "key", "AnyRouter 的 cred 必须包含用户名和登录口令");
+        })) add(scope, "key", `${preset.name} 的 cred 必须包含用户名和登录口令`);
       }
       if (cfg.baseURL === undefined && !hasLayerError(scope, "baseURL")) add(scope, "baseURL", "请填写 Base URL");
       if (cfg.key === undefined && cfg.apiKey === undefined) add(scope, "key", "请填写密钥或密钥账号列表");

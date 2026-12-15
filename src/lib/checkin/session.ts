@@ -1,7 +1,7 @@
 import { join } from "node:path";
-import { providerStateDir, type CheckinConfig, type ProviderConfig } from "../provider-config.js";
-import { hash, SessionLocks, SessionStore } from "../session-store.js";
-import type { CheckinContext, CheckinSession, CheckinTokens, PanelCheckin } from "./types.js";
+import { providerStateDir, type CheckinConfig, type ProviderConfig } from "../provider-config.ts";
+import { hash, SessionLocks, SessionStore } from "../session-store.ts";
+import type { CheckinContext, CheckinSession, CheckinTokens, PanelCheckin } from "./types.ts";
 
 // Separate from inference auth and conversation records. Configured seed changes
 // select a new record; rotated tokens never overwrite the user's configuration.

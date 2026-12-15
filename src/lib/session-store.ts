@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import type { JsonObject } from "./types.js";
+import type { JsonObject } from "./types.ts";
 
 export const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 

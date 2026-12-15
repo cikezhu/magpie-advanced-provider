@@ -1,8 +1,8 @@
 import { join } from "node:path";
-import { createProviderCheckin } from "../provider-checkin.js";
-import { providerStateDir, type ProviderAccount } from "../provider-config.js";
-import { hash, SessionLocks, SessionStore } from "../session-store.js";
-import type { TelegramBinding } from "../telegram/client.js";
+import { createProviderCheckin } from "../provider-checkin.ts";
+import { providerStateDir, type ProviderAccount } from "../provider-config.ts";
+import { hash, SessionLocks, SessionStore } from "../session-store.ts";
+import type { TelegramBinding } from "../telegram/client.ts";
 
 export interface ScheduledCheckin {
   account: ProviderAccount;

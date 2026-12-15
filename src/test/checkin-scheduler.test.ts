@@ -3,9 +3,9 @@ import test, { type TestContext } from "node:test";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import "../page/checkin-cron.js";
-import { CheckinScheduler } from "../lib/checkin/scheduler.js";
-import { providerAccounts } from "../lib/provider-config.js";
+import "../page/checkin-cron.ts";
+import { CheckinScheduler } from "../lib/checkin/scheduler.ts";
+import { providerAccounts } from "../lib/provider-config.ts";
 
 const cron = globalThis.AutocompactCheckinCron;
 const monday = (hour = 12, minute = 5) => new Date(2026, 0, 5, hour, minute, 30);

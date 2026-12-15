@@ -1,5 +1,5 @@
-import type { HistoryProtocol } from "./core.js";
-import type { JsonObject, Protocol } from "./types.js";
+import type { HistoryProtocol } from "./core.ts";
+import type { JsonObject, Protocol } from "./types.ts";
 
 const mediaTypes = new Set(["image_url", "input_image", "image", "input_audio", "input_file", "file", "document", "video_url"]);
 

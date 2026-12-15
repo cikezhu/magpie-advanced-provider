@@ -21,7 +21,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
-import type { CheckinContext, CheckinResult, CheckinSession, JsonObject } from "./sdk.js";
+import type { CheckinContext, CheckinResult, CheckinSession, JsonObject } from "./sdk.ts";
 
 const object = (value: unknown): value is JsonObject => value !== null && typeof value === "object" && !Array.isArray(value);
 

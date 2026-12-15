@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import plugin from "../autocompact.provider.js";
+import plugin from "../autocompact.provider.ts";
 
 const cred = (username: string) => JSON.stringify({ username, secret: "fixture-\"secret" });
 const provider = { baseURL: "https://anyrouter.top/", protocol: "anthropic",

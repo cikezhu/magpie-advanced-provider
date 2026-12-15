@@ -1,5 +1,5 @@
-import { definePreset, type CheckinContext, type CheckinResult, type JsonObject } from "../../lib/checkin/sdk.js";
-import { accountCredential } from "../../lib/provider-config.js";
+import { definePreset, type CheckinContext, type CheckinResult, type JsonObject } from "../../src/lib/checkin/sdk.ts";
+import { accountCredential } from "../../src/lib/provider-config.ts";
 
 const object = (value: unknown): value is JsonObject => value !== null && typeof value === "object" && !Array.isArray(value);
 const fail = (message: string): CheckinResult => ({ outcome: "failed", message: `AgentRouter：${message}` });

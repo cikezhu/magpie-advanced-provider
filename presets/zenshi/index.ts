@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
-import { definePreset, type CheckinResult, type JsonObject, type PresetContext } from "../../lib/checkin/sdk.js";
+import { definePreset, type CheckinResult, type JsonObject, type PresetContext } from "../../src/lib/checkin/sdk.ts";
 
 const ORIGIN = "https://zenshi.cc.cd";
 const SESSION_COOKIE = "zenshi_session";

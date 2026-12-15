@@ -8,9 +8,9 @@ import test, { type TestContext } from "node:test";
 import QRCode from "qrcode";
 import type { TelegramClient } from "teleproto";
 import type { ApiCredentials, QrCodeAuthParams } from "teleproto/client/auth";
-import { createClient, type TelegramBinding } from "../lib/telegram/client.js";
-import { LoginError, TelegramLogins } from "../lib/telegram/login.js";
-import { TelegramSessions } from "../lib/telegram/session.js";
+import { createClient, type TelegramBinding } from "../lib/telegram/client.ts";
+import { LoginError, TelegramLogins } from "../lib/telegram/login.ts";
+import { TelegramSessions } from "../lib/telegram/session.ts";
 
 const app = { apiId: 12345, apiHash: "0123456789abcdef0123456789abcdef" };
 const personal = { ...app, id: "personal" }, work = { ...app, id: "work" };

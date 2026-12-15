@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import plugin from "../autocompact.provider.js";
-import { providerUsage } from "../lib/provider-balance.js";
-import { providerAccounts, providerBalanceCredentials, providerSettings } from "../lib/provider-config.js";
-import { createUpstreamFallback, type UpstreamFetch } from "../lib/upstream-fallback.js";
+import plugin, { Provider02, Provider03 } from "../autocompact.provider.ts";
+import { providerUsage } from "../lib/provider-balance.ts";
+import { providerAccounts, providerBalanceCredentials, providerSettings } from "../lib/provider-config.ts";
+import { createUpstreamFallback, type UpstreamFetch } from "../lib/upstream-fallback.ts";
 
 const base = { id: "billing", baseURL: "https://billing.example/v1", key: "configured-key", models: { test: {} } };
 const client = { client: { auth: { set: async () => {} } } };
@@ -783,7 +783,6 @@ test("balance selection follows global, template and provider precedence in nati
     if (url.pathname === "/v1/usage") return Response.json({ remaining: 7 });
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 100 });
   });
-  const { Provider02, Provider03 } = await import("../autocompact.provider.js");
   const options = { global: { balance: "sub2api" }, templates: { billing: { balance: "openai" } }, providers: {
     first: { ...base, id: "first", key: { key: "configured-key", balance_key: "configured-key" } },
     second: { ...base, id: "second", key: { key: "second-key", balance_key: "second-key" }, templates: ["billing"] },
@@ -803,7 +802,6 @@ test("native usage remains isolated across provider slots", async (t) => {
     assert.equal(init.headers.get("authorization"), isSecond ? "Bearer second-key" : "Bearer configured-key");
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: isSecond ? 50 : 20 } : { total_usage: 100 });
   });
-  const { Provider02 } = await import("../autocompact.provider.js");
   const options = { providers: { first: { ...base, id: "first", key: { key: "configured-key", balance_key: "configured-key" } }, second: { ...base, id: "second", baseURL: "https://second.example/v1", key: { key: "second-key", balance_key: "second-key" } } } };
   const first = await plugin(client, options), second = await Provider02(client, options);
   assert.deepEqual(await first.auth.usage(), windowFor(19));

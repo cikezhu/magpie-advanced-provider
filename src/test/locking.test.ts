@@ -5,12 +5,12 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { SessionLocks } from "../lib/session-store.js";
+import { SessionLocks } from "../lib/session-store.ts";
 
 test("session locks survive overlapping hosts and are released by a process crash", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "magpie-locks-"));
-  const module = new URL("../lib/session-store.js", import.meta.url).href;
-  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+  const module = new URL("../lib/session-store.ts", import.meta.url).href;
+  const child = spawn(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
     import { SessionLocks } from ${JSON.stringify(module)};
     await new SessionLocks(process.argv[1]).run("conversation", undefined, async () => {
       process.stdout.write("locked\\n");

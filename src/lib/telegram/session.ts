@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
-import { providerStateDir } from "../provider-config.js";
-import { hash, SessionLocks, SessionStore } from "../session-store.js";
-import type { TelegramBinding } from "./client.js";
+import { providerStateDir } from "../provider-config.ts";
+import { hash, SessionLocks, SessionStore } from "../session-store.ts";
+import type { TelegramBinding } from "./client.ts";
 
 type Saved = { session: string; userId: string };
 const key = ({ apiId, apiHash, id }: TelegramBinding) => hash(JSON.stringify([apiId, apiHash, id]));

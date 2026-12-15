@@ -1,4 +1,4 @@
-import type { FetchImpl, Protocol } from "../types.js";
+import type { FetchImpl, Protocol } from "../types.ts";
 
 export interface PresetMetadata {
   id: string;
@@ -6,7 +6,16 @@ export interface PresetMetadata {
   description: string;
   order: number;
   default?: boolean;
-  credential: { mode: "token" | "login"; label: string; placeholder?: string; hint?: string };
+  telegram?: boolean;
+  baseURLs?: string[];
+  credential: {
+    mode: "token" | "login";
+    scope?: "key" | "account";
+    validateLogin?: boolean;
+    label: string;
+    placeholder?: string;
+    hint?: string;
+  };
   ui: { hint: string };
 }
 

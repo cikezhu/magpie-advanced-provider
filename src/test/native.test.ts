@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseNativeResponse } from "../lib/native.js";
+import { parseNativeResponse } from "../lib/native.ts";
 
 const item = { type: "compaction", id: "cmp_test", encrypted_content: "sealed-prefix" };
 const completed = { id: "resp_test", status: "completed", output: [item] };

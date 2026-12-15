@@ -5,9 +5,9 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { Api, type TelegramClient } from "teleproto";
-import type { TelegramActions } from "../lib/checkin/types.js";
-import { withTelegram } from "../lib/telegram/actions.js";
-import { TelegramSessions } from "../lib/telegram/session.js";
+import type { TelegramActions } from "../lib/checkin/types.ts";
+import { withTelegram } from "../lib/telegram/actions.ts";
+import { TelegramSessions } from "../lib/telegram/session.ts";
 
 const binding = { id: "personal", apiId: 12345, apiHash: "0123456789abcdef0123456789abcdef" };
 const saved = { session: "synthetic-session", userId: "987654321" };

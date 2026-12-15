@@ -1,7 +1,7 @@
-import { providerStateDir, type ProviderConfig } from "../provider-config.js";
-import type { CheckinPreset } from "./sdk.js";
-import { withCheckinSession } from "./session.js";
-import type { CheckinContext } from "./types.js";
+import { providerStateDir, type ProviderConfig } from "../provider-config.ts";
+import type { CheckinPreset } from "./sdk.ts";
+import { withCheckinSession } from "./session.ts";
+import type { CheckinContext } from "./types.ts";
 
 export function executePreset(preset: CheckinPreset, config: ProviderConfig, context: CheckinContext, secrets: string[]) {
   return preset.run({

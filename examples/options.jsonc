@@ -165,6 +165,7 @@
       "balance": "openai",
 
       // 默认使用 Magpie 原生签到；checkin: false 关闭两种方式。凭据写在账号或池的 cred 字段。
+      // preset 填插件目录 presets/<id>/ 中已安装的预设 ID；增删预设后重启宿主，无需编译。
       // 高级模式仅在插件宿主运行时按账号签到，取代 Magpie 手动和自动签到；设为 false 恢复原生模式。
       // "advancedAutoCheckin": true,
       // 宿主本地时间，分 时 日 月 周；默认 5 0 * * *，下例每天 00:05、12:05 各签到一次，错过不补，失败不重试。

@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { plan, applyText, policies, counts, type HistoryProtocol, type Policy, type PolicyOptions } from "../lib/core.js";
-import { compactSession, compactHistory, CompactionError, COMPACTION_KIND } from "../lib/session-compaction.js";
-import type { JsonObject } from "../lib/types.js";
+import { plan, applyText, policies, counts, type HistoryProtocol, type Policy, type PolicyOptions } from "../lib/core.ts";
+import { compactSession, compactHistory, CompactionError, COMPACTION_KIND } from "../lib/session-compaction.ts";
+import type { JsonObject } from "../lib/types.ts";
 
 function chat(n = 8) {
   return { model: "limited/test", stream: true, messages: [

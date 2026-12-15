@@ -1,5 +1,5 @@
-import type { ModelMap, ProviderConfig } from "./provider-config.js";
-import type { FetchImpl } from "./types.js";
+import type { ModelMap, ProviderConfig } from "./provider-config.ts";
+import type { FetchImpl } from "./types.ts";
 
 export const CATALOG_URL = "https://pi.dev/api/models";
 export const LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];

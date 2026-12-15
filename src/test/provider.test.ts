@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { before, after, test } from "node:test";
-import plugin, { Provider02, clearFaviconCache } from "../autocompact.provider.js";
-import { apiBase, providerAccounts, providerSettings, accountHeaders } from "../lib/provider-config.js";
-import { configurations, type HostConfig, type HostInput } from "../lib/provider-plugin.js";
+import plugin, { Provider02, Provider03, clearFaviconCache } from "../autocompact.provider.ts";
+import { apiBase, providerAccounts, providerSettings, accountHeaders } from "../lib/provider-config.ts";
+import { configurations, type HostConfig, type HostInput } from "../lib/provider-plugin.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { UpstreamInit } from "../lib/upstream-fallback.js";
+import type { UpstreamInit } from "../lib/upstream-fallback.ts";
 
 type AuthWrite = Parameters<HostInput["client"]["auth"]["set"]>[0];
 type MockInit = UpstreamInit & { headers?: Headers };
@@ -340,7 +340,6 @@ test("icon discovery retries after a transient failure", async (t) => {
 
 
 test("multiple explicit providers register independent native hooks and configured credentials", async () => {
-  const { Provider02, Provider03 } = await import("../autocompact.provider.js");
   const saved: AuthWrite[] = [], input = { client: { auth: { set: async (v: AuthWrite) => saved.push(v) } } };
   const options = { providers: {
     first: { baseURL: "https://first.example/v1", models: ["a"], key: "first-key", maxTurns: 3 },
@@ -357,7 +356,6 @@ test("multiple explicit providers register independent native hooks and configur
 });
 
 test("each API key entry registers as one auth account of the same Magpie provider", async () => {
-  const { Provider02, Provider03 } = await import("../autocompact.provider.js");
   const saved: AuthWrite[] = [], input = { client: { auth: { set: async (value: AuthWrite) => saved.push(value) } } };
   const options = { providers: { main: { baseURL: inputs.baseURL, models: ["test"], key: ["first-key", { key: "second-key", cred: "second-credential" },
     { id: "pool1", name: "Pool One", keys: ["pool-a", { key: "pool-b", cred: "pool-credential" }] }] } } };
@@ -374,7 +372,6 @@ test("each API key entry registers as one auth account of the same Magpie provid
 });
 
 test("invalid multi-provider configuration is rejected before credential writes", async () => {
-  const { Provider02 } = await import("../autocompact.provider.js");
   const good = { baseURL: "https://example.com/v1", models: ["test"], maxTurns: 3, key: "key" };
   let writes = 0;
   const input = { client: { auth: { set: async () => writes++ } } };

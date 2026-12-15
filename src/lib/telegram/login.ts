@@ -1,10 +1,14 @@
 import { randomBytes } from "node:crypto";
 import type { TelegramClient } from "teleproto";
-import { createClient, TelegramProxyError, type TelegramBinding } from "./client.js";
-import { TelegramSessions } from "./session.js";
+import { createClient, TelegramProxyError, type TelegramBinding } from "./client.ts";
+import { TelegramSessions } from "./session.ts";
 
 export class LoginError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
 type Completed = { state: "saved" | "cancelled" | "expired" } | { state: "failed"; error: string };
@@ -54,7 +58,12 @@ export class TelegramLogins {
   private readonly flows = new Map<string, Login>();
   private readonly writing = new Set<Login>();
 
-  constructor(private readonly sessions = new TelegramSessions(), private readonly factory = createClient) {}
+  private readonly sessions: TelegramSessions;
+  private readonly factory: typeof createClient;
+  constructor(sessions = new TelegramSessions(), factory = createClient) {
+    this.sessions = sessions;
+    this.factory = factory;
+  }
 
   // Keep the same account object across unrelated saves. A removed and re-added
   // binding must not revive an old login, status read or queued deletion.

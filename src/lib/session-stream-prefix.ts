@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { JsonObject, Protocol } from "./types.js";
-import type { StreamOutput } from "./session-http.js";
-import type { Progress } from "./session-request.js";
+import type { JsonObject, Protocol } from "./types.ts";
+import type { StreamOutput } from "./session-http.ts";
+import type { Progress } from "./session-request.ts";
 
 export interface StreamPrefix {
   id: string;

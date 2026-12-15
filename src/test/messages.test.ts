@@ -6,9 +6,9 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSessionTransport } from "../lib/session-transport.js";
-import { providerSettings, accountHeaders, type ProviderConfig } from "../lib/provider-config.js";
-import type { FetchImpl, JsonObject } from "../lib/types.js";
+import { createSessionTransport } from "../lib/session-transport.ts";
+import { providerSettings, accountHeaders, type ProviderConfig } from "../lib/provider-config.ts";
+import type { FetchImpl, JsonObject } from "../lib/types.ts";
 
 type MessageProtocol = "chat" | "anthropic";
 type MessageCall = { path: string; headers: IncomingHttpHeaders; body: JsonObject };

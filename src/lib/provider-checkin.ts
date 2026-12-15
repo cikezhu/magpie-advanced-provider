@@ -1,18 +1,18 @@
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { accountHeaders, protocolOf, providerBaseURLs, providerCredentials, type CheckinConfig, type ProviderConfig } from "./provider-config.js";
-import { executePreset } from "./checkin/executor.js";
-import { presetLoaders } from "./checkin/registry.generated.js";
-import type { CheckinPreset } from "./checkin/sdk.js";
-import type { CheckinContext, CheckinResult } from "./checkin/types.js";
-import { telegramFailure, withTelegram } from "./telegram/actions.js";
-import type { TelegramBinding } from "./telegram/client.js";
-import type { JsonObject } from "./types.js";
+import { accountHeaders, protocolOf, providerBaseURLs, providerCredentials, type CheckinConfig, type ProviderConfig } from "./provider-config.ts";
+import { executePreset } from "./checkin/executor.ts";
+import { presets } from "./checkin/registry.ts";
+import type { CheckinPreset } from "./checkin/sdk.ts";
+import type { CheckinContext, CheckinResult } from "./checkin/types.ts";
+import { telegramFailure, withTelegram } from "./telegram/actions.ts";
+import type { TelegramBinding } from "./telegram/client.ts";
+import type { JsonObject } from "./types.ts";
 
 type ScriptCheckin = (ctx: CheckinContext) => unknown;
 type Handler = CheckinPreset | ScriptCheckin;
 
-const PACKAGE_ROOT = fileURLToPath(new URL("../", import.meta.url));
+const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const AsyncFunction: new (name: string, body: string) => ScriptCheckin = Object.getPrototypeOf(async function () {}).constructor;
 const OUTCOMES: readonly CheckinResult["outcome"][] = ["claimed", "done", "ineligible", "inactive", "captcha", "failed"];
 const failed = (message: string): CheckinResult => ({ outcome: "failed", message });
@@ -40,7 +40,7 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
   let handler: Handler | undefined, pending: Promise<CheckinResult> | undefined, uploadURL: string | undefined;
   const load = async (): Promise<Handler> => {
     if (handler) return handler;
-    if (checkin.type === "preset") handler = (await presetLoaders[checkin.preset]()).default;
+    if (checkin.type === "preset") handler = await presets.get(checkin.preset)!.load();
     else if (checkin.type === "code") handler = new AsyncFunction("ctx", `"use strict";\n${checkin.source}`);
     else {
       // A unique URL keeps module-level state private to this provider instance;

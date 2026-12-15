@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { HostConfig } from "../lib/provider-plugin.js";
-import plugin from "../autocompact.provider.js";
-import { providerUsage } from "../lib/provider-balance.js";
+import type { HostConfig } from "../lib/provider-plugin.ts";
+import plugin from "../autocompact.provider.ts";
+import { providerUsage } from "../lib/provider-balance.ts";
 
 type RecordedRequest = { url: string; key?: string | null; userId?: string | null };
 

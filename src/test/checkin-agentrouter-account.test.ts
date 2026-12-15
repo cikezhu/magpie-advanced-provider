@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { createProviderCheckin } from "../lib/provider-checkin.js";
+import { createProviderCheckin } from "../lib/provider-checkin.ts";
 
 const base = { id: "agentrouter-account", baseURL: "https://agentrouter.example/v1", key: "inference-key", cred: '{"username":"user@example.com","secret":"login-secret"}', models: { test: {} },
   checkin: { type: "preset", preset: "agentrouter-account" } as const };

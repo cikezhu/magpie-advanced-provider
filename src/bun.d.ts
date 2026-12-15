@@ -1,5 +1,8 @@
-// Only the lock database is shared by the Bun host and Node development tools.
-declare var Bun: object | undefined;
+declare var Bun: {
+  Transpiler?: new (options: { loader: "ts"; target: "browser" }) => {
+    transformSync(source: string): string;
+  };
+} | undefined;
 
 declare module "bun:sqlite" {
   export class Database {

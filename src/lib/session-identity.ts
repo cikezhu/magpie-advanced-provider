@@ -1,5 +1,5 @@
-import { hash } from "./session-store.js";
-import type { JsonObject } from "./types.js";
+import { hash } from "./session-store.ts";
+import type { JsonObject } from "./types.ts";
 
 const SESSION_HEADERS = ["session-id", "session_id", "x-session-id"];
 const THREAD_HEADERS = ["thread-id", "thread_id", "conversation-id", "conversation_id", "x-conversation-id"];

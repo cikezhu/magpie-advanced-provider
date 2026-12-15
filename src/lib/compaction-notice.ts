@@ -1,8 +1,8 @@
 ﻿import { randomUUID } from "node:crypto";
-import type { JsonObject, Protocol } from "./types.js";
-import type { CompactionKind } from "./session-compaction.js";
-import type { StreamOutput } from "./session-http.js";
-import type { StreamPrefix } from "./session-stream-prefix.js";
+import type { JsonObject, Protocol } from "./types.ts";
+import type { CompactionKind } from "./session-compaction.ts";
+import type { StreamOutput } from "./session-http.ts";
+import type { StreamPrefix } from "./session-stream-prefix.ts";
 
 // A notice belongs to the same assistant turn as the upstream inference.
 export function compactionNotice(protocol: Protocol, body: JsonObject, kind: CompactionKind, count: number): StreamPrefix & { nextSequence(): number } {
