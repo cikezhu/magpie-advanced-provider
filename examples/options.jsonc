@@ -139,7 +139,7 @@
       // Anthropic：声明搜索能力，注册 searches: true；实际搜索通过工具调用实现。
       "enableSearch": false,
 
-      // Magpie 原生余额获取方式："openai"（默认）/ "sub2api" / "newapi" / "anyrouter" / "none"（不获取，不注册 auth.usage）。
+      // Magpie 原生余额获取方式："openai"（默认）/ "sub2api" / "newapi" / "anyrouter" / "none"（不获取，返回空余额窗口）。
       // 兼容旧布尔配置：true = "openai"，false = "none"；支持全局、模板及供应商覆盖。
       // OpenAI style：查询 /v1/dashboard/billing/subscription 与 usage，兼容根路径 /dashboard/billing/...。
       // 余额 = hard_limit_usd - total_usage / 100；单位与范围由上游决定。
@@ -158,11 +158,11 @@
       // 按令牌与用户 ID 组合去重；不同凭据仍可能指向同钱包并重复计数，请确保额度可相加且单位相同；不做钱包去重。
       "balance": "openai",
 
-      // 默认使用 Magpie 原生签到；checkin: false 关闭两种方式。凭据写在账号或池的 cred 字段。
-      // preset 填插件目录 presets/<id>/ 中已安装的预设 ID；增删预设后重启宿主，无需编译。
-      // 高级模式仅在插件宿主运行时按账号签到，取代 Magpie 手动和自动签到；设为 false 恢复原生模式。
-      // "advancedAutoCheckin": true,
-      // 宿主本地时间，分 时 日 月 周；默认 5 0 * * *，下例每天 00:05、12:05 各签到一次，错过不补，失败不重试。
+      // 配置 checkin + 非空账号/池级 cred 后由独立服务自动签到；checkin: false 关闭。
+      // 配置页“立即签到”执行已保存配置；未保存草稿会禁用此动作。密钥池只执行一次外层动作。
+      // preset 填插件目录 presets/<id>/ 中已安装的预设 ID；增删预设后重启服务，无需编译。
+      // 关闭 Magpie 后服务继续签到；运行参数保存立即生效，无需重新加载宿主。
+      // 服务本地时间，分 时 日 月 周；默认 5 0 * * *，下例每天 00:05、12:05 各签到一次，错过不补，失败不重试。
       // "checkinCron": "5 0,12 * * *",
       // 首次签到先获取 access token，轮换后令牌保存到 stateDir/checkin/（明文私有文件），不改写配置：
       // "checkin": { "type": "preset", "preset": "xingchi", "timeoutMs": 15000 },
@@ -186,7 +186,7 @@
       // 访问同源 /api/v1/auth/refresh 与 /api/checkin；不自动网页登录。refresh token 失效后需手动更新配置。
       // 以下两种自定义形式均为可信管理员代码，拥有宿主进程权限，不是沙箱；切勿运行不可信来源代码。
       // 上传模块：配置页上传 UTF-8 .js/.mjs 文件并提供语法高亮，内容保存在 source，不保存本地文件路径。
-      // 默认导出 async function(ctx)；不支持相对路径导入。页面不执行代码，保存后由宿主重载生效。
+      // 默认导出 async function(ctx)；不支持相对路径导入。页面不执行代码，保存后立即由服务使用。
       // "checkin": { "type": "upload", "source": "export default async function(ctx) { return { outcome: 'inactive' }; }", "timeoutMs": 15000 },
       // 旧 type: "module" 本地路径配置仍兼容，但页面不再提供路径编辑入口；可上传文件替换。
       // 内联代码：async 函数体，参数为 ctx，可直接使用 await / return（不要写 export default）。

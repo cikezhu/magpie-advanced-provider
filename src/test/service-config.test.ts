@@ -44,6 +44,48 @@ test("private state saves layered JSON, detects conflicts and reloads without pa
   await restart.close();
 });
 
+test("runtime saves preserve registration identity while ordered public registrations rotate it", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "service-registration-")), directory = join(parent, "private");
+  const state = await createServiceState(directory, new TelegramLogins());
+  t.after(async () => { await state.close(); await rm(parent, { recursive: true, force: true }); });
+  const options: ProviderOptions = { global: { advancedAutoCheckin: "legacy" }, templates: { old: { advancedAutoCheckin: true } }, providers: { a: {
+    baseURL: "https://example.test/v1", key: [{ id: "stable", key: "secret-one", cred: "credential-one" }],
+    advancedAutoCheckin: false, models: { m: { headers: { "x-secret": "header-one" } } },
+  } } };
+  const save = (input: ProviderOptions) => state.save(input, state.current.revision);
+  assert.equal((await save(options)).registrationChanged, true);
+  const registration = state.current.registrationRevision;
+  const runtimeOnly = structuredClone(options);
+  Object.assign(runtimeOnly.providers!.a, { baseURL: "https://other.test/v1", balance: false, maxMessages: 10,
+    key: [{ id: "stable", key: "secret-two", cred: "credential-two" }], checkin: { type: "code", source: 'return { outcome: "done" };' } });
+  runtimeOnly.providers!.a.models.m.headers["x-secret"] = "header-two";
+  const saved = await save(runtimeOnly);
+  assert.equal(saved.registrationChanged, false);
+  assert.equal(state.current.registrationRevision, registration);
+  assert.equal(Object.hasOwn(saved, "registrationShape"), false);
+  assert.equal(Object.hasOwn(saved.options.global!, "advancedAutoCheckin"), false);
+  assert.equal(Object.hasOwn(saved.options.templates!.old, "advancedAutoCheckin"), false);
+  assert.equal(Object.hasOwn(saved.options.providers!.a, "advancedAutoCheckin"), false);
+  assert.equal(options.global!.advancedAutoCheckin, "legacy", "import does not mutate caller");
+  for (const change of [
+    (p: ProviderOptions) => { p.providers!.a.name = "Renamed"; },
+    (p: ProviderOptions) => { p.providers!.a.models.m.headers = {}; },
+    (p: ProviderOptions) => { p.providers!.a.models.m.reasoning = true; },
+    (p: ProviderOptions) => { p.providers!.a.key = [{ id: "other", key: "secret-two" }]; },
+    (p: ProviderOptions) => { p.providers!.a.protocol = "chat"; },
+  ]) {
+    const next = structuredClone(state.current.options), previous = state.current.registrationRevision;
+    change(next);
+    assert.equal((await save(next)).registrationChanged, true);
+    assert.notEqual(state.current.registrationRevision, previous);
+  }
+  const implicit = structuredClone(state.current.options);
+  implicit.providers!.a.key = ["first-secret", "second-secret"];
+  await save(implicit);
+  implicit.providers!.a.key.reverse();
+  assert.equal((await save(implicit)).registrationChanged, true, "implicit positional accounts cannot silently swap identity");
+});
+
 test("invalid private input remains unchanged and safe errors redact content", async t => {
   const parent = await mkdtemp(join(tmpdir(), "service-config-bad-"));
   const directory = join(parent, "private");

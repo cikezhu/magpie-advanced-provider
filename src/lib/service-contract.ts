@@ -12,13 +12,12 @@ export interface ProviderDescriptor {
   searches: boolean;
   manualModels: boolean;
   usage: boolean;
-  checkin: boolean;
   accounts: { keyId: string; authKey: string; name?: string }[];
 }
 
 export interface ServiceClient {
   origin: string;
-  manifest: { revision: string; slots: (ProviderDescriptor | null)[] };
+  manifest: { registrationRevision: string; slots: (ProviderDescriptor | null)[] };
   request(request: Request): Promise<Response>;
 }
 
@@ -29,12 +28,12 @@ export const pageAssets: Record<string, string> = {
 };
 
 export const modelHeader = "x-advanced-provider-model";
-export const staleMessage = "配置已更新，请重新加载插件";
+export const staleMessage = "供应商注册已变更，请重新加载插件";
 export const unavailableMessage = "高级供应商服务不可用，请重新加载插件";
 
 export function cleanHeaders(source: Headers) {
   const headers = new Headers(source);
   for (const name of (source.get("connection") ?? "").split(",")) if (name.trim()) headers.delete(name.trim());
-  for (const name of ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length", "authorization", "cookie", "x-api-key", "api-key", "x-page-token", "x-service-token", "x-service-revision"]) headers.delete(name);
+  for (const name of ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length", "authorization", "cookie", "x-api-key", "api-key", "x-page-token", "x-service-token", "x-service-registration"]) headers.delete(name);
   return headers;
 }

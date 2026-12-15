@@ -41,6 +41,8 @@ interface PageLogic {
   LEVELS: string[];
   isObj(value: unknown): value is PageObject;
   clone<T>(value: T): T;
+  pruned(options: PageObject): PageObject;
+  checkinAccount(config: PageObject, index: number): { keyId: string; eligible: boolean };
   mergeConfig(target: PageObject, source: PageObject): PageObject;
   mergedFor(options: PageObject, config: PageObject): PageObject;
   getPath(obj: PageObject, path: string[]): PageObject[string];
@@ -71,6 +73,25 @@ declare var AutocompactLogic: PageLogic;
   const defaultPreset = (catalog.find(preset => preset.default) ?? catalog[0])?.id;
   const isObj = (v: unknown): v is PageObject => v !== null && typeof v === "object" && !Array.isArray(v);
   const clone = <T>(v: T): T => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
+
+  function pruned(options: PageObject) {
+    const copy = clone(options);
+    delete copy.pagePort;
+    const strip = (layer: unknown) => { if (isObj(layer)) delete layer.advancedAutoCheckin; };
+    strip(copy.global);
+    for (const layer of Object.values(isObj(copy.templates) ? copy.templates : {})) strip(layer);
+    for (const layer of Object.values(isObj(copy.providers) ? copy.providers : {})) strip(layer);
+    if (isObj(copy.global) && !Object.keys(copy.global).length) delete copy.global;
+    return copy;
+  }
+
+  function checkinAccount(config: PageObject, index: number) {
+    const entry = asList(config.key ?? config.apiKey)[index];
+    const cred = typeof entry === "string" ? config.cred : isObj(entry) ? entry.cred : undefined;
+    return { keyId: isObj(entry) && typeof entry.id === "string" ? entry.id : `key-${index + 1}`,
+      eligible: entry !== undefined && config.enabled !== false && isObj(config.checkin)
+        && checkinProblems(config.checkin).length === 0 && typeof cred === "string" && !!cred.trim() };
+  }
 
   // 与 provider-plugin.js 的 mergeConfig 相同：对象递归合并，数组整项替换。
   function mergeConfig(target: PageObject, source: PageObject): PageObject {
@@ -125,7 +146,7 @@ declare var AutocompactLogic: PageLogic;
   }
 
   const checkinCron = globalThis.AutocompactCheckinCron;
-  const BOOLEANS = ["advancedAutoCheckin", "http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket"];
+  const BOOLEANS = ["http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket"];
   const BALANCE_STYLES = ["openai", "sub2api", "newapi", "anyrouter", "none"];
   const BALANCE_ERROR = `必须是 ${BALANCE_STYLES.join("、")} 或布尔值`;
   const TEXTS = ["stateDir", "name", "icon"];
@@ -577,6 +598,6 @@ declare var AutocompactLogic: PageLogic;
   }
 
   globalThis.AutocompactLogic = { ID_RE, MAX_PROVIDERS, PROTOCOLS, PRESETS, CATALOG_URL, LEVELS, isObj, clone, mergeConfig, mergedFor, getPath, setPath, renameKey, asList,
-    checkinCron,
+    checkinCron, pruned, checkinAccount,
     hasLegacyCheckinCredentials, migrateLegacyCheckinCredentials, checkinForMode, modelProblems, findCatalogModel, catalogMetadata, fillModel, validateLayer, validateAll };
 })();

@@ -79,15 +79,15 @@ async function health(port: number): Promise<"ready" | "starting" | "refused"> {
   let identity: { service?: string; version?: number };
   try { identity = await response.json(); } catch { throw new Error("端口被其他程序占用"); }
   if (identity.service !== "advanced-provider") throw new Error("端口被其他程序占用");
-  if (identity.version !== 1) throw new Error("高级供应商服务版本不匹配，请重启服务");
+  if (identity.version !== 2) throw new Error("高级供应商服务版本不匹配，请重启服务");
   return "ready";
 }
 
 async function connectExisting(config: Connection): Promise<ServiceClient> {
   const response = await controlRequest(config.port, "/internal/manifest", config.token);
   if (!response.ok) { await response.body?.cancel(); throw new Error("服务令牌无效或版本不匹配，请重启服务"); }
-  const manifest = await response.json() as { revision: string; slots: (ProviderDescriptor | null)[] };
-  if (typeof manifest.revision !== "string" || !Array.isArray(manifest.slots)) throw new Error("服务清单无效");
+  const manifest = await response.json() as ServiceClient["manifest"];
+  if (typeof manifest.registrationRevision !== "string" || !Array.isArray(manifest.slots)) throw new Error("服务清单无效");
   const origin = `http://127.0.0.1:${config.port}`;
   return {
     origin, manifest,
@@ -95,7 +95,7 @@ async function connectExisting(config: Connection): Promise<ServiceClient> {
       if (new URL(input.url).origin !== origin) throw new Error(unavailableMessage);
       const headers = new Headers(input.headers);
       headers.set("x-service-token", config.token);
-      headers.set("x-service-revision", manifest.revision);
+      headers.set("x-service-registration", manifest.registrationRevision);
       try { return await localFetch(new Request(input, { headers })); }
       catch { throw new Error(unavailableMessage); }
     },

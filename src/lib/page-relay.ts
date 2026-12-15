@@ -23,7 +23,7 @@ export async function ensurePageRelay(port: number, origin: string): Promise<Ser
         }
         const headers: OutgoingHttpHeaders = { ...req.headers, host: upstream.host };
         delete headers["x-service-token"];
-        delete headers["x-service-revision"];
+        delete headers["x-service-registration"];
         if (headers.origin === relayOrigin) headers.origin = upstream.origin;
         const outgoing = httpRequest({ hostname: "127.0.0.1", port: upstream.port, path: req.url, method: req.method, headers }, response => {
           res.writeHead(response.statusCode!, response.headers);

@@ -16,4 +16,5 @@ declare global {
     pagePort(value: unknown): number;
   };
   var CheckinPresets: readonly PagePreset[] | undefined;
+  var AutocompactHost: { reload(): Promise<boolean> };
 }

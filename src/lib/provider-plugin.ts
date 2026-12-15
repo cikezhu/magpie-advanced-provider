@@ -1,7 +1,6 @@
 import "../../page/telegram-config.js";
 import type { ModelConfig, ModelMap } from "./provider-config.ts";
 import type { ProviderUsage } from "./provider-balance.ts";
-import type { CheckinResult } from "./checkin/types.ts";
 import { connectService } from "./service-client.ts";
 import { ensurePageRelay } from "./page-relay.ts";
 import { cleanHeaders, staleMessage, unavailableMessage, type ServiceClient } from "./service-contract.ts";
@@ -36,7 +35,6 @@ interface HostAuth extends JsonObject {
 
 type AuthValue = HostAuth | null | undefined;
 type GetAuth = () => AuthValue | Promise<AuthValue>;
-type CheckinHook = (getAuth?: GetAuth, provider?: unknown) => Promise<CheckinResult>;
 interface HostModel extends ModelConfig {
   providerID?: string;
   api?: { id: string; url: string; npm: string };
@@ -57,7 +55,6 @@ export interface ProviderHooks {
     provider: string;
     methods: [];
     usage?(getAuth?: GetAuth): Promise<ProviderUsage>;
-    checkin?: CheckinHook;
     loader(getAuth?: GetAuth): Promise<{ baseURL: string; fetch: FetchImpl }>;
   };
   provider?: {
@@ -127,7 +124,7 @@ export function createHooks(slot: number, input: HostInput, client: ServiceClien
   const descriptor = client.manifest.slots[slot];
   if (!descriptor) return {};
   const { id, accounts, npm } = descriptor;
-  const revision = client.manifest.revision;
+  const registrationRevision = client.manifest.registrationRevision;
   const prefix = `/internal/providers/${encodeURIComponent(id)}`;
   const baseURL = client.origin + prefix + "/v1";
   const base = new URL(baseURL + "/");
@@ -143,7 +140,7 @@ export function createHooks(slot: number, input: HostInput, client: ServiceClien
   const accountPath = (keyId: string) => prefix + "/accounts/" + encodeURIComponent(keyId);
   async function control<T>(path: string, init?: RequestInit): Promise<T> {
     const headers = new Headers(init?.headers);
-    headers.set("x-service-revision", revision);
+    headers.set("x-service-registration", registrationRevision);
     let response: Response;
     try { response = await client.request(new Request(client.origin + path, { ...init, headers })); }
     catch { throw new Error(unavailableMessage); }
@@ -187,17 +184,10 @@ export function createHooks(slot: number, input: HostInput, client: ServiceClien
     auth: {
       provider: id,
       methods: [],
-      ...(descriptor.usage ? { usage: async (getAuth?: GetAuth): Promise<ProviderUsage> => {
+      async usage(getAuth?: GetAuth): Promise<ProviderUsage> {
         const account = accountFor(typeof getAuth === "function" ? await getAuth() : undefined);
         return account ? control(accountPath(account.keyId) + "/usage") : { windows: [] };
-      } } : {}),
-      ...(descriptor.checkin ? { checkin: async (getAuth?: GetAuth, provider?: unknown): Promise<CheckinResult> => {
-        const account = accountFor(typeof getAuth === "function" ? await getAuth() : undefined);
-        if (!account) return { outcome: "ineligible", message: "此账号未配置签到凭据" };
-        return control(accountPath(account.keyId) + "/checkin", {
-          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider }),
-        });
-      } } : {}),
+      },
       async loader(getAuth) {
         const account = accountFor(typeof getAuth === "function" ? await getAuth() : undefined);
         return {
@@ -215,7 +205,7 @@ export function createHooks(slot: number, input: HostInput, client: ServiceClien
             const headers = cleanHeaders(request.headers);
             headers.delete("origin");
             headers.delete("referer");
-            headers.set("x-service-revision", revision);
+            headers.set("x-service-registration", registrationRevision);
             const forwarded = new Request(url, {
               method: request.method, headers, signal: request.signal, redirect: "error", credentials: "omit",
               ...(request.body ? { body: request.body, duplex: "half" } : {}),

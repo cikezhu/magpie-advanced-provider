@@ -398,7 +398,7 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
       }
       saved = L.clone(body.options);
       revision = `fixture-revision-${++version}`;
-      return Response.json({ options: saved, revision });
+      return Response.json({ options: saved, revision, registrationChanged: runtime?.registrationChanged ?? false });
     }
     if (runtime?.fetch) return runtime.fetch(url, init);
     if (url === "api/telegram/status") return Response.json({ state: "empty" });
@@ -408,7 +408,8 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
   const document = { hidden: false, querySelector: () => ({ content: "page-token-fixture" }),
     addEventListener(name: string, callback: () => void) { documentEvents[name] = callback; },
     getElementById: (id: string) => roots[id], createElement: (tag: string) => new Element(tag), createTextNode: (text: string) => { const el = new Element("#text"); el.textContent = text; return el; } };
-  const sandbox = { URL, Node: Element, AutocompactLogic: L, AutocompactTelegramConfig: globalThis.AutocompactTelegramConfig, setTimeout, clearTimeout,
+  const sandbox = { URL, Node: Element, AutocompactLogic: L, AutocompactTelegramConfig: globalThis.AutocompactTelegramConfig,
+    AutocompactHost: { reload: async () => false }, setTimeout, clearTimeout,
     addEventListener() {}, window: { scrollTo() {}, location: { protocol: "http:" } }, ...runtime, fetch, document };
   await runInNewContext(modelEditor, sandbox);
   await runInNewContext(app, sandbox);
@@ -424,57 +425,30 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
 }
 
 
-test("高级签到与 Cron 分别继承，切换方式、保存关闭和重置不展开继承值", async () => {
+ test("Cron 始终显示并继承，旧调度开关保存时非变异清除", async () => {
   const cron = "5 0,12 * * *";
-  const options = wrap({ ...base, templates: ["off", "on"] }, { global: { advancedAutoCheckin: true },
-    templates: { off: { advancedAutoCheckin: false, checkinCron: cron }, on: { advancedAutoCheckin: true } } });
-  options.providers.other = { ...base, checkinCron: "*/10 * * * *" };
-  options.providers.reverse = { ...base, templates: ["on", "off"] };
-  assert.equal(await serverAccepts(options), true);
-  for (const { id, advancedAutoCheckin, checkinCron } of configurations(options)) {
-    const merged = L.mergedFor(options, options.providers[id]);
-    assert.equal(merged.advancedAutoCheckin, id !== "reverse");
-    assert.equal(merged.checkinCron, id === "other" ? "*/10 * * * *" : cron);
-    assert.deepEqual([advancedAutoCheckin, checkinCron], [merged.advancedAutoCheckin, merged.checkinCron]);
-  }
+  const options = wrap({ ...base, templates: ["t"], advancedAutoCheckin: false }, {
+    global: { advancedAutoCheckin: "obsolete" }, templates: { t: { advancedAutoCheckin: null, checkinCron: cron } },
+  });
+  const original = L.clone(options);
   const page = await loadPage(options);
-  const mode = () => page.field("高级自动签到服务").children.find((el) => el.tag === "select");
-  const input = () => page.all(page.field("签到 Cron")).find((el) => el.tag === "input");
-  page.nav("全局设置").fire("click");
-  assert.equal(input().attrs.placeholder, "默认：5 0 * * *");
-  assert.equal(mode().children.find((option) => option.selected).textContent, "开启");
-  page.nav("off").fire("click");
-  assert.equal(mode().children.find((option) => option.selected).textContent, "关闭");
-  assert.equal(page.field("签到 Cron"), undefined);
-  mode().fire("change", "");
-  assert.equal(input().value, cron);
-  mode().fire("change", "false");
-  page.nav("main").fire("click");
-  assert.equal(input().attrs.placeholder, `继承：${cron}`);
-  input().fire("input", "1 * * * *");
-  mode().fire("change", "false");
-  assert.equal(page.field("签到 Cron"), undefined);
-  page.byLabel("签到方式").fire("change", "preset");
-  page.byLabel("签到方式").fire("change", "disabled");
+  assert.equal(page.field("高级自动签到服务"), undefined);
+  assert.equal(page.byLabel("签到 Cron").attrs.placeholder, `继承：${cron}`);
+  page.byLabel("签到 Cron").fire("input", "1 * * * *");
   await page.roots.save.fire("click");
-  assert.equal(page.saved().providers.main.advancedAutoCheckin, false);
-  assert.equal(page.saved().providers.main.checkinCron, "1 * * * *");
-  assert.ok(!Object.hasOwn(page.saved().providers.other, "advancedAutoCheckin"));
-  assert.equal(page.field("签到 Cron"), undefined);
-  page.field("高级自动签到服务").children[0].children.find((el) => el.tag === "button").fire("click");
-  assert.equal(mode().children.find((option) => option.selected).textContent, "继承（开启）");
-  assert.equal(input().value, "1 * * * *");
-  input().fire("input", "");
-  assert.equal(input().attrs.placeholder, `继承：${cron}`);
-  const restored = page.json().providers.main;
-  assert.ok(!Object.hasOwn(restored, "checkinCron") && !Object.hasOwn(restored, "advancedAutoCheckin"));
+  assert.deepEqual(page.saved().providers.main, { ...base, templates: ["t"], checkinCron: "1 * * * *" });
+  assert.deepEqual(page.saved().templates.t, { checkinCron: cron });
+  assert.equal(page.saved().global, undefined);
+  assert.deepEqual(options, original);
+  assert.deepEqual(L.pruned(options), { providers: { main: { ...base, templates: ["t"] } }, templates: { t: { checkinCron: cron } } });
+  page.field("签到 Cron").children[0].children.find(el => el.tag === "button").fire("click");
+  assert.equal(page.byLabel("签到 Cron").attrs.placeholder, `继承：${cron}`);
 });
 
 test("图形化 Cron 编辑继承的时间，保留其他段的范围、步长和周日别名", async () => {
   const cron = "1-10/2,20 */6 * 1-12/2 7";
   const page = await loadPage(wrap(base, { global: { checkinCron: cron } }));
-  assert.equal(page.field("签到 Cron"), undefined);
-  page.byLabel("高级自动签到服务").fire("change", "true");
+  assert.ok(page.field("签到 Cron"));
   const click = (label: string) => page.byLabel(label).fire("click");
   const pressed = (label: string) => page.byLabel(label).attrs["aria-pressed"];
   const input = page.byLabel("签到 Cron");
@@ -505,16 +479,12 @@ test("图形化 Cron 编辑继承的时间，保留其他段的范围、步长�
   assert.equal(page.saved().global.checkinCron, cron);
 });
 
-test("无效 Cron 关闭后可定位错误，重新开启清空后恢复默认计划", async () => {
-  const page = await loadPage(wrap({ ...base, advancedAutoCheckin: true }));
+ test("无效 Cron 原字段可见且阻止保存，清空后恢复默认计划", async () => {
+  const page = await loadPage(wrap(base));
   page.byLabel("签到 Cron").fire("input", "*/0 * * * *");
-  page.byLabel("高级自动签到服务").fire("change", "false");
   await page.roots.save.fire("click");
   assert.equal(page.saved(), undefined);
-  assert.equal(page.field("签到 Cron"), undefined);
-  assert.match(page.field("高级自动签到服务").textContent, /Cron 无效/);
-  page.byLabel("高级自动签到服务").fire("change", "true");
-  assert.equal(page.byLabel("签到 Cron").value, "*/0 * * * *");
+  assert.match(page.field("签到 Cron").textContent, /必须是有效的五段 Cron/);
   page.byLabel("签到 Cron").fire("input", "");
   page.byLabel("编辑分钟").fire("click");
   assert.equal(page.byLabel("分钟 05").attrs["aria-pressed"], "true");
@@ -526,7 +496,6 @@ test("三级签到调度错误定位到原字段，未使用模板和 JSON 保�
   page.nav("JSON 源码").fire("click");
   for (const [scope, path] of [["global", "global"], ["template:t", "templates.t"], ["provider:main", "providers.main"]]) {
     for (const [field, values, message] of [
-      ["advancedAutoCheckin", ["true", null], "必须是布尔值"],
       ["checkinCron", [null, " ", "60 0 * * *", "* * * * * *", "*/0 * * * *"], "必须是有效的五段 Cron 表达式（分 时 日 月 周）"],
     ] as const) for (const value of values) {
       const options = wrap({ ...base }, { global: {}, templates: { t: {} } });
@@ -543,7 +512,7 @@ test("三级签到调度错误定位到原字段，未使用模板和 JSON 保�
   const valid = wrap({ ...base, advancedAutoCheckin: false, checkinCron: "5 0,12 * * *" });
   page.byLabel("JSON 源码").fire("input", JSON.stringify(valid));
   await page.roots.save.fire("click");
-  assert.deepEqual(page.saved(), valid);
+  assert.deepEqual(page.saved(), L.pruned(valid));
   const disabled = wrap({ enabled: false, checkinCron: null, advancedAutoCheckin: "true" });
   assert.deepEqual(L.validateAll(disabled), []);
   assert.equal(await serverAccepts(disabled), true);
@@ -717,7 +686,7 @@ test("账号卡片的 cred 与 balance_key 随签到预设和余额方式切换�
   page.byLabel("签到方式").fire("change", "preset");
   assert.match(page.roots.main.textContent, /cred 填写网页 refresh token/);
   assert.ok(labels().includes("账号 1 cred") && labels().includes("账号 2 池密钥 1 cred"));
-  assert.ok(!labels().includes("账号 2 cred") && !labels().includes("账号 2 balance_key"), "账号池不显示账号级凭据表单");
+  assert.ok(!labels().includes("账号 2 balance_key"), "账号池仅在池成员编辑余额令牌");
   assert.ok(!labels().includes("账号 1 cred 格式"), "令牌类预设没有格式选择");
 
   page.byLabel("签到预设").fire("change", "agentrouter-account");
@@ -774,8 +743,7 @@ test("AnyRouter 继承配置校验首个地址，仅签到预设校验登录凭�
 test("签到 UI 使用每个 API key 绑定的 cred，不提供独立签到凭据字段", async () => {
   const page = await loadPage(wrap({ ...base, key: { key: "api-key", cred: "account-refresh" }, checkin: { type: "preset", preset: "xingchi" } }));
   assert.equal(page.byLabel("签到凭据（credential）"), undefined);
-  assert.match(page.roots.main.textContent, /每个 API key 配置的 cred 字段读取/);
-  assert.match(page.roots.main.textContent, /同一供应商有账号填写 cred 时注册签到/);
+  assert.match(page.roots.main.textContent, /账号或池外层填写非空 cred 即参与签到/);
   assert.equal(page.byLabel("账号 1 API key").value, "api-key");
   assert.equal(page.byLabel("账号 1 cred").value, "account-refresh");
   assert.match(page.roots.main.textContent, /Xingchi/);
@@ -919,13 +887,159 @@ test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON
   assert.deepEqual(page.saved(), options);
 });
 
-test("JSON 导入端口不会写入私有配置，成功保存更新 revision 并提示重载插件", async () => {
+ test("运行参数保存不联系宿主；结构保存只同步当前宿主，standalone 提示手动重载", async () => {
+  for (const [registrationChanged, reloaded] of [[false, true], [true, true], [true, false]]) {
+    let reloads = 0;
+    const page = await loadPage(wrap(base), { registrationChanged,
+      AutocompactHost: { async reload() { reloads++; return reloaded; } } });
+    page.field("显示名称").children.find(el => el.tag === "input").fire("input", "new name");
+    await page.roots.save.fire("click");
+    assert.equal(reloads, registrationChanged ? 1 : 0);
+    assert.match(page.roots.status.textContent, registrationChanged ? reloaded ? /当前 Magpie 已同步/ : /请手动重新加载 Magpie/ : /服务已保存并即时应用/);
+    assert.equal(page.roots.save.disabled, true);
+    assert.equal(page.roots.revert.disabled, true);
+  }
+});
+
+ test("结构保存先提交 baseline 和 revision；失败保留同步重试，忽略 JSON 草稿且不重复保存", async () => {
+  const gate = Promise.withResolvers<boolean>();
+  let reloads = 0;
+  const page = await loadPage(wrap(base), { registrationChanged: true,
+    AutocompactHost: { reload() { return ++reloads === 1 ? gate.promise : Promise.resolve(true); } } });
+  const name = () => page.field("显示名称").children.find(el => el.tag === "input");
+  name().fire("input", "saved registration");
+  const save = page.roots.save.fire("click");
+  await nextTurn();
+  assert.equal(reloads, 1);
+  assert.equal(page.saved().providers.main.name, "saved registration");
+  assert.equal(page.roots.revert.disabled, true, "saved baseline is already committed while host sync is pending");
+  page.nav("JSON 源码").fire("click");
+  page.byLabel("JSON 源码").fire("input", "{invalid draft");
+  gate.reject(new Error("host rejected"));
+  await save;
+  assert.equal(page.roots.save.textContent, "重试宿主同步");
+  assert.equal(page.roots.save.disabled, false);
+  assert.match(page.roots.status.textContent, /服务已保存.*宿主同步失败/);
+  await page.roots.save.fire("click");
+  assert.equal(reloads, 2);
+  assert.equal(page.byLabel("JSON 源码").value, "{invalid draft");
+  assert.equal(page.requests.filter(request => request.action === "set").length, 1);
+  assert.equal(page.roots.save.textContent, "保存");
+  page.byLabel("JSON 源码").fire("input", JSON.stringify(wrap({ ...base, name: "second save" })));
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.requests.filter(request => request.action === "set").map(request => request.body.revision), ["fixture-revision-0", "fixture-revision-1"]);
+});
+
+ test("还原草稿不清除待同步状态，重试仅同步已保存配置", async () => {
+  let reloads = 0;
+  const page = await loadPage(wrap(base), { registrationChanged: true,
+    AutocompactHost: { async reload() { if (++reloads === 1) throw new Error("offline"); return true; } } });
+  const name = () => page.field("显示名称").children.find(el => el.tag === "input");
+  name().fire("input", "saved");
+  await page.roots.save.fire("click");
+  name().fire("input", "discarded draft");
+  await page.roots.revert.fire("click");
+  assert.equal(name().value, "saved");
+  assert.equal(page.roots.save.textContent, "重试宿主同步");
+  assert.equal(page.roots.save.disabled, false);
+  await page.roots.save.fire("click");
+  assert.equal(reloads, 2);
+  assert.equal(page.requests.filter(request => request.action === "set").length, 1);
+  assert.equal(page.roots.save.disabled, true);
+});
+
+ test("立即签到只提交保存的 revision 和账号身份，显示全部安全结果且阻止草稿、保存中及重复执行", async () => {
+  const result = Promise.withResolvers<Response>();
+  const saveGate = Promise.withResolvers<void>();
+  const calls: { url: string; body: unknown }[] = [];
+  const page = await loadPage(wrap({ ...base, key: { id: "account", key: "secret-api", cred: "secret-cred" }, checkin: { type: "code", source: "return {};" } }), {
+    beforeSave: () => saveGate.promise,
+    fetch(url: string, init: RequestInit) {
+      calls.push({ url, body: JSON.parse(String(init.body)) });
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.redirect, "error");
+      assert.equal(new Headers(init.headers).get("x-page-token"), "page-token-fixture");
+      return result.promise;
+    },
+  });
+  const button = () => page.byLabel("账号 1 立即签到");
+  assert.equal(button().disabled, false);
+  const run = button().fire("click");
+  assert.equal(button().disabled, true);
+  await button().fire("click");
+  assert.deepEqual(calls, [{ url: "api/checkin/run", body: { revision: "fixture-revision-0", providerId: "main", keyId: "account" } }]);
+  result.resolve(Response.json({ outcome: "claimed", message: "real result <b>", credit: 0, streak: 3, until: "2027-01-01", ignored: "must-not-display" }));
+  await run;
+  assert.match(page.roots.main.textContent, /结果：claimed；real result <b>；额度：0；连续签到：3；有效期：2027-01-01/);
+  assert.doesNotMatch(page.roots.main.textContent, /must-not-display/);
+  const name = page.field("显示名称").children.find(el => el.tag === "input");
+  name.fire("input", "new draft");
+  assert.equal(button().disabled, true);
+  await button().fire("click");
+  assert.equal(calls.length, 1);
+  const save = page.roots.save.fire("click");
+  assert.equal(button().disabled, true);
+  saveGate.resolve();
+  await save;
+  assert.equal(button().disabled, false);
+  await button().fire("click");
+  assert.deepEqual(calls.at(-1)!.body, { revision: "fixture-revision-1", providerId: "main", keyId: "account" });
+});
+
+ test("继承账号只读且可签到；字符串继承 provider cred，对象和池只使用外层 cred", async () => {
+  const key = ["string-key", { key: "object-key" }, { key: "blank-key", cred: " " },
+    { id: "eligible", key: "account-key", cred: "own" }, { keys: [{ key: "member-key", cred: "member-only" }] },
+    { id: "pool", keys: ["pool-key", { key: "pool-key-2", cred: "member" }], cred: "outer" }];
+  const calls: unknown[] = [];
+  const page = await loadPage(wrap({ baseURL: base.baseURL, templates: ["accounts"] }, {
+    global: { cred: "provider-cred", checkin: { type: "code", source: "return {};" } }, templates: { accounts: { key } },
+  }), { fetch(_url: string, init: RequestInit) { calls.push(JSON.parse(String(init.body))); return Response.json({ outcome: "done" }); } });
+  assert.match(page.roots.main.textContent, /只读继承账号/);
+  assert.equal(page.byLabel("账号 1 API key"), undefined);
+  assert.equal(page.all().filter(el => /立即签到$/.test(el.attrs["aria-label"] ?? "")).length, 6, "one action per account or outer pool");
+  for (const index of [1, 4, 6]) {
+    assert.equal(page.byLabel(`账号 ${index} 立即签到`).disabled, false);
+    await page.byLabel(`账号 ${index} 立即签到`).fire("click");
+  }
+  for (const index of [2, 3, 5]) assert.equal(page.byLabel(`账号 ${index} 立即签到`).disabled, true);
+  assert.deepEqual(calls, ["key-1", "eligible", "pool"].map(keyId => ({ revision: "fixture-revision-0", providerId: "main", keyId })));
+  page.byLabel("签到方式").fire("change", "disabled");
+  assert.equal(page.byLabel("账号 1 立即签到").disabled, true);
+  await page.roots.revert.fire("click");
+  assert.equal(page.byLabel("账号 1 立即签到").disabled, false);
+});
+
+ test("令牌预设的池外层 cred 可编辑并启用唯一签到动作", async () => {
+  const page = await loadPage(wrap({ ...base, key: { keys: ["pool-key"] }, checkin: { type: "preset", preset: "xingchi" } }));
+  assert.equal(page.byLabel("账号 1 立即签到").disabled, true);
+  page.byLabel("账号 1 cred").fire("input", "outer-credential");
+  assert.equal(page.byLabel("账号 1 立即签到").disabled, true);
+  await page.roots.save.fire("click");
+  assert.equal(page.byLabel("账号 1 立即签到").disabled, false);
+  assert.equal(page.saved().providers.main.key.cred, "outer-credential");
+  assert.equal(page.all().filter(el => /立即签到$/.test(el.attrs["aria-label"] ?? "")).length, 1);
+});
+
+ test("签到动作拒绝禁用供应商、空凭据和无效策略；服务错误真实显示", async () => {
+  for (const override of [{ enabled: false }, { checkin: false }, { checkin: { type: "code", source: " " } }, { key: { key: "k", cred: " " } }]) {
+    const page = await loadPage(wrap({ ...base, key: { key: "k", cred: "cred" }, checkin: { type: "code", source: "return {};" }, ...override }));
+    assert.equal(page.byLabel("账号 1 立即签到").disabled, true);
+  }
+  const page = await loadPage(wrap({ ...base, key: { key: "k", cred: "cred" }, checkin: { type: "code", source: "return {};" } }), {
+    fetch() { return Response.json({ error: "配置已被修改，请刷新页面" }, { status: 409 }); },
+  });
+  await page.byLabel("账号 1 立即签到").fire("click");
+  assert.match(page.roots.main.textContent, /签到失败：配置已被修改，请刷新页面/);
+  assert.equal(page.byLabel("账号 1 立即签到").disabled, false);
+});
+
+ test("JSON 导入端口不会写入私有配置，运行参数保存即时应用并更新 revision", async () => {
   const page = await loadPage({ providers: {} });
   page.nav("JSON 源码").fire("click");
   page.byLabel("JSON 源码").fire("input", JSON.stringify({ providers: {}, pagePort: " 45001 " }));
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved(), { providers: {} });
-  assert.match(page.roots.status.textContent, /已保存到私有配置，请重新加载 Magpie 插件/);
+  assert.match(page.roots.status.textContent, /服务已保存并即时应用/);
   assert.match(page.roots.status.textContent, /pagePort 仅用于启动服务和连接插件，未写入私有配置/);
   page.byLabel("JSON 源码").fire("input", JSON.stringify({ providers: {}, global: { maxMessages: 10 } }));
   await page.roots.save.fire("click");

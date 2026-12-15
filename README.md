@@ -92,7 +92,7 @@ magpie plugin add magpie-advanced-provider
 
 1. 打开插件配置页，或访问 `http://127.0.0.1:37461/`。插件加载时自动启动本机服务；空配置也能打开编辑器。
 2. 用表单添加供应商，或编辑 [`examples/options.jsonc`](examples/options.jsonc)，转为严格 JSON 后粘贴到“JSON 源码”保存。
-3. 重新加载插件并刷新模型，在 Magpie 中选择模型，例如 `responses-main/coder`。
+3. 在 Magpie 内保存注册结构变化时，当前配置页会自动同步宿主；独立页面保存则手动重新加载 Magpie。刷新模型后选择模型，例如 `responses-main/coder`。
 
 自用配置见 [`examples/selfuse.jsonc`](examples/selfuse.jsonc)。PowerShell 7 可把 JSONC 转为严格 JSON：
 
@@ -114,7 +114,9 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 - 模型支持自动获取、指定 ID 列表和手动声明，可使用离线模型目录补全元数据。
 - 校验规则与插件加载时一致，存在错误时无法保存。
 - “JSON 源码”页可编辑完整配置（严格 JSON，不支持注释）。
-- 保存后立即更新服务配置、后台签到和 Telegram 账号绑定；`Ctrl+S` 也可保存。重新加载插件后使用新模型、账号及路由，旧插件请求会提示重新加载。
+- 保存后，运行策略、上游地址、稳定 ID 账号的凭据、后台签到和 Telegram 绑定立即生效，已有宿主请求直接使用新配置；`Ctrl+S` 也可保存。
+- 供应商、模型、账号的注册结构变化需要宿主重新加载。在 Magpie 内保存时，页面通过当前 iframe 自动同步整个插件 options，重启当前 Magpie 实例的插件宿主；其他 Magpie 实例需手动重新加载。独立页面保存后会提示手动重新加载 Magpie。
+- 宿主同步失败时服务配置已经保存；点击“重试宿主同步”只重试宿主操作，保留后续草稿，不重复保存。只有同步成功后才恢复普通保存。
 - 多页面同时编辑时，后保存的旧版本返回冲突，草稿保留。先复制草稿再刷新合并。
 
 编辑器与内部 API 由独立进程提供，默认只监听 `127.0.0.1:37461`。直接访问页面无需 Magpie；Magpie Web 经宿主临时页面端口转发到同一个服务，临时端口不改变 `pagePort`。页面令牌和内部服务令牌分离，禁止跨站访问内部 API。
@@ -153,8 +155,7 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | `balance` | 余额查询方式：`openai`（默认）、`sub2api`、`newapi`、`anyrouter`、`none`。 |
 | `balance_key` | 账号级余额查询凭据。OpenAI / Sub2API 留空时使用账号 API key。 |
 | `checkin` | 供应商签到配置。省略或 `false` 关闭；凭据写在账号的 `cred`。 |
-| `advancedAutoCheckin` | 默认 `false`，使用 Magpie 原生签到。设为 `true` 改由独立服务后台签到。 |
-| `checkinCron` | 高级模式的五段 Cron，默认 `5 0 * * *`（服务本地时间每天 00:05）。 |
+| `checkinCron` | 服务自动签到的五段 Cron，默认 `5 0 * * *`（服务本地时间每天 00:05）。 |
 | `models` | 模型列表与别名。省略时从上游获取；模型对象可用 `keys` 指定可用账号。 |
 | `maxMessages` | 消息数超过该值时压缩。`0` 或省略关闭。 |
 | `contextWindowPrompt` | 节约上下文提示词。`true` 使用内置文本，也可填自定义字符串；`{n}` 替换为 `maxMessages`。仅在 `maxMessages > 0` 时生效。 |
@@ -212,11 +213,11 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 
 ### 供应商签到
 
-配置 `checkin` 并为至少一个账号填写 `cred` 后，默认注册 Magpie 原生签到。可用 `magpie accounts checkin` 手动签到；自动签到需在 Magpie 设置中启用。当前账号未填写 `cred` 时返回 `ineligible`。`checkin: false` 关闭两种签到方式。
+配置 `checkin` 并为账号填写非空 `cred` 后，独立服务按 Cron 自动签到；关闭 Magpie 后继续执行。密钥池使用池级 `cred`，每池执行一次，成员凭据不参与外层池签到资格。`checkin: false` 关闭签到。
 
-设 `advancedAutoCheckin: true` 后，独立服务后台按账号执行签到，Magpie 的手动和自动签到入口均关闭。仅处理有 `cred` 的账号，密钥池使用池级 `cred`，每池执行一次。`advancedAutoCheckin` 和 `checkinCron` 分别按全局、引用顺序中的模板、供应商继承；设为 `false` 恢复原生模式，只填 Cron 不会开启高级模式。
+配置页账号卡或密钥池卡上的“立即签到”使用已保存配置，显示执行结果、奖励和错误。存在未保存草稿、正在保存或正在执行时禁止手动签到；禁用供应商、无有效签到方式或自身 `cred` 为空的账号也禁止执行。字符串账号使用继承的 `cred`；对象账号使用自身 `cred`。手动签到请求绑定当前页面配置版本，旧页面返回冲突，需复制草稿后刷新合并。
 
-配置页仅在当前层开启或继承开启高级自动签到时显示「签到 Cron」。点击分钟、小时、日期、月份或星期可多选时间，也可直接编辑表达式。清空表达式恢复继承值或默认值。关闭高级自动签到会保留已有表达式。
+「签到 Cron」始终显示，按全局、引用顺序中的模板、供应商继承。点击分钟、小时、日期、月份或星期可多选时间，也可直接编辑表达式。清空表达式恢复继承值或默认值。导入旧配置时自动移除已废弃的高级自动签到开关，调度统一由 `checkin` 和账号凭据决定。
 
 `checkinCron` 按服务本地时间填写分、时、日、月、周（周日为 0 或 7），支持数字、`*`、列表、范围和步长（如 `*/15`、`1-5/2`）。日和周都不以 `*` 开头时任一匹配即可，否则两者都要匹配。默认每天 00:05；`5 0,12 * * *` 每天 00:05 和 12:05 各执行一次。仅在独立服务运行期间检查当前分钟，错过不补，失败不重试，返回的 `until` 不改变计划。不同宿主共享 `stateDir/checkin-schedule/` 中的分钟记录，先记录再签到；中断后该分钟也会跳过。
 

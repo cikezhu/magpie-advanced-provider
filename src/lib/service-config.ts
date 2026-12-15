@@ -16,8 +16,16 @@ export class ConfigurationError extends Error {
 
 function importedOptions(value: unknown): ProviderOptions {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ConfigurationError(422, "配置校验失败，请检查配置");
-  const { pagePort: _port, ...options } = value as ProviderOptions;
-  return structuredClone(options);
+  const { pagePort: _port, ...input } = value as ProviderOptions;
+  const options = structuredClone(input);
+  const strip = (layer: unknown) => {
+    if (layer && typeof layer === "object" && !Array.isArray(layer)) delete (layer as Record<string, unknown>).advancedAutoCheckin;
+  };
+  strip(options.global);
+  for (const layers of [options.templates, options.providers]) {
+    if (layers && typeof layers === "object" && !Array.isArray(layers)) for (const layer of Object.values(layers)) strip(layer);
+  }
+  return options;
 }
 
 export async function readOptions(directory: string): Promise<ProviderOptions> {
@@ -40,19 +48,20 @@ export async function readOptions(directory: string): Promise<ProviderOptions> {
 export interface ServiceSnapshot {
   options: ProviderOptions;
   revision: string;
+  registrationRevision: string;
   runtime: ProviderRuntime;
 }
 
 export interface ServiceState {
   readonly current: ServiceSnapshot;
-  save(options: ProviderOptions, revision: string): Promise<{ options: ProviderOptions; revision: string }>;
+  save(options: ProviderOptions, revision: string): Promise<{ options: ProviderOptions; revision: string; registrationChanged: boolean }>;
   activate(): void;
   close(): Promise<void>;
 }
 
 export async function createServiceState(directory: string, logins: TelegramLogins): Promise<ServiceState> {
   const options = await readOptions(directory);
-  let current: ServiceSnapshot = { options, revision: randomUUID(), runtime: prepareRuntime(options) };
+  let current: ServiceSnapshot = { options, revision: randomUUID(), registrationRevision: randomUUID(), runtime: prepareRuntime(options) };
   let pending = Promise.resolve();
   let closing = false, activated = false;
   const retired = new Set<Promise<void>>();
@@ -77,13 +86,14 @@ export async function createServiceState(directory: string, logins: TelegramLogi
           console.warn("[advanced-provider] 配置已提交，目录同步失败");
         }
         const old = current.runtime;
-        current = { options, revision: randomUUID(), runtime };
+        const registrationChanged = old.registrationShape !== runtime.registrationShape;
+        current = { options, revision: randomUUID(), registrationRevision: registrationChanged ? randomUUID() : current.registrationRevision, runtime };
         logins.configure(options.global?.telegramAccounts);
         const retiring = old.retire();
         retired.add(retiring);
         retiring.finally(() => retired.delete(retiring)).catch(() => {});
         if (activated) runtime.activate();
-        return { options: structuredClone(options), revision: current.revision };
+        return { options: structuredClone(options), revision: current.revision, registrationChanged };
       });
       pending = operation.then(() => {}, () => {});
       return operation;

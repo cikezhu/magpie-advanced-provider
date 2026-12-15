@@ -171,7 +171,6 @@ function mergeProviders(options: ProviderOptions, expanded?: Map<string, Provide
     if (Object.hasOwn(config, "balance_key")) throw new Error(`${path}.balance_key 已移除，请移入 API key 账号对象，与 cred 同级，值为令牌或 JSON 字符串`);
   };
   function validateSchedule(config: JsonObject, path: string): void {
-    if (config.advancedAutoCheckin !== undefined && typeof config.advancedAutoCheckin !== "boolean") throw new Error(`${path}.advancedAutoCheckin 必须是布尔值`);
     if (config.checkinCron !== undefined && !checkinCron.compile(config.checkinCron)) throw new Error(`${path}.checkinCron ${checkinCron.invalidMessage}`);
   }
   rejectStandaloneBalanceKey(global, "global");
@@ -233,6 +232,8 @@ function telegramFor(config: ProviderConfig, registry?: TelegramAccounts): Teleg
 export class DiscoveryError extends Error {}
 
 export interface ProviderRuntime {
+  /** Service-internal comparison only; may contain implicit account identities. */
+  readonly registrationShape: string;
   slots: (ProviderDescriptor | null)[];
   activate(): void;
   retire(): Promise<void>;
@@ -289,7 +290,7 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
   const jobs: ScheduledCheckin[] = [];
   const schedules = new Map<string, ScheduledCheckin["matches"]>();
   for (const provider of prepared) {
-    if (!provider || !provider.config.checkin || provider.config.advancedAutoCheckin !== true) continue;
+    if (!provider || !provider.config.checkin) continue;
     const expression = provider.config.checkinCron ?? checkinCron.defaultExpression;
     for (const { account, settings } of provider.accounts) {
       if (!hasCheckinCredential(account.config)) continue;
@@ -319,7 +320,6 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
       searches: config.enableAlphaSearch === true || config.enableSearch === true,
       manualModels: config.models !== undefined && !Array.isArray(config.models),
       usage: balanceStyle(config) !== "none" && accounts.some(({ account }) => providerBalanceCredentials(account.config, id).length > 0),
-      checkin: config.advancedAutoCheckin !== true && !!config.checkin && accounts.some(({ account }) => hasCheckinCredential(account.config)),
       accounts: accounts.map(({ account: { keyId, authKey, config: { name } } }) => ({ keyId, authKey, ...(name ? { name } : {}) })),
     };
     const discoverModels = config.models === undefined;
@@ -379,6 +379,7 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
       usage(keyId: string) { return providerUsage(byKeyId.get(keyId)!.account.config); },
       async checkin(keyId: string, provider?: unknown): Promise<CheckinResult> {
         const { account } = byKeyId.get(keyId)!;
+        if (!account.config.checkin) return { outcome: "inactive", message: "此账号未启用签到" };
         if (!hasCheckinCredential(account.config)) return { outcome: "ineligible", message: "此账号未配置签到凭据" };
         return checkinFor(account)(undefined, provider);
       },
@@ -420,7 +421,7 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
           }
         }
         for (const [name, value] of Object.entries(settings.config.headers ?? {})) headers.set(name, value);
-        for (const name of [modelHeader, "x-service-token", "x-service-revision"]) headers.delete(name);
+        for (const name of [modelHeader, "x-service-token", "x-service-registration"]) headers.delete(name);
         if (!held.transport) {
           const scoped = new Map(upstreams);
           scoped.set(id, held.upstream);
@@ -465,7 +466,26 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
       return new Response(body, result) as T;
     } finally { if (!streaming) release(); }
   }
+  const registrationShape = JSON.stringify(prepared.map((entry) => {
+    if (!entry) return null;
+    const { config, id, accounts } = entry;
+    const source = config.key ?? config.apiKey;
+    const identities = Array.isArray(source) ? source : [source];
+    return {
+      id, name: config.name ?? id, npm: accounts[0].settings.npm,
+      protocol: accounts[0].settings.protocol, icon: config.icon,
+      searches: config.enableAlphaSearch === true || config.enableSearch === true,
+      models: config.models === undefined ? undefined : publicModels(registerModels(accounts[0].settings.models, accounts[0].settings.protocol)),
+      manualModels: config.models !== undefined && !Array.isArray(config.models),
+      accounts: accounts.map(({ account }, index) => {
+        const identity = identities[index];
+        return { keyId: account.keyId, authKey: account.authKey, name: account.config.name,
+          implicitIdentity: typeof identity === "object" && identity?.id !== undefined ? undefined : account.config.key };
+      }),
+    };
+  }));
   return {
+    registrationShape,
     slots,
     activate() {
       if (retirement || scheduler || !jobs.length) return;

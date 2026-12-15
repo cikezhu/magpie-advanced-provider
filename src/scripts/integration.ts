@@ -446,13 +446,18 @@ async function configRequest(action: "get" | "set", token: string, body: JsonObj
     headers: { Origin: "null", "Content-Type": "application/json", "X-Page-Token": token },
     body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
   assert.equal(response.status, 200, `private configuration ${action} failed`);
-  return await response.json() as { options: JsonObject; revision: string };
+  return await response.json() as { options: JsonObject; revision: string; registrationChanged?: boolean };
 }
 
 function rememberSecrets(value: unknown, privateField = false) {
   if (typeof value === "string") { if (privateField && value.trim()) secrets.add(value); return; }
   if (!value || typeof value !== "object") return;
-  for (const [name, item] of Object.entries(value)) rememberSecrets(item, privateField || /^(?:key|keys|apiKey|cred|apiHash|headers)$/.test(name));
+  if (Array.isArray(value)) { for (const item of value) rememberSecrets(item, privateField); return; }
+  for (const [name, item] of Object.entries(value)) {
+    if (name === "headers" && item && typeof item === "object") {
+      for (const header of Object.values(item)) rememberSecrets(header, true);
+    } else rememberSecrets(item, /^(?:key|keys|apiKey|cred|balance_key|apiHash)$/.test(name));
+  }
 }
 
 async function setOptions(options: { providers: Record<string, JsonObject>; global?: JsonObject; templates?: JsonObject }) {
@@ -478,7 +483,7 @@ async function waitService() {
       secrets.add(connection.token);
       const response = await fetch(serviceURL + "/internal/health", { redirect: "error", signal: AbortSignal.timeout(500) });
       if (response.status === 200) {
-        assert.deepEqual(await response.json(), { service: "advanced-provider", version: 1 });
+        assert.deepEqual(await response.json(), { service: "advanced-provider", version: 2 });
         return;
       }
       await response.body?.cancel();
@@ -515,7 +520,7 @@ async function stopService() {
   try {
     const health = await fetch(publishedURL + "/internal/health", { redirect: "error", signal: AbortSignal.timeout(500) });
     assert.equal(health.status, 200);
-    assert.deepEqual(await health.json(), { service: "advanced-provider", version: 1 });
+    assert.deepEqual(await health.json(), { service: "advanced-provider", version: 2 });
   } catch (error) {
     if (((error as Error).cause as NodeJS.ErrnoException)?.code !== "ECONNREFUSED") throw error;
     listening = false;
@@ -931,7 +936,7 @@ async function testImages() {
   }
   assert.match(await request("responses", { model: "mixed/private_text", input: "unique private model header alias", stream: false }), /native reply/);
   assert.equal(upstreamWire.findLast(({ path }) => path === "/v1/responses")!.headers["x-private-model"], "private-text-header", "unique JSON model IDs restore service-private headers");
-  for (const { headers } of upstreamWire) for (const name of ["x-service-token", "x-service-revision", "x-advanced-provider-model"]) {
+  for (const { headers } of upstreamWire) for (const name of ["x-service-token", "x-service-registration", "x-advanced-provider-model"]) {
     assert.equal(headers[name], undefined, `${name} must not leave the local service`);
   }
   await assertPrivateHostState();
@@ -984,7 +989,7 @@ async function testCheckins() {
     if (!response.ok) throw new Error("private-checkin-error");
     return { outcome: "claimed", credit: (await response.json()).credit, message: ctx.id + " signed in" };
   `;
-  const shared = { models: { test: {} }, baseURL: `${billingURL}/v1`, balance: false, http1Only: true, icon: `${upstreamURL}/favicon.ico` };
+  const shared = { models: { test: {} }, baseURL: `${billingURL}/v1`, balance: false, http1Only: true, icon: `${upstreamURL}/favicon.ico`, checkinCron: "0 0 31 2 *" };
   const providers = {
     checkin_code: { ...shared, key: { key: "checkin-code-key", cred: "custom-panel-token" }, checkin: { type: "code", source } },
     checkin_preset: { ...shared, key: { key: "preset-inference-secret", cred: "preset-refresh-seed" },
@@ -1006,15 +1011,24 @@ async function testCheckins() {
   assert.equal(checkinRequests.length + presetRequests.length + omniaiRequests.length, 0, "registration must not execute checkin code or presets");
   await startGateway();
   const pageToken = await checkTelegramPage(binding);
-  assert.equal(checkinRequests.length + presetRequests.length + omniaiRequests.length, 0, "checkin stays opt-in in the host");
-  // The deliberately failing hook makes the CLI persist all outcomes and exit 1.
-  const text = await command(["accounts", "checkin"], "", 1);
+  assert.equal(checkinRequests.length + presetRequests.length + omniaiRequests.length, 0, "future cron does not run during registration");
+  async function run(providerId: string, token: string) {
+    const current = await configRequest("get", token, {});
+    const response = await fetch(serviceURL + "/api/checkin/run", { method: "POST", redirect: "error",
+      headers: { Origin: "null", "Content-Type": "application/json", "X-Page-Token": token },
+      body: JSON.stringify({ revision: current.revision, providerId, keyId: "key-1" }), signal: AbortSignal.timeout(10000) });
+    assert.equal(response.status, 200, `manual checkin ${providerId}`);
+    return await response.json() as { outcome: string; message?: string; credit?: number };
+  }
+  const results = Object.fromEntries(await Promise.all(Object.keys(providers).filter(id => id !== "checkin_off")
+    .map(async id => [id, await run(id, pageToken)])));
+  const text = JSON.stringify(results);
+  assert.equal(results.checkin_code.outcome, "claimed");
+  assert.equal(results.checkin_module.outcome, "done");
+  assert.equal(results.checkin_failed.outcome, "failed");
   assert.deepEqual(checkinRequests, [{ key: "checkin-code-key", method: "POST" }]);
-  assert.match(text, /checkin_code/);
-  assert.match(text, /checkin_module/);
-  assert.match(text, /checkin_telegram/);
-  assert.match(text, /checkin_preset/);
-  assert.match(text, /checkin_omniai/);
+  assert.equal(results.checkin_code.credit, 1.25);
+  assert.equal(results.checkin_omniai.outcome, "claimed");
   assert.deepEqual(presetRequests.filter((row) => row.method === "POST").map((row) => row.path), [
     "/api/v1/auth/refresh", "/api/v1/user/checkin", "/api/v1/lottery/blind-box/open", "/api/v1/lottery/draw", "/api/v1/lottery/blind-box/open",
   ]);
@@ -1023,27 +1037,19 @@ async function testCheckins() {
     && row.apiKey === undefined && row.cookie === undefined));
   assert.ok(presetRequests.every((row) => row.key === (row.path.endsWith("/auth/refresh") ? undefined : "preset-panel-jwt") && row.apiKey === undefined && row.cookie === undefined));
   assert.doesNotMatch(text, /checkin-private-key|private-checkin-body|private-checkin-error|preset-panel-jwt|preset-refresh-seed|preset-refresh-rotated|omniai-panel-access|omniai-refresh-seed|omniai-refresh-rotated|custom-panel-token|preset-inference-secret|omniai-inference-secret/);
-  const state = await readFile(join(sandbox, ".config/magpie/plugin-checkin.json"), "utf8");
-  assert.match(state, /claimed/);
-  assert.match(state, /done/);
-  assert.match(state, /failed/);
-  assert.match(state, /checkin_preset/);
-  assert.match(state, /checkin_telegram/);
-  assert.match(state, /请在 Telegram Accounts 重新扫码登录/);
-  for (const output of [text, state, logs]) {
+  assert.equal(results.checkin_telegram.outcome, "failed");
+  assert.match(results.checkin_telegram.message ?? "", /请在 Telegram Accounts 重新扫码登录/);
+  assert.match(results.checkin_preset.message ?? "", /开盲盒 2 个/);
+  for (const output of [text, logs]) {
     assert.ok(!output.includes(binding.apiHash) && !output.includes(pageToken) && !output.includes("telegram-inference-secret"), "Telegram secrets must stay out of checkin output, history and logs");
   }
-  assert.match(state, /开盲盒 2 个/);
-  assert.doesNotMatch(state, /checkin-private-key|private-checkin-body|preset-panel-jwt|preset-refresh-seed|preset-refresh-rotated|omniai-panel-access|omniai-refresh-seed|omniai-refresh-rotated|custom-panel-token|preset-inference-secret|omniai-inference-secret/);
   const before = presetRequests.length, beforeOmni = omniaiRequests.length;
-  // A new CLI process must load the durable rotated session, not spend the
-  // original refresh seed again. Clear only this sandbox's host scheduling
-  // record (already inspected above), leaving the service's auth cache intact.
+  // Gateway restarts leave the service's rotated checkin credentials intact.
   await stopGateway();
-  await rm(join(sandbox, ".config/magpie/plugin-checkin.json"));
   await startGateway();
   await checkTelegramPage(binding, pageToken);
-  await command(["accounts", "checkin"], "", 1);
+  await run("checkin_preset", pageToken);
+  await run("checkin_omniai", pageToken);
   assert.ok(presetRequests.length > before, "second manual checkin actually invoked preset again");
   assert.ok(omniaiRequests.length > beforeOmni, "second manual checkin actually invoked OmniAI preset again");
   assert.equal(presetRequests.filter((row) => row.path.endsWith("/auth/refresh")).length, 1, "new host reuses persisted Xingchi access token");
@@ -1052,46 +1058,64 @@ async function testCheckins() {
   await restartService();
   const restartedToken = await checkTelegramPage(binding);
   assert.notEqual(restartedToken, pageToken, "service restart rotates the page token");
-  await rm(join(sandbox, ".config/magpie/plugin-checkin.json"));
   await startGateway();
   const servicePresetStart = presetRequests.length, serviceOmniStart = omniaiRequests.length;
-  await command(["accounts", "checkin"], "", 1);
+  await run("checkin_preset", restartedToken);
+  await run("checkin_omniai", restartedToken);
   assert.ok(presetRequests.length > servicePresetStart && omniaiRequests.length > serviceOmniStart, "presets execute after an independent service restart");
   assert.equal(presetRequests.filter((row) => row.path.endsWith("/auth/refresh")).length, 1, "service restart reuses durable Xingchi credentials");
   assert.equal(omniaiRequests.filter((row) => row.path === "/api/v1/auth/refresh").length, 1, "service restart reuses durable OmniAI credentials");
   await assertPrivateHostState();
-  console.log("PASS: native auth.checkin through an independent Bun service: Xingchi and OmniAI presets, durable rotated tokens across host and service restarts, sign-in/draw/boxes, independent credentials, lazy custom code/modules, safe failures, unlogged Telegram binding, and service-owned page tokens.");
+  console.log("PASS: page checkin through an independent Bun service: Xingchi and OmniAI presets, durable rotated tokens across host and service restarts, sign-in/draw/boxes, independent credentials, lazy custom code/modules, safe failures, unlogged Telegram binding, and service-owned page tokens.");
 }
 
-async function testAdvancedCheckins(): Promise<void> {
+async function testScheduledCheckins(): Promise<void> {
   await stopGateway();
   const start = checkinRequests.length, firstMinute = Math.floor(Date.now() / 60000);
   const global = { models: { test: {} }, baseURL: `${billingURL}/v1`, balance: false, http1Only: true, icon: `${upstreamURL}/favicon.ico`,
-    advancedAutoCheckin: true, checkinCron: "* * * * *", checkin: { type: "code", source: `
+    checkinCron: "* * * * *", checkin: { type: "code", source: `
       const response = await ctx.fetch("/checkin", { method: "POST", headers: ctx.headers });
       return { outcome: response.ok ? "claimed" : "failed" };
     ` } };
-  const providers = {
+  await setOptions({ global, providers: {
     scheduled_auto: { key: { key: "scheduled-auto-key", cred: "auto-panel" } },
-    scheduled_native: { templates: ["native"], key: { key: "scheduled-native-key", cred: "native-panel" } },
-  };
-  await setOptions({ global, templates: { native: { advancedAutoCheckin: false } }, providers });
+    scheduled_pool: { key: { id: "pool", keys: ["scheduled-pool-key", "unused-pool-member"], cred: "pool-panel" } },
+    scheduled_blank: { key: { key: "scheduled-blank-key", cred: " " } },
+  } });
   // No gateway is running: saving activates service-owned scheduled tasks.
-  for (let i = 0; i < 100 && checkinRequests.length === start; i++) await delay(100);
-  assert.ok(checkinRequests.length > start, "the independent service runs scheduled checkin while the gateway is closed");
-  await startGateway();
-  const installed: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
-  assert.deepEqual(installed.loaded.find((p) => p.spec === pluginDir)!.provides.sort(), Object.keys(providers));
-  assert.ok(checkinRequests.slice(start).every(({ key, method }) => key === "scheduled-auto-key" && method === "POST"));
-  await command(["accounts", "checkin"]);
-  const state = await readFile(join(sandbox, ".config/magpie/plugin-checkin.json"), "utf8");
-  assert.match(state, /scheduled_native/);
-  assert.doesNotMatch(state, /scheduled_auto/);
+  for (let i = 0; i < 100 && checkinRequests.length < start + 2; i++) await delay(100);
   const attempts = checkinRequests.slice(start);
-  assert.deepEqual(attempts.filter(({ key }) => key !== "scheduled-auto-key"), [{ key: "scheduled-native-key", method: "POST" }]);
-  assert.ok(attempts.every(({ method }) => method === "POST"));
-  assert.ok(attempts.length - 1 <= Math.floor(Date.now() / 60000) - firstMinute + 1, "at most one scheduled POST per elapsed calendar minute");
-  console.log("PASS: scheduled checkin runs in the standalone Bun service with the gateway closed; only the native provider participates in accounts checkin.");
+  assert.ok(attempts.some(({ key }) => key === "scheduled-auto-key"), "service schedules account checkin with the gateway closed");
+  assert.ok(attempts.some(({ key }) => key === "scheduled-pool-key"), "pool checkin executes once with its outer credential");
+  assert.ok(attempts.every(({ key, method }) => ["scheduled-auto-key", "scheduled-pool-key"].includes(key ?? "") && method === "POST"));
+  for (const key of ["scheduled-auto-key", "scheduled-pool-key"]) {
+    assert.ok(attempts.filter(row => row.key === key).length <= Math.floor(Date.now() / 60000) - firstMinute + 1,
+      "at most one scheduled POST per account per calendar minute");
+  }
+  console.log("PASS: checkin + credential schedules accounts and outer pools in the independent service, without a gateway or legacy flag; blank credentials stay inactive.");
+}
+
+async function testLiveConfiguration(): Promise<void> {
+  await stopGateway();
+  const config = { baseURL: `${upstreamURL}/v1`, key: { id: "stable", key: "live-before", cred: "old-panel" },
+    models: { test: {} }, balance: false, http1Only: true, icon: `${upstreamURL}/favicon.ico`, maxMessages: 0 };
+  await setOptions({ providers: { live_config: config } });
+  await startGateway();
+  assert.match(await request("responses", { model: "live_config/test", input: "before runtime save", stream: false }), /native reply/);
+  assert.equal(upstreamCredentials.at(-1), "Bearer live-before");
+  const token = await pageToken(), current = await configRequest("get", token, {});
+  const replacement = { providers: { live_config: {
+    ...config, key: { id: "stable", key: "live-after", cred: "new-panel" }, timeoutMs: 5000, diagnostics: true,
+    headers: { "x-live-config": "applied" }, checkinCron: "0 0 31 2 *", checkin: { type: "code", source: 'return { outcome: "done" };' },
+  } } };
+  rememberSecrets(replacement);
+  const saved = await configRequest("set", token, { revision: current.revision, options: replacement });
+  assert.equal(saved.registrationChanged, false, "runtime-only changes preserve host registration");
+  assert.match(await request("responses", { model: "live_config/test", input: "existing host after runtime save", stream: false }), /native reply/);
+  assert.equal(upstreamCredentials.at(-1), "Bearer live-after", "existing host uses the replacement runtime credential");
+  assert.equal(upstreamWire.at(-1)!.headers["x-live-config"], "applied");
+  await stopGateway();
+  console.log("PASS: an existing Magpie host continues inference after runtime-only page save using the new credentials and headers without plugin reload or 409.");
 }
 
 async function testBalances() {
@@ -1354,9 +1378,16 @@ try {
   await startService();
   console.log("PASS: first plugin load auto-starts an empty standalone service on the sandbox port; service survives CLI exit and stops independently.");
   if (browserOnly) {
+    await setOptions({ global: { baseURL: `${upstreamURL}/v1`, balance: false, http1Only: true, models: { test: {} },
+      icon: `${upstreamURL}/favicon.ico`, checkinCron: "0 0 31 2 *", checkin: { type: "code", source: 'return { outcome: "claimed", credit: 2.5, streak: 3, until: "2099-01-01", message: "Browser checkin complete" };' } },
+      providers: { browser_qa: { name: "Browser QA", key: [
+        { id: "account", name: "QA account", key: "browser-account-key", cred: "browser-account-cred" },
+        { id: "pool", name: "QA pool", keys: ["browser-pool-one", "browser-pool-two"], cred: "browser-pool-cred" },
+      ] } } });
     await startGateway();
     console.log(`BROWSER_QA: http://127.0.0.1:${webPort}/?key=isolated-browser-integration-key`);
     console.log(`DIRECT_EDITOR: ${serviceURL}/`);
+    console.log(`GATEWAY_QA: http://${addr}/v1/responses`);
     console.log(`BROWSER_DONE: ${join(sandbox, "browser.done")}`);
     await new Promise<void>((resolveQA, rejectQA) => {
       const watcher = watch(sandbox, (_event, filename) => {
@@ -1378,7 +1409,8 @@ try {
   if (all || balanceOnly) await testBalances();
   if (all || checkinOnly) {
     await testCheckins();
-    await testAdvancedCheckins();
+    await testScheduledCheckins();
+    await testLiveConfiguration();
   }
 
   // Empty configuration removes registrations; retained historical accounts

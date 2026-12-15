@@ -35,6 +35,10 @@
   let renderVersion = 0;
   let revision: string | undefined;
   let saving = false;
+  let pendingSync = false;
+  const checkinRows = new Map<HTMLButtonElement, (dirty: boolean) => void>();
+  const checkinFlights = new Set<string>();
+  const checkinResults = new Map<string, { text: string; failed: boolean }>();
   const notices = h("div", { class: "stack config-notices" });
   const portWarning = "pagePort 仅用于启动服务和连接插件，未写入私有配置。";
 
@@ -75,9 +79,6 @@
     for (const [key, slot] of errorSlots) {
       const found = state.errors.filter((e) => e.scope === scopeOf(state.sel) && (e.field === key || e.field.startsWith(`${key}.`)));
       const messages = found.map((e) => e.message);
-      if (key === "advancedAutoCheckin" && !errorSlots.has("checkinCron") && errorsFor(scopeOf(state.sel)).some((e) => e.field === "checkinCron")) {
-        messages.push("已配置的签到 Cron 无效，请开启高级自动签到服务后修正或清空表达式。");
-      }
       slot.textContent = messages.join("；");
       slot.parentElement?.classList.toggle("invalid", messages.length > 0);
     }
@@ -88,12 +89,14 @@
         ? "请先保存配置" : pageToken ? "" : reopenPage;
       for (const row of telegramRows) row.update(unavailable);
     }
-    saveButton.disabled = !revision || saving || !dirty;
+    for (const update of checkinRows.values()) update(dirty);
+    saveButton.disabled = !revision || saving || (!dirty && !pendingSync);
+    saveButton.textContent = pendingSync ? "重试宿主同步" : "保存";
     revertButton.disabled = !revision || !dirty;
     migrateButton.hidden = !L.hasLegacyCheckinCredentials(state.options);
     migrateButton.disabled = !revision || saving || migrateButton.hidden;
     renderNotices();
-    if (!dirty && status.className === "") showStatus("");
+    if (!dirty && !pendingSync && status.className === "") showStatus("");
   }
   const dirtyNow = () => {
     if (!revision) return false;
@@ -104,12 +107,7 @@
     }
     return Object.hasOwn(draft, "pagePort") || JSON.stringify(pruned(draft)) !== state.saved;
   };
-  function pruned(options: PageOptions) {
-    const copy = clone(options);
-    delete copy.pagePort;
-    if (isObj(copy.global) && !Object.keys(copy.global).length) delete copy.global;
-    return copy;
-  }
+  const pruned = L.pruned;
   const errorsFor = (scope: PageScope) => state.errors.filter((e) => e.scope === scope);
 
   // ---------- 侧边栏 ----------
@@ -470,7 +468,7 @@
   const reopenPage = "配置页已失效，请刷新页面";
   const connectionError = "无法连接配置服务，请刷新页面";
 
-  async function configRequest(action: "get" | "set", body: PageObject): Promise<{ options: PageOptions; revision: string }> {
+  async function configRequest(action: "get" | "set", body: PageObject): Promise<{ options: PageOptions; revision: string; registrationChanged: boolean }> {
     if (!pageToken) throw new Error(reopenPage);
     let response: Response;
     let reply: unknown;
@@ -483,7 +481,8 @@
     } catch { throw new Error(connectionError); }
     if (!response.ok) throw new Error(isObj(reply) && typeof reply.error === "string" ? reply.error : connectionError);
     if (!isObj(reply) || !isObj(reply.options) || typeof reply.revision !== "string" || !reply.revision) throw new Error(connectionError);
-    return { options: reply.options, revision: reply.revision };
+    if (action === "set" && typeof reply.registrationChanged !== "boolean") throw new Error(connectionError);
+    return { options: reply.options, revision: reply.revision, registrationChanged: reply.registrationChanged === true };
   }
   type TelegramDraft = Omit<TelegramAccounts, "apiId"> & { apiId?: number };
   const telegramRows: { update(reason: string): void; pause(): void; stop(): void }[] = [];
@@ -843,6 +842,54 @@
     return wrap;
   }
 
+  function checkinAction(ctx: PageContext, config: PageObject | undefined, index: number, buttons: Set<HTMLButtonElement>) {
+    if (!config) return null;
+    const providerId = ctx.name!;
+    const { keyId, eligible } = L.checkinAccount(config, index);
+    const identity = JSON.stringify([providerId, keyId]);
+    const output = h("p", { class: "hint", "aria-live": "polite" });
+    const button = h("button", { type: "button", class: "secondary small", "aria-label": `账号 ${index + 1} 立即签到`, async onclick() {
+      update(dirtyNow());
+      if (button.disabled) return;
+      checkinFlights.add(identity);
+      checkinResults.delete(identity);
+      touch();
+      try {
+        const response = await fetch("api/checkin/run", {
+          method: "POST", credentials: "omit", redirect: "error",
+          headers: { "Content-Type": "application/json", "X-Page-Token": pageToken! },
+          body: JSON.stringify({ revision, providerId, keyId }),
+        });
+        const result: unknown = await response.json();
+        if (!response.ok) throw new Error(isObj(result) && typeof result.error === "string" ? result.error : "签到失败，请重试");
+        if (!isObj(result) || !["claimed", "done", "ineligible", "inactive", "captcha", "failed"].includes(result.outcome)) throw new Error("签到结果无效");
+        const parts = [`结果：${result.outcome}`];
+        if (typeof result.message === "string") parts.push(result.message);
+        if (typeof result.credit === "number") parts.push(`额度：${result.credit}`);
+        if (typeof result.streak === "number") parts.push(`连续签到：${result.streak}`);
+        if (typeof result.until === "string") parts.push(`有效期：${result.until}`);
+        checkinResults.set(identity, { text: parts.join("；"), failed: result.outcome === "failed" });
+      } catch (error) {
+        checkinResults.set(identity, { text: `签到失败：${error instanceof Error ? error.message : "无法连接签到服务，请重试"}`, failed: true });
+      } finally {
+        checkinFlights.delete(identity);
+        touch();
+      }
+    } }, "立即签到");
+    function update(dirty: boolean) {
+      const running = checkinFlights.has(identity);
+      button.disabled = !revision || !pageToken || saving || dirty || running || !eligible;
+      button.textContent = running ? "正在签到…" : "立即签到";
+      button.title = dirty ? "请先保存配置" : !eligible ? "需要启用供应商、有效签到方式和账号或池外层的 cred" : "";
+      const result = checkinResults.get(identity);
+      output.textContent = running ? "正在签到…" : result?.text ?? "";
+      output.className = result?.failed ? "error-text" : "hint";
+    }
+    checkinRows.set(button, update);
+    buttons.add(button);
+    return h("div", { class: "stack" }, h("div", { class: "model-toolbar" }, button), output);
+  }
+
   function keyConfigField(ctx: PageContext, def: PageField) {
     const bindingValue = (entry: string | PageObject, key: "cred" | "balance_key") => typeof entry === "string" ? undefined : entry?.[key];
     const read = () => ctx.layer.key ?? ctx.layer.apiKey;
@@ -850,6 +897,8 @@
     const write = (value: unknown) => { ctx.set(["key"], value); ctx.set(["apiKey"], undefined); };
     const entries = () => asList<string | PageObject>(read());
     const wrap = h("div", { class: "stack" });
+    const actionButtons = new Set<HTMLButtonElement>();
+    const effective = ctx.kind === "provider" ? mergedFor(state.options, ctx.layer) : undefined;
     const update = (index: number, value: string | PageObject) => {
       const next = entries().slice(); next[index] = value;
       write(Array.isArray(read()) || next.length !== 1 ? next : next[0]);
@@ -867,7 +916,12 @@
       h("p", { class: "hint" }, h("strong", {}, "余额："), `${BALANCE_SPECS[style].name}，${BALANCE_SPECS[style].summary}`));
     const render = () => {
       const telegramIds: string[] | undefined = (custom || preset?.telegram) && registry && !globalThis.AutocompactTelegramConfig.problem(registry) ? registry.accounts : undefined;
+      for (const button of actionButtons) checkinRows.delete(button);
+      actionButtons.clear();
       fill(wrap, summary, read() === undefined ? h("p", { class: "hint" }, inherited === undefined ? "尚未配置 API key。" : "正在继承 API key；添加或编辑前可复制继承配置。") : null,
+        read() === undefined && ctx.kind === "provider" ? asList<string | PageObject>(inherited).map((entry, index) => h("div", { class: "model account" },
+          h("strong", {}, `${isObj(entry) ? entry.name ?? entry.id ?? `账号 ${index + 1}` : `账号 ${index + 1}`}${isObj(entry) && Object.hasOwn(entry, "keys") ? " · 密钥池" : ""}（继承）`),
+          h("p", { class: "hint" }, "只读继承账号；复制继承配置后可编辑。"), checkinAction(ctx, effective, index, actionButtons))) : null,
         ...entries().map((entry, index) => {
           const get = () => entries()[index];
           const pool = isObj(entry) && Object.hasOwn(entry, "keys");
@@ -906,8 +960,8 @@
               h("option", { value: "", selected: !telegramAccount }, telegramIds?.length ? "请选择账号" : "请先配置全局 Telegram Accounts"),
               telegramAccount && !telegramIds?.includes(telegramAccount) ? h("option", { value: telegramAccount, selected: true }, `${telegramAccount}（未配置）`) : null,
               telegramIds?.map(id => h("option", { value: id, selected: id === telegramAccount }, id)))) : null,
-            pool && !poolOnly && !custom ? null : credentialBinding(() => bindingValue(get(), "cred"), (value) => set("cred", value), `${label} cred`, spec, custom ? telegramIds : undefined),
-            pool ? null : balanceBinding(() => bindingValue(get(), "balance_key"), (value) => set("balance_key", value), `${label} balance_key`, style));
+            credentialBinding(() => bindingValue(get(), "cred"), (value) => set("cred", value), `${label} cred`, spec, custom ? telegramIds : undefined),
+            pool ? null : balanceBinding(() => bindingValue(get(), "balance_key"), (value) => set("balance_key", value), `${label} balance_key`, style), checkinAction(ctx, effective, index, actionButtons));
         }), h("div", { class: "model-toolbar" },
           inherited !== undefined && read() === undefined ? h("button", { type: "button", class: "secondary small", onclick() { write(clone(inherited)); render(); touch(); } }, "复制继承的账号配置") : null,
           h("button", { type: "button", class: "ghost", onclick() { write([...entries(), ""]); render(); touch(); } }, "添加 API key 账号"),
@@ -1026,7 +1080,7 @@
         legacy ? h("p", { class: "hint warn" }, "当前配置仍引用旧本地模块，未修改时继续兼容。页面不再编辑文件路径，请上传文件替换，或切换到代码方式。") : null) : null,
       custom ? h("p", { class: "hint warn" }, "仅运行你信任的代码：签到在独立服务进程执行，不是沙箱，可访问凭据及服务用户的本机资源。能打开配置页的用户可读取密钥并配置签到代码。配置页只做语法高亮，不导入或执行代码。") : null,
       custom ? h("p", { class: "hint" }, "在全局 Telegram Accounts 扫码登录后，将账号或密钥池外层的 cred 设为对应账号 ID。脚本可通过 ctx.telegram 操作该个人账号，连接和等待回复都计入签到总超时。") : null,
-      active ? h("p", { class: "hint" }, "签到凭据从每个 API key 配置的 cred 字段读取；同一供应商有账号填写 cred 时注册签到，未填写的账号不发起请求。预设需要填写对应账号的网页 refresh token、Cookie 或登录凭据。") : null,
+      active ? h("p", { class: "hint" }, "独立服务按 Cron 自动签到，退出 Magpie 后仍继续运行。账号或池外层填写非空 cred 即参与签到，也可保存后在账号卡片立即签到。预设需要填写对应账号的网页 refresh token、Cookie 或登录凭据。") : null,
       active && !preset ? field(ctx, { path: ["checkin", "refreshToken"], label: "刷新令牌（refreshToken）", wide: true,
         hint: "可选；脚本通过 ctx.refreshToken 读取（未配置时为空字符串），自定义签到不会自动刷新令牌。清空输入会显式覆盖继承，重置恢复继承。" },
         h("input", { type: "password", "aria-label": "刷新令牌（refreshToken）", autocomplete: "off", spellcheck: "false", value: effective.refreshToken ?? "",
@@ -1068,7 +1122,6 @@
   const B = (path: string[], label: string, hint: string, extra: { def?: boolean; disabled?: boolean; rerender?: boolean } = {}): SimpleField => ({ type: "bool", path, label, hint, ...extra });
   function sections(ctx: PageContext, protocol?: PageProtocol): Section[] {
     const provider = ctx.kind === "provider";
-    const advanced = (ctx.layer.advancedAutoCheckin ?? ctx.inherited.advancedAutoCheckin) === true;
     const responsesOnly = () => protocol !== undefined && protocol !== "responses";
     // 顺序按依赖排列：余额与签到先于账号，账号卡片里的 cred / balance_key 随二者自动切换。
     return [
@@ -1091,8 +1144,7 @@
       ] },
       { title: "供应商签到", desc: "选择签到方式，账号卡片里的 cred 随所选预设切换。", fields: [
         { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "签到策略可全局或按模板继承；签到凭据需通过每个 API key 对象的 cred 单独绑定，有凭据的账号参与签到。" },
-        B(["advancedAutoCheckin"], "高级自动签到服务", "开启后由独立服务后台签到，退出 Magpie 后仍继续运行。Magpie 的手动和自动签到入口不再可用。需配置签到方式和账号 cred。", { def: false, rerender: true }),
-        ...(advanced ? [{ type: "cron" as const, path: ["checkinCron"], label: "签到 Cron", def: L.checkinCron.defaultExpression, wide: true, hint: "点击各项选择时间，或直接填写五段表达式。按服务进程本地时间执行，错过不补，失败不重试。" }] : []),
+        { type: "cron", path: ["checkinCron"], label: "签到 Cron", def: L.checkinCron.defaultExpression, wide: true, hint: "独立服务后台调度；配置签到方式及账号或池外层 cred 即启用。点击各项选择时间，或填写五段表达式。按服务本地时间执行，错过不补，失败不重试。" },
       ] },
       ...(ctx.kind === "global" ? [{ title: "Telegram Accounts", desc: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。代理使用服务进程的 ALL_PROXY、HTTPS_PROXY 或 HTTP_PROXY 设置（按此顺序）；修改后需重启服务。", fields: [
         { type: "telegramAccounts" as const, path: ["telegramAccounts"], label: "应用凭据与账号", wide: true },
@@ -1272,6 +1324,7 @@
     for (const row of telegramRows) row.stop();
     telegramRows.length = 0;
     refreshGlobalCredentials = undefined;
+    checkinRows.clear();
     renderVersion++;
     ensureSelection();
     const top = main.scrollTop, y = window.scrollY;
@@ -1281,8 +1334,25 @@
   }
 
   // ---------- 保存 / 还原 ----------
+  async function syncHost() {
+    showStatus("服务已即时应用，正在同步当前 Magpie…");
+    try {
+      const reloaded = await globalThis.AutocompactHost.reload();
+      pendingSync = false;
+      showStatus(reloaded ? "服务已即时应用，当前 Magpie 已同步。" : "服务已保存；请手动重新加载 Magpie。", "ok");
+    } catch (error) {
+      pendingSync = true;
+      showStatus(`服务已保存并即时应用；宿主同步失败：${(error as Error).message ?? error}。请重试宿主同步。`, "error");
+    }
+  }
   async function save() {
     if (!revision || saving) return;
+    if (pendingSync) {
+      saving = true;
+      touch();
+      try { await syncHost(); } finally { saving = false; touch(); }
+      return;
+    }
     if (state.sel.kind === "json" && !applyJson()) return;
     touch();
     if (state.errors.length) {
@@ -1310,7 +1380,12 @@
         if (state.sel.kind === "json") state.jsonText = JSON.stringify(pruned(state.options), null, 2);
         renderMain();
       }
-      showStatus(`已保存到私有配置，请重新加载 Magpie 插件后继续使用。${edited ? "当前新草稿尚未保存。" : ""}${importedPort ? portWarning : ""}`, "ok");
+      if (saved.registrationChanged) {
+        pendingSync = true;
+        touch();
+        await syncHost();
+      } else showStatus("服务已保存并即时应用。", "ok");
+      if (edited || importedPort) showStatus(`${status.textContent}${edited ? "当前新草稿尚未保存。" : ""}${importedPort ? portWarning : ""}`, status.className);
     } catch (error) {
       showStatus(`保存失败：${(error as Error).message ?? error}`, "error");
     } finally {
@@ -1335,7 +1410,7 @@
   async function revert() {
     state.options = JSON.parse(state.saved);
     if (state.sel.kind === "json") state.jsonText = JSON.stringify(state.options, null, 2);
-    showStatus("");
+    showStatus(pendingSync ? "服务已保存，仍需重试宿主同步。" : "", pendingSync ? "error" : "");
     renderMain(); touch();
   }
 

@@ -68,7 +68,6 @@ export interface ProviderConfig extends JsonObject {
   accountBalanceKey?: string;
   balance?: boolean | string;
   checkin?: false | CheckinConfig;
-  advancedAutoCheckin?: boolean;
   checkinCron?: string;
   models?: string[] | Record<string, ModelConfig>;
   icon?: string;

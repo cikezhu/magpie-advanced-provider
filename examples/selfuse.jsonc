@@ -6,6 +6,9 @@
 // 真实密钥、签到令牌、Cookie、账号和口令只保存在本地，不要提交到版本库。
 {
   // 所有供应商共享的设置；单个供应商中的同名选项优先覆盖。
+  // checkin + 非空账号 cred 由独立服务按默认 Cron（本地时间每天 00:05）自动签到。
+  // 配置页账号卡支持“立即签到”；先保存所有草稿。运行参数保存立即应用。
+  // 注册结构变化在 Magpie 当前 iframe 自动同步；独立页面需手动重新加载 Magpie。
   "global": {
     // 默认余额查询方式："openai" / "sub2api" / "newapi" / "anyrouter" / "none"。
     // 下方 agentrouter 使用 newapi，zenshi 使用 openai，其余供应商继承此处的 sub2api。

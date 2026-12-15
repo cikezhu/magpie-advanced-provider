@@ -62,6 +62,7 @@ test("independent service owns secrets, revision, streaming and restart identity
     method: "POST", headers: { origin, "content-type": "application/json", "x-page-token": token }, body: JSON.stringify(body),
   });
   const initial = await connectService(service.port);
+  const initialPage = await (await page("get", {})).json();
   assert.deepEqual(initial.manifest.slots, []);
   assert.equal((await page("get", {}, connection.token)).status, 403);
   assert.equal((await fetch(origin + "/internal/manifest", { headers: { "x-service-token": pageToken } })).status, 403);
@@ -93,13 +94,14 @@ test("independent service owns secrets, revision, streaming and restart identity
       image: { id: "shared", name: "Image", tool_call: false, modalities: { output: ["image"] }, headers: { "x-model-secret": "private-image-value" } },
     },
     checkin: { type: "code", source: "return { outcome: 'claimed' };" } } } };
-  const saved = await page("set", { options, revision: initial.manifest.revision });
+  const saved = await page("set", { options, revision: initialPage.revision });
   assert.equal(saved.status, 200);
   const value = await saved.json();
-  assert.notEqual(value.revision, initial.manifest.revision);
-  assert.equal((await page("set", { options, revision: initial.manifest.revision })).status, 409);
+  assert.notEqual(value.revision, initialPage.revision);
+  assert.equal((await page("set", { options, revision: initialPage.revision })).status, 409);
   const fresh = await connectService(service.port);
-  assert.equal(fresh.manifest.revision, value.revision);
+  assert.notEqual(fresh.manifest.registrationRevision, initial.manifest.registrationRevision);
+  assert.equal(value.registrationChanged, true);
   assert.doesNotMatch(JSON.stringify(fresh.manifest), /private-/);
   const stale = await initial.request(new Request(origin + "/internal/providers/demo/registration"));
   assert.equal(stale.status, 409);
@@ -114,10 +116,8 @@ test("independent service owns secrets, revision, streaming and restart identity
   assert.equal((await fresh.request(new Request(endpoint + "/models", { method: "POST" }))).status, 405);
   assert.equal((await fresh.request(new Request(endpoint + "/unknown"))).status, 404);
   assert.equal((await fresh.request(new Request(origin + "/internal/providers/demo/accounts/absent/models"))).status, 401);
-  assert.equal((await fresh.request(new Request(endpoint + "/checkin", { method: "POST", body: "invalid" }))).status, 400);
-  const oversized = new Request(endpoint + "/checkin", { method: "POST", headers: { "content-length": String(16 * 1024 * 1024 + 1) } });
-  assert.equal((await fresh.request(oversized)).status, 413);
-  assert.equal((await hooks.auth!.checkin!()).outcome, "claimed");
+  assert.equal((await fresh.request(new Request(endpoint + "/checkin", { method: "POST", body: "invalid" }))).status, 404);
+  assert.ok(!Object.hasOwn(hooks.auth!, "checkin"));
   const loader = await hooks.auth!.loader();
   const request = (stream: boolean) => loader.fetch(loader.baseURL + "/responses?mode=test", {
     method: "POST", headers: { "content-type": "application/json", authorization: "Bearer host-key", cookie: "host-cookie", [modelHeader]: "model" },
@@ -147,15 +147,19 @@ test("independent service owns secrets, revision, streaming and restart identity
   await acceptedReader.read();
   const replacement = structuredClone(options);
   replacement.providers.demo.key.key = "private-replacement-key";
-  const changed = await page("set", { options: replacement, revision: fresh.manifest.revision });
+  replacement.providers.demo.models.model.headers["x-model-secret"] = "private-replacement-model";
+  const changed = await page("set", { options: replacement, revision: value.revision });
   assert.equal(changed.status, 200);
-  const beforeStale = received.length;
-  await assert.rejects(hooks.config!({}), /配置已更新/);
-  await assert.rejects(hooks.provider!.models(), /配置已更新/);
-  await assert.rejects(hooks.auth!.usage!(), /配置已更新/);
-  await assert.rejects(hooks.auth!.checkin!(), /配置已更新/);
-  assert.equal((await request(false)).status, 409);
-  assert.equal(received.length, beforeStale);
+  const changedValue = await changed.json();
+  assert.equal(changedValue.registrationChanged, false);
+  assert.equal((await connectService(service.port)).manifest.registrationRevision, fresh.manifest.registrationRevision);
+  await hooks.config!({});
+  await hooks.provider!.models();
+  const liveResponse = await request(false);
+  assert.equal(liveResponse.status, 200);
+  await liveResponse.json();
+  assert.equal(received.at(-1)!.authorization, "Bearer private-replacement-key");
+  assert.equal(received.at(-1)!.private, "private-replacement-model");
   liveStream!.end('event: response.completed\ndata: {"type":"response.completed","response":{"id":"accepted-old","status":"completed","output":[]}}\n\n');
   let remaining = "";
   const decoder = new TextDecoder();
@@ -172,13 +176,19 @@ test("independent service owns secrets, revision, streaming and restart identity
   assert.equal(nextResponse.status, 200);
   await nextResponse.json();
   assert.equal(received.at(-1)!.authorization, "Bearer private-replacement-key");
-  const stoppedRevision = fresh.manifest.revision;
+  Object.assign(replacement.providers.demo, { name: "Renamed" });
+  assert.equal((await (await page("set", { options: replacement, revision: changedValue.revision })).json()).registrationChanged, true);
+  await assert.rejects(hooks.config!({}), /供应商注册已变更/);
+  await assert.rejects(hooks.provider!.models(), /供应商注册已变更/);
+  await assert.rejects(hooks.auth!.usage!(), /供应商注册已变更/);
+  assert.equal((await request(false)).status, 409);
+  const stoppedRevision = fresh.manifest.registrationRevision;
   await service.close();
   service = undefined;
   await assert.rejects(fresh.request(new Request(origin + "/internal/providers/demo/registration")), /服务不可用/);
   service = await startService(serviceDirectory(), 0);
   const restarted = await connectService(service.port);
-  assert.notEqual(restarted.manifest.revision, stoppedRevision);
+  assert.notEqual(restarted.manifest.registrationRevision, stoppedRevision);
   assert.equal(restarted.manifest.slots[0]!.id, "demo");
   const stop = await restarted.request(new Request(restarted.origin + "/internal/stop", { method: "POST" }));
   assert.equal(stop.status, 202);

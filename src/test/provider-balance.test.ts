@@ -66,12 +66,12 @@ test("separate API key accounts receive isolated balance windows", async (t) => 
   assert.deepEqual(await hooks.auth.usage(authFor("key-2")), windowFor(15));
 });
 
-test("balance modes accept legacy booleans and omit usage when disabled", async (t) => {
+test("balance modes accept legacy booleans and return empty usage when disabled", async (t) => {
   let requests = 0;
   mockFetch(t, () => { requests++; throw new Error("Disabled balance must not fetch"); });
   for (const balance of [false, "none"]) {
     const hooks = await plugin(client, { providers: { billing: { ...base, balance } } });
-    assert.equal(hooks.auth.usage, undefined);
+    assert.deepEqual(await hooks.auth.usage(), { windows: [] });
     assert.deepEqual(await providerUsage({ ...base, balance }), { windows: [] });
   }
   assert.equal(requests, 0);
@@ -277,7 +277,7 @@ test("NewAPI never substitutes model keys for missing balance_key", async (t) =>
     { keys: ["model-a", { key: "model-b", balance_key: " " }], balance_key: "" }]) {
     const config = { ...base, balance: "newapi", key, headers: { "New-Api-User": "42" } };
     const hooks = await plugin(client, { providers: { billing: config } });
-    assert.equal(hooks.auth.usage, undefined);
+    assert.deepEqual(await hooks.auth.usage(), { windows: [] });
     assert.deepEqual(await providerUsage(config), { windows: [] });
   }
   assert.equal(calls, 0);
@@ -789,7 +789,7 @@ test("balance selection follows global, template and provider precedence in nati
     third: { ...base, id: "third", key: "disabled-key", templates: ["billing"], balance: "none" },
   } };
   const first = await plugin(client, options), second = await Provider02(client, options), third = await Provider03(client, options);
-  assert.equal(third.auth.usage, undefined);
+  assert.deepEqual(await third.auth.usage(), { windows: [] });
   assert.deepEqual(await first.auth.usage(), windowFor(7));
   assert.deepEqual(await second.auth.usage(), windowFor(9));
   assert.deepEqual(requests, [["/v1/usage", "Bearer configured-key"],

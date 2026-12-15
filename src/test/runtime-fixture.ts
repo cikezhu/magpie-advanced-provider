@@ -4,12 +4,12 @@ import { createHooks, type HostInput, type ProviderHooks } from "../lib/provider
 import { prepareRuntime, type ProviderOptions, type ProviderRuntime } from "../lib/provider-runtime.ts";
 import type { ServiceClient } from "../lib/service-contract.ts";
 
-const snapshots = new WeakMap<ProviderOptions, { options: ProviderOptions; revision: string; runtime: ProviderRuntime }>();
+const snapshots = new WeakMap<ProviderOptions, { options: ProviderOptions; revision: string; registrationRevision: string; runtime: ProviderRuntime }>();
 
 function snapshot(options: ProviderOptions) {
   let current = snapshots.get(options);
   if (!current) {
-    current = { options, revision: randomUUID(), runtime: prepareRuntime(options) };
+    current = { options, revision: randomUUID(), registrationRevision: randomUUID(), runtime: prepareRuntime(options) };
     snapshots.set(options, current);
   }
   return current;
@@ -26,7 +26,7 @@ export async function runtimeHooks(slot: number, input: HostInput, options: Prov
   const runtime = current.runtime;
   const state = { current } as Parameters<typeof handleServiceRequest>[1];
   const origin = "http://127.0.0.1:37461";
-  const manifest = { revision: state.current.revision, slots: runtime.slots };
+  const manifest = { registrationRevision: state.current.registrationRevision, slots: runtime.slots };
   const client: ServiceClient = {
     origin,
     manifest,

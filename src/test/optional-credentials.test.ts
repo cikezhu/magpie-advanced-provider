@@ -3,6 +3,7 @@ import test from "node:test";
 import plugin, { Provider02 } from "./runtime-fixture.ts";
 import { providerUsage } from "../lib/provider-balance.ts";
 import { providerSettings } from "../lib/provider-config.ts";
+import { prepareRuntime } from "../lib/provider-runtime.ts";
 
 const client = { client: { auth: { set: async () => {} } } };
 const code = { type: "code", source: 'return { outcome: "done" };' };
@@ -30,10 +31,10 @@ test("accounts without cred or balance_key fall back to the API key for balance"
   t.after(() => { globalThis.fetch = original; });
   const first = await plugin(client, options());
   assert.deepEqual(await Provider02(client, options()), {});
-  assert.equal(typeof first.auth.checkin, "function");
+  assert.ok(!Object.hasOwn(first.auth, "checkin"));
   assert.equal(typeof first.auth.usage, "function");
   const bare = async () => ({ type: "api", key: "advanced-provider:partial:key-2" });
-  assert.deepEqual(await first.auth.checkin(bare), { outcome: "ineligible", message: "此账号未配置签到凭据" });
+  assert.deepEqual(await prepareRuntime(options()).checkin("partial", "key-2"), { outcome: "ineligible", message: "此账号未配置签到凭据" });
   assert.deepEqual(await first.auth.usage(bare), { windows: [{ name: "余额", balance: 9, aside: true }] });
   assert.deepEqual(requests, [
     ["/v1/dashboard/billing/subscription", "Bearer without-credentials"],
@@ -53,7 +54,8 @@ test("a preset with an unconfigured account credential is valid but inactive", a
     models: { test: {} }, checkin: { type: "preset", preset: "xingchi" } };
   assert.doesNotThrow(() => providerSettings(config, config.id));
   const hooks = await plugin(client, { providers: { partial: config } });
-  assert.equal(hooks.auth.checkin, undefined);
+  assert.ok(!Object.hasOwn(hooks.auth, "checkin"));
+  assert.equal((await prepareRuntime({ providers: { partial: config } }).checkin("partial", "key-1")).outcome, "ineligible");
 });
 
 test("NewAPI without balance_key stays idle and never sends the API key to site APIs", async (t) => {
@@ -63,7 +65,7 @@ test("NewAPI without balance_key stays idle and never sends the API key to site 
   t.after(() => { globalThis.fetch = original; });
   const config = { id: "partial", baseURL: "https://partial.example/v1", key: "model-key", models: { test: {} }, balance: "newapi" };
   const hooks = await plugin(client, { providers: { partial: config } });
-  assert.equal(hooks.auth.usage, undefined);
+  assert.deepEqual(await hooks.auth.usage(), { windows: [] });
   assert.deepEqual(await providerUsage(config), { windows: [] });
   assert.equal(requests, 0);
 });

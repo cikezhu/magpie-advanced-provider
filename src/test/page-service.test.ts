@@ -199,6 +199,47 @@ test("login requests cap both declared and streamed JSON, and never echo a secre
   assert.ok(!JSON.stringify(result).includes("synthetic private error"));
 });
 
+test("manual checkin uses page authorization and current saved account credentials", async t => {
+  const { base, config, headers } = await fixture(t);
+  const initial = await (await config("get")).json();
+  const provider = { baseURL: "https://manual.example/v1", models: { m: {} }, checkinCron: "0 0 31 2 *",
+    checkin: { type: "code", source: 'return { outcome: "claimed", credit: 2, streak: 3, until: "2027-01-01", message: ctx.key + ":" + ctx.credential, secret: ctx.credential };' },
+    key: [{ id: "one", key: "private-key", cred: "private-cred" }, { id: "blank", key: "other", cred: " " },
+      { id: "pool", keys: [{ key: "member", cred: "member-credential" }] }] };
+  const saved = await (await config("set", { revision: initial.revision, options: { providers: {
+    manual: provider, disabled: { ...provider, enabled: false }, inactive: { ...provider, checkin: false },
+  } } })).json();
+  assert.equal(saved.registrationChanged, true);
+  const body = { revision: saved.revision, providerId: "manual", keyId: "one" };
+  const run = (value: unknown = body, overrides = {}) => fetch(base + "api/checkin/run", {
+    method: "POST", headers: { ...headers, ...overrides }, body: JSON.stringify(value),
+  });
+  assert.equal((await run(body, { "X-Page-Token": "service-token-fixture" })).status, 403);
+  assert.equal((await run(body, { Origin: "https://hostile.example" })).status, 403);
+  assert.equal((await run(body, { "Content-Type": "text/plain" })).status, 415);
+  assert.equal((await fetch(base + "api/checkin/run", { headers })).status, 405);
+  for (const value of [{ ...body, extra: true }, { ...body, keyId: "" }, { ...body, providerId: " " }, { revision: saved.revision }, []])
+    assert.equal((await run(value)).status, 400);
+  assert.equal((await run({ ...body, revision: initial.revision })).status, 409);
+  assert.equal((await run({ ...body, providerId: "missing" })).status, 404);
+  assert.equal((await run({ ...body, keyId: "missing" })).status, 404);
+  for (const providerId of ["disabled", "inactive"]) assert.equal((await run({ ...body, providerId })).status, 422);
+  for (const keyId of ["blank", "pool"]) assert.equal((await run({ ...body, keyId })).status, 422);
+  const preflight = await fetch(base + "api/checkin/run", { method: "OPTIONS", headers: {
+    Origin: "null", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type, x-page-token",
+  } });
+  assert.equal(preflight.status, 204);
+  const response = await run();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), { outcome: "claimed", credit: 2, streak: 3, until: "2027-01-01T00:00:00.000Z", message: "[REDACTED]:[REDACTED]" });
+  provider.checkin.source = 'throw new Error("private-cred private-key");';
+  const failedSave = await (await config("set", { revision: saved.revision, options: { providers: { manual: provider } } })).json();
+  const failed = await run({ ...body, revision: failedSave.revision });
+  assert.equal(failed.status, 200);
+  assert.deepEqual(await failed.json(), { outcome: "failed", message: "签到执行失败，请检查签到代码或上游服务" });
+});
+
 test("private config endpoints enforce page authorization, revision conflicts and saved Telegram bindings", async t => {
   const { base, api, config, headers } = await fixture(t);
   const initialResponse = await config("get");
@@ -234,7 +275,8 @@ test("private config endpoints enforce page authorization, revision conflicts an
   assert.deepEqual(saved.options, { providers: {} });
   assert.notEqual(saved.revision, initial.revision);
   assert.deepEqual(await saves.find(response => response.status === 409).json(), { error: "配置已被修改，请复制草稿后刷新页面" });
-  assert.deepEqual(await (await config("get")).json(), saved);
+  assert.equal(saved.registrationChanged, false);
+  assert.deepEqual(await (await config("get")).json(), { options: saved.options, revision: saved.revision });
   assert.equal((await api("status")).status, 403);
 });
 

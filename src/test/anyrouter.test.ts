@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import plugin from "./runtime-fixture.ts";
+import { prepareRuntime } from "../lib/provider-runtime.ts";
 
 const cred = (username: string) => JSON.stringify({ username, secret: "fixture-\"secret" });
 const provider = { baseURL: "https://anyrouter.top/", protocol: "anthropic",
@@ -47,12 +48,12 @@ test("AnyRouter registers and selects balance and check-in credentials independe
   const loginOnly = { key: "login-only", cred: cred("alice"), balance_key: " " };
   const tokenOnly = { key: "token-only", balance_key: "system-b" };
   const checkin = await plugin({}, options({ key: loginOnly }));
-  assert.equal(checkin.auth.usage, undefined);
+  assert.deepEqual(await checkin.auth.usage(), { windows: [] });
   const balance = await plugin({}, options({ key: tokenOnly }));
-  assert.equal(balance.auth.checkin, undefined);
+  assert.ok(!Object.hasOwn(balance.auth, "checkin"));
   const { auth } = await plugin({}, options({ key: [loginOnly, tokenOnly] }));
   assert.deepEqual(await auth.usage(), { windows: [] });
-  assert.equal((await auth.checkin(async () => ({ key: "advanced-provider:anyrouter:key-2" }))).outcome, "ineligible");
+  assert.equal((await prepareRuntime(options({ key: [loginOnly, tokenOnly] })).checkin("anyrouter", "key-2")).outcome, "ineligible");
   assert.equal(calls.length, 0);
 });
 
@@ -63,7 +64,7 @@ test("AnyRouter pairs each system token with a fresh cookie and only reads user/
     key: [provider.key, { keys: ["b", "c"], balance_key: "system-b" }] });
   const { auth } = await plugin({}, config);
   assert.equal(calls.length, 0);
-  assert.equal(auth.checkin, undefined);
+  assert.ok(!Object.hasOwn(auth, "checkin"));
   assert.deepEqual(await Promise.all([auth.usage(), auth.usage(async () => ({ key: "advanced-provider:anyrouter:key-2" }))]),
     [1.25, -0.5].map((balance) => ({ windows: [{ name: "余额", balance, aside: true }] })));
   assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/", "/api/user/self", "/api/user/self"]);
@@ -81,8 +82,8 @@ test("AnyRouter pairs each system token with a fresh cookie and only reads user/
 
 test("AnyRouter rejects a wallet for a different user", async (t) => {
   panel(t, () => ok({ id: 77, quota: 100000 }));
-  const hooks = await plugin({}, options());
-  const result = await hooks.auth.usage();
+  const hooks = prepareRuntime(options());
+  const result = await hooks.usage("anyrouter", "key-1");
   assert.deepEqual(result.windows, []);
   assert.match(result.error, /user_id/);
 });
@@ -90,8 +91,8 @@ test("AnyRouter rejects a wallet for a different user", async (t) => {
 test("AnyRouter checks today before claiming once and converts the actual award", async (t) => {
   const calls = panel(t, (path, { method }) => path === "/api/status" ? ok(status) : path.endsWith("/login") ? login()
     : method === "GET" ? state(false) : ok({ quota_awarded: 250000 }));
-  const hooks = await plugin({}, options({ balance: false, headers: { cookie: "unrelated", authorization: "unrelated" } }));
-  const [a, b] = await Promise.all([hooks.auth.checkin(), hooks.auth.checkin()]);
+  const hooks = prepareRuntime(options({ balance: false, headers: { cookie: "unrelated", authorization: "unrelated" } }));
+  const [a, b] = await Promise.all([hooks.checkin("anyrouter", "key-1"), hooks.checkin("anyrouter", "key-1")]);
   assert.deepEqual(a, b);
   assert.equal(a.outcome, "claimed");
   assert.equal(a.credit, 1.25);
@@ -110,9 +111,9 @@ test("AnyRouter checks today before claiming once and converts the actual award"
 
 test("AnyRouter withholds account credentials and API keys when the homepage challenge is invalid", async (t) => {
   const calls = panel(t, () => assert.fail(), () => "<script>var arg1 = 'private';</script>");
-  const hooks = await plugin({}, options());
-  assert.equal((await hooks.auth.checkin()).outcome, "captcha");
-  const result = await hooks.auth.usage();
+  const hooks = prepareRuntime(options());
+  assert.equal((await hooks.checkin("anyrouter", "key-1")).outcome, "captcha");
+  const result = await hooks.usage("anyrouter", "key-1");
   assert.deepEqual(result.windows, []);
   assert.doesNotMatch(result.error, /private|fixture/);
   assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/"]);
@@ -126,11 +127,11 @@ test("AnyRouter withholds account credentials and API keys when the homepage cha
 test("AnyRouter stops before login on verification, disabled features or invalid units", async (t) => {
   let flags: Partial<typeof status>;
   const calls = panel(t, () => ok({ ...status, ...flags }));
-  const hooks = await plugin({}, options());
+  const hooks = prepareRuntime(options());
   for (const [changes, outcome] of [[{ turnstile_check: true }, "captcha"], [{ password_login_encryption_enabled: true }, "ineligible"],
     [{ password_login_enabled: false }, "ineligible"], [{ checkin_enabled: false }, "inactive"], [{ quota_per_unit: 0 }, "failed"]] as const) {
     flags = changes;
-    assert.equal((await hooks.auth.checkin()).outcome, outcome);
+    assert.equal((await hooks.checkin("anyrouter", "key-1")).outcome, outcome);
   }
   assert.ok(calls.every((r) => ["/", "/api/status"].includes(r.url.pathname)));
 });
@@ -143,13 +144,13 @@ test("AnyRouter never resubmits uncertain results or exposes response bodies", a
     if (method === "GET") return today;
     throw new Error("private");
   });
-  const hooks = await plugin({}, options());
+  const hooks = prepareRuntime(options());
   for (const [session, checkin, outcome, posts] of [
     [{ success: false, message: "private" }, null, "failed", 0], [ok({ challenge: "private" }), null, "ineligible", 0],
     [login(), state(true), "done", 0], [login(), state("false"), "failed", 0], [login(), state(false), "failed", 1],
   ]) {
     auth = session; today = checkin; calls.length = 0;
-    const result = await hooks.auth.checkin();
+    const result = await hooks.checkin("anyrouter", "key-1");
     assert.equal(result.outcome, outcome);
     assert.doesNotMatch(JSON.stringify(result), /private|fixture|panel-42/);
     assert.equal(calls.filter((r) => r.url.pathname === "/api/user/checkin" && r.method === "POST").length, posts);
@@ -158,9 +159,9 @@ test("AnyRouter never resubmits uncertain results or exposes response bodies", a
 
 test("AnyRouter never falls back to login or model billing on additional verification", async (t) => {
   const calls = panel(t, () => new Response("private", { headers: { "content-type": "text/html; charset=utf-8" } }));
-  const hooks = await plugin({}, options());
-  assert.equal((await hooks.auth.checkin()).outcome, "captcha");
-  const unavailable = await hooks.auth.usage();
+  const hooks = prepareRuntime(options());
+  assert.equal((await hooks.checkin("anyrouter", "key-1")).outcome, "captcha");
+  const unavailable = await hooks.usage("anyrouter", "key-1");
   assert.deepEqual(unavailable.windows, []);
   assert.doesNotMatch(unavailable.error, /private|fixture|system-a|model-key/);
   assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/api/status", "/", "/api/user/self"]);
@@ -169,9 +170,9 @@ test("AnyRouter never falls back to login or model billing on additional verific
 test("AnyRouter pools only query distinct explicit system credentials", async (t) => {
   const calls = panel(t, (_, { headers }) => headers.get("authorization") === "system-a" ? ok({ quota: 500000 })
     : Response.json({ message: "无权进行此操作，未提供 New-Api-User" }, { status: 401 }));
-  const hooks = await plugin({}, options({ key: { keys: [provider.key, { key: "duplicate", balance_key: provider.key.balance_key },
+  const hooks = prepareRuntime(options({ key: { keys: [provider.key, { key: "duplicate", balance_key: provider.key.balance_key },
     "no-token", { key: "other", balance_key: "system-b" }] } }));
-  assert.deepEqual(await hooks.auth.usage(), {
+  assert.deepEqual(await hooks.usage("anyrouter", "key-1"), {
     windows: [{ name: "余额（部分）", balance: 1, aside: true }], error: "余额查询部分成功（1/2）",
   });
   assert.deepEqual(calls.filter(({ url }) => url.pathname !== "/").map(({ headers }) => headers.get("authorization")).sort(), ["system-a", "system-b"]);
@@ -179,8 +180,8 @@ test("AnyRouter pools only query distinct explicit system credentials", async (t
 
 test("AnyRouter cancels pending HTTP requests at the configured deadline", async (t) => {
   const calls = panel(t, (_, { signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))));
-  const hooks = await plugin({}, options({ checkin: { ...provider.checkin, timeoutMs: 100 } }));
-  const result = await hooks.auth.checkin();
+  const hooks = prepareRuntime(options({ checkin: { ...provider.checkin, timeoutMs: 100 } }));
+  const result = await hooks.checkin("anyrouter", "key-1");
   assert.equal(result.outcome, "failed");
   assert.match(result.message, /超时/);
   assert.equal(calls.length, 2);

@@ -15,8 +15,9 @@ import { pageAssets as assets } from "./service-contract.ts";
 import { ensurePrivateDirectory } from "./private-files.ts";
 import { PrivateWriteError, SessionLocks, writePrivateFile } from "./session-store.ts";
 import { BODY_LIMIT, headersFrom } from "./session-http.ts";
-import type { ProviderOptions } from "./provider-runtime.ts";
+import { configurations, type ProviderOptions } from "./provider-runtime.ts";
 import { LoginError, TelegramLogins } from "./telegram/login.ts";
+import { hasCheckinCredential, providerAccounts } from "./provider-config.ts";
 
 const endpoints = /^\/api\/telegram\/(status|start|poll|password|cancel|forget)$/;
 const configEndpoints: Record<string, true> = { "/api/config/get": true, "/api/config/set": true };
@@ -84,6 +85,24 @@ async function configRequest(req: IncomingMessage, res: ServerResponse, state: S
     }
     fail(res, 500, "私有配置保存失败");
   }
+}
+
+async function checkinRequest(req: IncomingMessage, res: ServerResponse, state: ServiceState) {
+  const body = await readJson(req, res, maxLoginBody);
+  if (!body) return;
+  const { revision, providerId, keyId } = body;
+  if (Object.keys(body).length !== 3 || typeof revision !== "string" || typeof providerId !== "string" || !providerId.trim()
+    || typeof keyId !== "string" || !keyId.trim()) return fail(res, 400);
+  const current = state.current;
+  if (revision !== current.revision) return fail(res, 409, "配置已被修改，请刷新页面后签到");
+  const provider = configurations(current.options).find((entry) => entry.id === providerId);
+  if (!provider) return fail(res, 404, "供应商不存在");
+  if (provider.enabled === false || !provider.checkin) return fail(res, 422, "供应商未启用签到");
+  const account = providerAccounts(provider, providerId).find((entry) => entry.keyId === keyId);
+  if (!account) return fail(res, 404, "账号不存在");
+  if (!hasCheckinCredential(account.config)) return fail(res, 422, "此账号未配置签到凭据");
+  try { json(res, 200, await current.runtime.checkin(providerId, keyId)); }
+  catch { fail(res, 502, "签到执行失败，请检查签到代码或上游服务"); }
 }
 
 // The boot page is static. The editor's classic scripts are served directly from TS sources.
@@ -157,7 +176,7 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
         });
         const response = await handleServiceRequest(request, state);
         const outgoing = headersFrom(response.headers);
-        for (const name of ["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-authenticate", "proxy-authorization", "trailer", "te", "x-service-token", "x-service-revision", "x-advanced-provider-model"]) outgoing.delete(name);
+        for (const name of ["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-authenticate", "proxy-authorization", "trailer", "te", "x-service-token", "x-service-registration", "x-advanced-provider-model"]) outgoing.delete(name);
         outgoing.set("cache-control", "no-store");
         if (response.status >= 400 && !req.complete) {
           outgoing.set("connection", "close");
@@ -172,7 +191,8 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
 
       const endpoint = endpoints.exec(path);
       const isConfig = Object.hasOwn(configEndpoints, path);
-      if (endpoint || isConfig) {
+      const isCheckin = path === "/api/checkin/run";
+      if (endpoint || isConfig || isCheckin) {
         const sandbox = req.headers.origin === "null";
         if (!sandbox && req.headers.origin !== origin) return fail(res, 403, "来源无效");
         if (sandbox) res.setHeader("Access-Control-Allow-Origin", "null");
@@ -185,6 +205,7 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
         if (req.method !== "POST") return fail(res, 405);
         if (req.headers["x-page-token"] !== token) return fail(res, 403, "配置页已失效，请刷新页面");
         if (isConfig) return await configRequest(req, res, state, path.endsWith("/get") ? "get" : "set");
+        if (isCheckin) return await checkinRequest(req, res, state);
         return await loginRequest(req, res, logins, endpoint![1]);
       }
       if (path.includes("?")) return fail(res, 400);

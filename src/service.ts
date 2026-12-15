@@ -46,7 +46,7 @@ async function stopService(directory: string) {
   try {
     const health = await localRequest(connection.port, "/internal/health", "GET");
     const identity = JSON.parse(health.body);
-    if (health.status !== 200 || identity.service !== "advanced-provider" || identity.version !== 1) throw new Error("服务身份无效");
+    if (health.status !== 200 || identity.service !== "advanced-provider" || identity.version !== 2) throw new Error("服务身份无效");
     const response = await localRequest(connection.port, "/internal/stop", "POST", connection.token);
     if (response.status !== 202) throw new Error("服务未运行");
   } catch { throw new Error("服务未运行"); }
