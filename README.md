@@ -261,6 +261,8 @@ Keyruo 和自定义签到可使用个人 Telegram 账号。所有账号共用一
 2. 保存配置并重新加载插件。若页面已失效，请从 Magpie 重开。点击「扫码登录」，用手机 Telegram → 设置 → 设备 → 连接桌面设备扫描，按需输入两步验证密码。每轮限时 180 秒；失败后重新扫码。「本机已保存」只表示本机有会话，实际使用时才联网验证。
 3. 在供应商的单个账号或密钥池外层选择账号。Keyruo 用 `telegramAccount: "personal"` 引用账号，`cred` 保留给网页 refresh token。`code`、`module`、`upload` 按去除首尾空白的 `cred` 精确匹配账号 ID；池内 `keys[j].cred` 不参与。未匹配时不默认选取首个账号。其他预设不使用 Telegram。
 
+扫码登录和 Telegram 签到自动使用 Magpie 传给插件的全局代理（HTTP、HTTPS 或 SOCKS5）。请在 Magpie 的全局代理设置中配置，而非插件下载代理 `pluginProxy`。宿主未提供代理时直连；代理配置无效或连接失败时不会改为直连。
+
 **请保护宿主及访问链路。** API Hash 在配置和 JSON 源码中可见。远程明文 HTTP 会暴露配置、二维码及两步验证密码，请仅在可信网络使用并优先启用 HTTPS。只在自己控制的宿主扫码。登录会话以明文私有文件保存在宿主的 `$XDG_STATE_HOME/magpie-autocompact/_telegram/`（默认 `~/.local/state/magpie-autocompact/_telegram/`），独立于供应商 `stateDir`。迁移机器后重新扫码，勿将会话或密码写入配置。
 
 会话按应用凭据与账号 ID 的组合隔离。改名、删除或更换应用只切断引用，恢复原组合可复用会话；请自行更新对应的 `telegramAccount` 或自定义签到的 `cred`。如需删除文件，先点击「清除本机登录」。要撤销远端授权，请在 Telegram 的设备管理中终止会话。

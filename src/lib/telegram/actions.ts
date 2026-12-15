@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Api, TelegramClient } from "teleproto";
 import type { TelegramActions, TelegramMessage, TelegramPeer } from "../checkin/types.js";
-import { createClient, type TelegramBinding } from "./client.js";
+import { createClient, TelegramProxyError, type TelegramBinding } from "./client.js";
 import { TelegramSessions } from "./session.js";
 
 const loginRequired = "请在 Telegram Accounts 重新扫码登录";
@@ -51,7 +51,9 @@ export function withTelegram<T>(binding: TelegramBinding, signal: AbortSignal, s
       active();
       if (!saved) throw failure(loginRequired);
       secrets.push(saved.session);
-      const created = await factory(binding, saved.session).catch(() => { throw failure(loginRequired); });
+      const created = await factory(binding, saved.session).catch(error => {
+        throw failure(error instanceof TelegramProxyError ? error.message : loginRequired);
+      });
       // The dynamic import may finish after the script or its deadline.
       if (finished.signal.aborted || signal.aborted) {
         await destroy(created);

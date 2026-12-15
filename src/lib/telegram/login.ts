@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { TelegramClient } from "teleproto";
-import { createClient, type TelegramBinding } from "./client.js";
+import { createClient, TelegramProxyError, type TelegramBinding } from "./client.js";
 import { TelegramSessions } from "./session.js";
 
 export class LoginError extends Error {
@@ -203,8 +203,8 @@ export class TelegramLogins {
         await this.sessions.save(account.binding, saved);
         this.finish(login, { state: "saved" });
       });
-    } catch {
-      this.finish(login, { state: "failed", error: "Telegram 登录失败，请重新扫码" });
+    } catch (error) {
+      this.finish(login, { state: "failed", error: error instanceof TelegramProxyError ? error.message : "Telegram 登录失败，请重新扫码" });
     }
   }
 

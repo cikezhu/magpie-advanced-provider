@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -65,6 +67,39 @@ test("real SDK construction is silent and leaves the empty client disconnected",
     assert.equal(client.logger.logLevel, "none");
   } finally { await client.destroy(); }
   assert.deepEqual(logs, []);
+});
+
+test("login uses Magpie's authenticated tunnel and never exposes invalid proxy credentials", async t => {
+  const previous = process.env.MAGPIE_ALL_PROXY;
+  const proxy = createServer();
+  t.after(() => {
+    if (previous === undefined) delete process.env.MAGPIE_ALL_PROXY;
+    else process.env.MAGPIE_ALL_PROXY = previous;
+    proxy.close();
+  });
+  const requests: unknown[] = [];
+  proxy.on("connect", (req, socket) => {
+    requests.push([req.url, req.headers["proxy-authorization"]]);
+    socket.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+  });
+  await once(proxy.listen(0, "127.0.0.1"), "listening");
+  const address = proxy.address();
+  assert.ok(address && typeof address === "object");
+  const { logins, settled } = await fixture(t, async (binding, initial) => {
+    const client = await createClient(binding, initial);
+    client.session.setDC(2, "127.0.0.1", 443);
+    return client;
+  });
+  process.env.MAGPIE_ALL_PROXY = `http://a%40b:private%3Apass@127.0.0.1:${address.port}`;
+  const first = logins.start(personal);
+  await settled();
+  assert.deepEqual(requests, [["127.0.0.1:443", `Basic ${Buffer.from("a@b:private:pass").toString("base64")}`]]);
+  assert.equal(logins.poll(first.flowId).state, "failed");
+
+  process.env.MAGPIE_ALL_PROXY = "http://user:private@invalid:port";
+  const second = logins.start(personal);
+  await settled();
+  assert.deepEqual(logins.poll(second.flowId), { state: "failed", error: "请检查 Magpie 的代理设置" });
 });
 
 test("QR refresh, expiration, one-use password and successful replacement reveal only public progress", async (t) => {
