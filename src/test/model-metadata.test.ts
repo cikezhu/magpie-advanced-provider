@@ -4,7 +4,6 @@ import type { HostConfig } from "../lib/provider-plugin.ts";
 import { createCatalogLoader, enrichModels } from "../lib/model-metadata.ts";
 import { modelMap, PROTOCOLS } from "../lib/provider-config.ts";
 import plugin from "./runtime-fixture.ts";
-import { clearFaviconCache } from "../lib/provider-runtime.ts";
 
 const source = { id: "reasoner", name: "Reasoner", api: "openai-responses", provider: "openai",
   baseUrl: "https://api.openai.com/v1", reasoning: true, input: ["text", "image"],
@@ -77,7 +76,6 @@ test("catalog failures degrade to defaults and retry after the short failure cac
 });
 
 test("array and discovered models expose the same native metadata while object configuration stays explicit", async (t) => {
-  clearFaviconCache(); // Clear cache before test
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
   let publicCalls = 0, upstreamCalls = 0;
@@ -85,10 +83,6 @@ test("array and discovered models expose the same native metadata while object c
     const urlStr = String(url);
     if (urlStr === "https://pi.dev/api/models") {
       publicCalls++; assert.equal(init.headers, undefined); return Response.json(catalog);
-    }
-    // Ignore public favicon and homepage requests in upstream call count.
-    if (init.credentials === "omit") {
-      return new Response(null, { status: 404 });
     }
     upstreamCalls++; assert.equal(init.headers.get("authorization") ?? init.headers.get("x-api-key"), init.headers.has("authorization") ? "Bearer provider-key" : "provider-key");
     return Response.json({ data: [{ id: "reasoner" }, { id: "unknown" }] });

@@ -183,6 +183,17 @@ fieldset.chips legend { padding: 0 4px; font-size: 12px; font-weight: 600; }
 .card.collapsible > summary .card-desc { margin-bottom: 0; }
 .card.collapsible[open] > summary .card-desc { margin-bottom: 14px; }
 .card.collapsible > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+details.card.collapsible:not([open]) { padding-block: 14px; }
+details.card.collapsible:not([open]) > .card-desc { display: none; }
+
+.model.collapsible { position: relative; cursor: default; }
+.model.collapsible > summary.model-summary { display: flex; align-items: center; gap: 12px; padding-right: 40px; list-style: none; cursor: pointer; opacity: 1; }
+.model.collapsible > summary.model-summary::-webkit-details-marker { display: none; }
+.model-summary-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+.model-summary-title::after { content: "▸"; margin-left: 8px; font-size: 12px; opacity: .55; font-weight: 400; }
+.model.collapsible[open] > summary.model-summary .model-summary-title::after { content: "▾"; }
+.model.collapsible > summary.model-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
+.model-remove { position: absolute; top: 10px; right: 10px; }
 
 .jump { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
 .chip-link { padding: 3px 11px; border: 1px solid var(--line); border-radius: 999px; color: inherit; background: transparent; font-size: 12px; font-weight: 500; }

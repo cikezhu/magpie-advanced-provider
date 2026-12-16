@@ -372,6 +372,7 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
     declare hidden?: boolean;
     declare disabled?: boolean;
     declare selected?: boolean;
+    declare open?: boolean;
     declare parentElement?: Element;
     declare value?: string | number;
     declare type?: string;
@@ -440,7 +441,13 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
   await runInNewContext(app, sandbox);
   assert.doesNotMatch(roots.status.textContent, /初始化失败/);
   const all = (root = roots.main): Element[] => [root, ...root.children.flatMap((child) => all(child))];
-  const byLabel = (label: string) => all().find((el) => el.attrs["aria-label"] === label);
+  const byLabel = (label: string) => {
+    for (const card of all()) if (card.tag === "details" && card.className.includes("model collapsible") && !card.open && label.startsWith(`${card.children[0]?.children[0]?.textContent} `)) {
+      card.open = true;
+      card.fire("toggle");
+    }
+    return all().find((el) => el.attrs["aria-label"] === label);
+  };
   const field = (label: string) => all().find((el) => el.children[0]?.className === "field-head" && el.children[0].children[0]?.textContent === label);
   const nav = (name: string) => all(roots.sidebar).find((el) => el.tag === "button" && el.children.some((child) => child.className === "nav-label" && child.textContent === name));
   const json = (): TestOptions => { nav("JSON 源码").fire("click"); return JSON.parse(all().find((el) => el.attrs.id === "json").value as string); };
@@ -543,30 +550,35 @@ test("三级签到调度错误定位到原字段，未使用模板和 JSON 保�
   assert.equal(await serverAccepts(disabled), true);
 });
 
-test("全局和模板显示完整公共配置并正确呈现继承值", async () => {
+test("全局和模板显示公共配置并正确呈现继承值，供应商保留专属字段", async () => {
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
     global: { baseURL: "https://global.example/v1", maxMessages: 80, diagnostics: true, compactionTargetRatio: 0.7,
       responses: { enabled: false, timeoutMs: 9000 } },
     templates: { t: { maxMessages: 40 } },
   }));
-  const checkFields = () => {
-    for (const label of ["启用", "显示名称", "上游协议", "图标 URL / 路径", "Base URL", "API key / 账号池", "模型列表", "消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
-      assert.ok(page.field(label), `${label} 字段应出现在完整表单中`);
+  const checkFields = (provider: boolean) => {
+    for (const label of ["上游协议", "消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
+      assert.ok(page.field(label), `${label} 字段应出现`);
     }
+    for (const label of ["启用", "显示名称", "Base URL", "API key / 账号池", "模型列表"]) {
+      assert.equal(!!page.field(label), provider, `${label} 字段仅属于供应商表单`);
+    }
+    assert.equal(page.field("图标 URL / 路径"), undefined, "供应商图标字段已移除");
   };
   page.nav("全局设置").fire("click");
-  checkFields();
-  assert.equal(page.byLabel("Base URL"), undefined, "Base URL 使用自定义列表控件");
+  checkFields(false);
   assert.equal(page.field("消息数上限").children.find((el) => el.tag === "input").value, 80);
   page.nav("t").fire("click");
-  checkFields();
+  checkFields(false);
   assert.equal(page.field("消息数上限").children.find((el) => el.tag === "input").value, 40);
   assert.equal(page.field("压缩目标比例").children.find((el) => el.tag === "input").attrs.placeholder, "继承：0.7");
   const selected = (label: string) => page.all(page.field(label)).find((el) => el.tag === "select").children.find((option) => option.selected);
+  assert.ok(page.all().filter((el) => el.tag === "details" && el.className === "card collapsible").length >= 7, "全局设置每张卡片可折叠");
   assert.equal(selected("诊断日志").textContent, "继承（开启）");
   assert.equal(selected("启用原生压缩").textContent, "继承（关闭）");
   assert.equal(page.field("单次尝试超时（ms）").children.find((el) => el.tag === "input").attrs.placeholder, "继承：9000");
   page.nav("main").fire("click");
+  checkFields(true);
   assert.equal(page.field("消息数上限").children.find((el) => el.tag === "input").attrs.placeholder, "继承：40", "供应商解析到所引用模板的有效继承值");
   assert.equal(page.field("压缩目标比例").children.find((el) => el.tag === "input").attrs.placeholder, "继承：0.7", "供应商同时继承全局未被模板覆盖的字段");
 });
@@ -873,10 +885,13 @@ const clickButton = (page: Awaited<ReturnType<typeof loadPage>>, text: string) =
 test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON 往返不改 cred", async () => {
   const options = wrap({ ...base, key: { key: "k", cred: "personal" } }, { templates: { t: {} } });
   const page = await loadPage(options);
-  assert.equal(page.field("应用凭据与账号"), undefined);
+  assert.ok(page.nav("Telegram Accounts"));
+  assert.equal(page.field("应用凭据与账号"), undefined, "全局设置页不再包含 Telegram Accounts");
   page.nav("t").fire("click");
   assert.equal(page.field("应用凭据与账号"), undefined);
-  page.nav("全局设置").fire("click");
+  page.nav("Telegram Accounts").fire("click");
+  assert.ok(page.field("应用凭据与账号"));
+  assert.equal(page.byLabel("API ID"), undefined);
   clickButton(page, "添加 Telegram 账号");
   assert.match(page.roots.main.textContent, /请先保存配置/);
   assert.equal(page.all().find((el) => el.tag === "button" && el.textContent === "扫码登录").disabled, true);
@@ -894,7 +909,7 @@ test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON
   assert.deepEqual(page.json(), expected);
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved(), expected);
-  page.nav("全局设置").fire("click");
+  page.nav("Telegram Accounts").fire("click");
   page.byLabel("Telegram 账号 1 ID").fire("input", "renamed");
   await page.roots.revert.fire("click");
   assert.equal(page.byLabel("Telegram 账号 1 ID").value, "personal");
@@ -1123,11 +1138,11 @@ test("Telegram 非法 JSON 结构可见且不重写，经明确重置后才可�
   page.byLabel("JSON 源码").fire("input", JSON.stringify(invalid));
   await page.roots.save.fire("click");
   assert.equal(page.saved(), undefined);
-  page.nav("全局设置").fire("click");
+  page.nav("Telegram Accounts").fire("click");
   assert.match(page.field("应用凭据与账号").textContent, /配置结构无效/);
   assert.doesNotMatch(page.roots.main.textContent, /sensitive/);
   assert.deepEqual(page.json(), invalid);
-  page.nav("全局设置").fire("click");
+  page.nav("Telegram Accounts").fire("click");
   page.field("应用凭据与账号").children[0].children.find((el) => el.tag === "button").fire("click");
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved(), { providers: {}, global: { maxMessages: 5 } });
@@ -1159,6 +1174,7 @@ test("扫码图片过期即隐藏，轮询保留密码输入，提交立即清�
       throw new Error("unexpected request");
     },
   });
+  page.nav("Telegram Accounts").fire("click");
   await nextTurn();
   assert.match(page.roots.main.textContent, /当前连接未加密/);
   await clickButton(page, "扫码登录");
@@ -1203,6 +1219,7 @@ test("宿主隐藏配置页或编辑表单时取消迟到的扫码任务，不�
       throw new Error("unexpected request");
     },
   });
+  page.nav("Telegram Accounts").fire("click");
   await nextTurn();
   const pending = clickButton(page, "重新扫码");
   events["magpie-hide"]();
@@ -1318,25 +1335,28 @@ test("表单添加删除账号和池密钥，空密钥阻止保存", async () =>
   assert.deepEqual(page.saved().providers.main.key, [{ keys: ["pool-two"] }, "last"]);
 });
 
-test("账号继承复制与重置连同余额字符串隔离全局、模板和供应商", async () => {
+test("账号与密钥仅在供应商显示，继承复制与重置隔离全局账号", async () => {
   const globalKey = { key: "global", cred: "global-cred", balance_key: JSON.stringify({ key: "global-balance", user_id: 42, extra: "keep" }) };
   const page = await loadPage(wrap({ baseURL: base.baseURL, templates: ["t"] }, { global: { key: globalKey }, templates: { t: {} } }));
-  for (const name of ["t", "main"]) {
+  for (const name of ["全局设置", "t"]) {
     page.nav(name).fire("click");
-    assert.equal(page.field("余额查询密钥"), undefined);
-    assert.equal(page.byLabel("账号 1 API key"), undefined);
-    clickButton(page, "复制继承的账号配置");
-    page.byLabel("账号 1 API key").fire("input", `${name}-key`);
-    page.byLabel("账号 1 balance_key").fire("input", `${name}-balance`);
-    await page.roots.save.fire("click");
-    const layer = name === "t" ? page.saved().templates.t : page.saved().providers.main;
-    assert.deepEqual(layer.key, { key: `${name}-key`, cred: "global-cred", balance_key: JSON.stringify({ key: `${name}-balance`, user_id: 42, extra: "keep" }) });
-    assert.equal(Object.hasOwn(layer, "balance_key"), false);
-    page.field("API key / 账号池").children[0].children.find((el) => el.tag === "button").fire("click");
-    await page.roots.save.fire("click");
-    assert.equal(Object.hasOwn(name === "t" ? page.saved().templates.t : page.saved().providers.main, "key"), false);
-    assert.deepEqual(page.saved().global.key, globalKey);
+    assert.equal(page.field("账号与密钥"), undefined);
+    assert.equal(page.field("API key / 账号池"), undefined);
   }
+  page.nav("main").fire("click");
+  assert.equal(page.field("余额查询密钥"), undefined);
+  assert.equal(page.byLabel("账号 1 API key"), undefined);
+  clickButton(page, "复制继承的账号配置");
+  page.byLabel("账号 1 API key").fire("input", "main-key");
+  page.byLabel("账号 1 balance_key").fire("input", "main-balance");
+  await page.roots.save.fire("click");
+  const layer = page.saved().providers.main;
+  assert.deepEqual(layer.key, { key: "main-key", cred: "global-cred", balance_key: JSON.stringify({ key: "main-balance", user_id: 42, extra: "keep" }) });
+  assert.equal(Object.hasOwn(layer, "balance_key"), false);
+  page.field("API key / 账号池").children[0].children.find((el) => el.tag === "button").fire("click");
+  await page.roots.save.fire("click");
+  assert.equal(Object.hasOwn(page.saved().providers.main, "key"), false);
+  assert.deepEqual(page.saved().global.key, globalKey);
 });
 
 test("余额字符串未编辑逐字保存，编辑 JSON 令牌与 ID 保留元数据", async () => {
@@ -1723,7 +1743,7 @@ test("接管配置校验、顺序规则和派生模型与运行时一致", async
   assert.equal(await serverAccepts(reserved), false);
 });
 
-test("路由管理页仅在接管启用时显示，按钮可重排并写回草稿", async () => {
+test("路由管理页始终显示，顶部开关启用接管并写回草稿", async () => {
   const modelOptions: TestOptions = {
     global: { takeoverRouting: { enabled: true, order: ["a", "b"], metadata: { coder: { protocol: "chat", name: "Coder" } } } },
     providers: {
@@ -1731,26 +1751,40 @@ test("路由管理页仅在接管启用时显示，按钮可重排并写回草�
       b: { name: "乙", protocol: "anthropic", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } } },
     },
   };
-  const page = await loadPage(modelOptions, { fetch: async (url: string) => {
+  const runtime: PageObject = { fetch: async (url: string) => {
     if (url === "api/takeover/catalog") return Response.json({ models: { coder: { providers: ["a", "b"], protocols: ["responses", "anthropic"], protocol: "chat" } } });
     throw new Error(`unexpected ${url}`);
-  } });
+  } };
+  const page = await loadPage(modelOptions, runtime);
   assert.ok(page.nav("路由管理"));
   page.nav("路由管理").fire("click");
   assert.match(page.roots.main.textContent, /路由优先级/);
   assert.match(page.roots.main.textContent, /由 b → a 提供|由 a → b 提供|对外协议/);
+  const toggle = page.byLabel("启用接管路由");
+  assert.ok(toggle);
+  assert.equal(toggle.children.find((option) => option.selected)?.value, "true");
   const lower = page.all().find((el) => el.attrs["aria-label"] === "降低 a 的优先级");
   assert.ok(lower);
   lower.fire("click");
   const nameInput = page.byLabel("coder 显示名称");
   assert.ok(nameInput);
   nameInput.fire("input", "Coder UI 2");
-  const draft = page.json() as any;
-  assert.deepEqual(draft.global.takeoverRouting.order, ["b", "a"]);
-  assert.equal(draft.global.takeoverRouting.metadata.coder.name, "Coder UI 2");
+  const draft = page.json();
+  assert.deepEqual(draft.global?.takeoverRouting, { enabled: true, order: ["b", "a"], metadata: { coder: { protocol: "chat", name: "Coder UI 2" } } });
 
   const disabled = L.clone(modelOptions);
-  disabled.global.takeoverRouting.enabled = false;
-  const hidden = await loadPage(disabled, { fetch: async (url: string) => { throw new Error(`unexpected ${url}`); } });
-  assert.equal(hidden.nav("路由管理"), undefined);
+  (disabled.global!.takeoverRouting as PageObject).enabled = false;
+  const off = await loadPage(disabled, runtime);
+  assert.ok(off.nav("路由管理"));
+  off.nav("路由管理").fire("click");
+  assert.match(off.roots.main.textContent, /路由优先级/);
+  const offToggle = off.byLabel("启用接管路由");
+  assert.ok(offToggle);
+  assert.equal(offToggle.children.find((option) => option.selected)?.value, "false");
+  const offLower = off.all().find((el) => el.attrs["aria-label"] === "降低 a 的优先级");
+  assert.ok(offLower);
+  offLower.fire("click");
+  off.byLabel("启用接管路由").fire("change", "true");
+  const offDraft = off.json();
+  assert.deepEqual(offDraft.global?.takeoverRouting, { enabled: true, order: ["b", "a"], metadata: { coder: { protocol: "chat", name: "Coder" } } });
 });

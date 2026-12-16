@@ -22,7 +22,7 @@ export interface TakeoverModelMetadata extends JsonObject {
 
 export interface TakeoverRoutingConfig {
   enabled: boolean;
-  provider: { name?: string; icon?: string };
+  provider: { name?: string };
   order: string[];
   metadata: Map<string, TakeoverModelMetadata>;
 }
@@ -124,9 +124,8 @@ export function parseTakeoverRouting(value: unknown): TakeoverRoutingConfig {
   const provider: TakeoverRoutingConfig["provider"] = {};
   if (source.provider !== undefined) {
     const entry = object(source.provider, "global.takeoverRouting.provider");
-    for (const key of Object.keys(entry)) if (!["name", "icon"].includes(key)) throw new Error(`global.takeoverRouting.provider.${key} 不是支持的声明字段`);
+    for (const key of Object.keys(entry)) if (key !== "name") throw new Error(`global.takeoverRouting.provider.${key} 不是支持的声明字段`);
     if (entry.name !== undefined) provider.name = nonEmpty(entry.name, "global.takeoverRouting.provider.name");
-    if (entry.icon !== undefined) provider.icon = nonEmpty(entry.icon, "global.takeoverRouting.provider.icon");
   }
   const order: string[] = [];
   if (source.order !== undefined) {

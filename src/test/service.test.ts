@@ -92,7 +92,7 @@ test("independent service owns secrets, revision, streaming and restart identity
   assert.ok(upstreamAddress && typeof upstreamAddress === "object");
   const upstreamPort = upstreamAddress.port;
   const options = { providers: { demo: { protocol: "responses", baseURL: `http://127.0.0.1:${upstreamPort}/v1`,
-    key: { id: "main", key: "private-inference-key", cred: "private-checkin" }, icon: "/icon.svg", balance: "openai", stateDir: join(parent, "state"),
+    key: { id: "main", key: "private-inference-key", cred: "private-checkin" }, balance: "openai", stateDir: join(parent, "state"),
     models: {
       model: { id: "shared", name: "Model", tool_call: true, headers: { "x-model-secret": "private-model-value" } },
       image: { id: "shared", name: "Image", tool_call: false, modalities: { output: ["image"] }, headers: { "x-model-secret": "private-image-value" } },

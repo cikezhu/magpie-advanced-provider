@@ -29,86 +29,6 @@ export interface ProviderOptions extends JsonObject {
 
 type NamedConfig = ProviderConfig & { id: string };
 
-const faviconCache = new Map<string, string>();
-export function clearFaviconCache() {
-  faviconCache.clear();
-}
-
-function htmlAttributes(tag: string) {
-  const attributes: Record<string, string> = {};
-  for (const match of tag.matchAll(/([^\s=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
-    attributes[match[1].toLowerCase()] = (match[2] ?? match[3] ?? match[4]).replace(/&amp;/gi, "&");
-  }
-  return attributes;
-}
-
-async function faviconHTML(response: Response) {
-  if (!response.ok || !/^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
-    await response.body?.cancel();
-    return "";
-  }
-  const reader = response.body?.getReader();
-  if (!reader) return "";
-  const decoder = new TextDecoder();
-  let html = "", size = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) return html + decoder.decode();
-      size += value.byteLength;
-      if (size > 256 * 1024) return "";
-      html += decoder.decode(value, { stream: true });
-    }
-  } finally { await reader.cancel(); }
-}
-
-async function discoverFavicon(baseURL: string, config: ProviderConfig) {
-  const origin = new URL(baseURL).origin;
-  // Keep relaxed TLS/protocol probes separate from normally verified requests.
-  const cacheKey = JSON.stringify([origin, config.http1Only === true, config.rejectUnauthorized !== false]);
-  if (faviconCache.has(cacheKey)) return faviconCache.get(cacheKey);
-  const requestOptions = {
-    signal: AbortSignal.timeout(5000), credentials: "omit" as const,
-    ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
-    ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
-  };
-  // Never use API auth headers for public site discovery, including CDN icons.
-  const probe = async (url: string) => {
-    try {
-      const response = await fetch(url, requestOptions);
-      const isImage = response.ok && /^image\//i.test(response.headers.get("content-type") ?? "");
-      await response.body?.cancel();
-      return isImage ? url : null;
-    } catch { return null; }
-  };
-  try {
-    // GET also works on sites that reject HEAD. A 200 HTML SPA fallback is not an icon.
-    let icon = await probe(new URL("/favicon.ico", origin).href);
-    if (!icon) {
-      const response = await fetch(new URL("/", origin), requestOptions);
-      const html = (await faviconHTML(response)).replace(/<!--[\s\S]*?-->/g, "");
-      let documentURL = response.url || origin + "/";
-      const base = html.match(/<base\b[^>]*>/i);
-      if (base) {
-        try { documentURL = new URL(htmlAttributes(base[0]).href, documentURL).href; } catch { /* Ignore invalid base tags. */ }
-      }
-      const candidates = new Set<string>();
-      for (const link of html.matchAll(/<link\b[^>]*>/gi)) {
-        const attributes = htmlAttributes(link[0]);
-        if (!attributes.rel?.toLowerCase().split(/\s+/).some((rel) => rel === "icon" || rel === "apple-touch-icon") || !attributes.href) continue;
-        try {
-          const url = new URL(attributes.href, documentURL);
-          if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) candidates.add(url.href);
-        } catch { /* Ignore malformed icon URLs. */ }
-        if (candidates.size >= 6) break;
-      }
-      for (const url of candidates) { icon = await probe(url); if (icon) break; }
-    }
-    if (icon) faviconCache.set(cacheKey, icon);
-    return icon;
-  } catch { return null; }
-}
-
 // Magpie requires one module export per auth/provider hook pair.
 export const MAX_PROVIDERS = 64;
 
@@ -247,7 +167,7 @@ export interface ProviderRuntime {
   slots: (ProviderDescriptor | null)[];
   activate(): void;
   retire(): Promise<void>;
-  registration(id: string, signal: AbortSignal): Promise<{ models: ModelMap; icon?: string }>;
+  registration(id: string, signal: AbortSignal): Promise<{ models: ModelMap }>;
   models(id: string, keyId: string, signal: AbortSignal): Promise<ModelMap>;
   usage(id: string, keyId: string): Promise<ProviderUsage>;
   checkin(id: string, keyId: string, provider?: unknown): Promise<CheckinResult>;
@@ -257,7 +177,7 @@ export interface ProviderRuntime {
 
 interface RuntimeProvider {
   descriptor: ProviderDescriptor;
-  registration(signal: AbortSignal): Promise<{ models: ModelMap; icon?: string }>;
+  registration(signal: AbortSignal): Promise<{ models: ModelMap }>;
   models(keyId: string, signal: AbortSignal): Promise<ModelMap>;
   rawModels(keyId: string, signal?: AbortSignal): Promise<ModelMap>;
   usage(keyId: string): Promise<ProviderUsage>;
@@ -485,8 +405,7 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
     return {
       descriptor,
       async registration(signal: AbortSignal) {
-        const icon = config.icon ?? await discoverFavicon(first.settings.baseURL, config);
-        return { models: publicModels(await registeredModels(first, signal)), ...(icon ? { icon } : {}) };
+        return { models: publicModels(await registeredModels(first, signal)) };
       },
       async models(keyId: string, signal: AbortSignal) {
         const held = byKeyId.get(keyId)!;
@@ -550,7 +469,7 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
     const identities = Array.isArray(source) ? source : [source];
     return {
       id, name: config.name ?? id, npm: accounts[0].settings.npm,
-      protocol: accounts[0].settings.protocol, icon: config.icon,
+      protocol: accounts[0].settings.protocol,
       searches: config.enableAlphaSearch === true || config.enableSearch === true,
       models: config.models === undefined ? undefined : publicModels(registerModels(accounts[0].settings.models, accounts[0].settings.protocol)),
       manualModels: config.models !== undefined && !Array.isArray(config.models),

@@ -270,7 +270,6 @@ const fallbackUpstreams: Server[] = [];
 for (const base of ["a", "b"]) {
   const server = createServer(async (req, res) => {
     let raw = ""; for await (const chunk of req) raw += chunk;
-    // Favicon probes are not model requests and must not affect routing checks.
     if (req.method === "HEAD") { res.writeHead(404).end(); return; }
     const key = req.headers.authorization?.replace(/^Bearer /, "");
     const pair = `${base}:${key}`;
@@ -1294,7 +1293,7 @@ async function testCheckins() {
     if (!response.ok) throw new Error("private-checkin-error");
     return { outcome: "claimed", credit: (await response.json()).credit, message: ctx.id + " signed in" };
   `;
-  const shared = { models: { test: {} }, baseURL: `${billingURL}/v1`, balance: false, http1Only: true, icon: `${upstreamURL}/favicon.ico`, checkinCron: "0 0 31 2 *" };
+  const shared = { models: { test: {} }, baseURL: `${billingURL}/v1`, balance: false, http1Only: true, checkinCron: "0 0 31 2 *" };
   const providers = {
     checkin_code: { ...shared, key: { key: "checkin-code-key", cred: "custom-panel-token" }, checkin: { type: "code", source } },
     checkin_preset: { ...shared, key: { key: "preset-inference-secret", cred: "preset-refresh-seed" },
@@ -1377,7 +1376,7 @@ async function testCheckins() {
 async function testScheduledCheckins(): Promise<void> {
   await stopGateway();
   const start = checkinRequests.length, firstMinute = Math.floor(Date.now() / 60000);
-  const global = { models: { test: {} }, baseURL: `${billingURL}/v1`, balance: false, http1Only: true, icon: `${upstreamURL}/favicon.ico`,
+  const global = { models: { test: {} }, baseURL: `${billingURL}/v1`, balance: false, http1Only: true,
     checkinCron: "* * * * *", checkin: { type: "code", source: `
       const response = await ctx.fetch("/checkin", { method: "POST", headers: ctx.headers });
       return { outcome: response.ok ? "claimed" : "failed" };
@@ -1403,7 +1402,7 @@ async function testScheduledCheckins(): Promise<void> {
 async function testLiveConfiguration(): Promise<void> {
   await stopGateway();
   const config = { baseURL: `${upstreamURL}/v1`, key: { id: "stable", key: "live-before", cred: "old-panel" },
-    models: { test: {} }, balance: false, http1Only: true, icon: `${upstreamURL}/favicon.ico`, maxMessages: 0 };
+    models: { test: {} }, balance: false, http1Only: true, maxMessages: 0 };
   await setOptions({ providers: { live_config: config } });
   await startGateway();
   assert.match(await request("responses", { model: "live_config/test", input: "before runtime save", stream: false }), /native reply/);
@@ -1425,7 +1424,7 @@ async function testLiveConfiguration(): Promise<void> {
 
 async function testBalances() {
   await stopGateway();
-  const shared = { models: { test: { name: "Local balance model" } }, http1Only: true, icon: `${upstreamURL}/favicon.ico` };
+  const shared = { models: { test: { name: "Local balance model" } }, http1Only: true };
   await setOptions({ providers: {
     balance_a: { ...shared, baseURL: [`${billingURL}/v1`, `${billingURL}/backup/v1`], key: { keys: ["balance-key-a", "balance-fallback-key", " balance-key-a "] } },
     balance_b: { ...shared, baseURL: `${billingURL}/v1`, apiKey: "balance-key-b", balance: "openai" },
@@ -1506,7 +1505,7 @@ async function testFallback() {
   // cross-provider retries. Exhaust every URL for a key before moving that key.
   await stopGateway();
   const fallbackConfig = { balance: false, baseURL: fallbackURLs, key: { keys: ["local-fallback-key-1", "local-fallback-key-2"] },
-    models: { test: { name: "Local fallback model" } }, http1Only: true, icon: `${upstreamURL}/favicon.ico` };
+    models: { test: { name: "Local fallback model" } }, http1Only: true };
   const initialPairs = ["a:local-fallback-key-1", "b:local-fallback-key-1", "a:local-fallback-key-2", "b:local-fallback-key-2"];
   const assertFallbackAttempts = (start: number, pairs: string[], method = "POST", path = "/v1/responses") => {
     assert.deepEqual(fallbackAttempts.slice(start), pairs.map((pair) => ({ pair, method, path })));
@@ -1700,7 +1699,7 @@ try {
     await testLifecycle();
   } else if (browserOnly) {
     await setOptions({ global: { baseURL: `${upstreamURL}/v1`, balance: false, http1Only: true, models: { test: {} },
-      icon: `${upstreamURL}/favicon.ico`, checkinCron: "0 0 31 2 *", checkin: { type: "code", source: 'return { outcome: "claimed", credit: 2.5, streak: 3, until: "2099-01-01", message: "Browser checkin complete" };' } },
+      checkinCron: "0 0 31 2 *", checkin: { type: "code", source: 'return { outcome: "claimed", credit: 2.5, streak: 3, until: "2099-01-01", message: "Browser checkin complete" };' } },
       providers: { browser_qa: { name: "Browser QA", key: [
         { id: "account", name: "QA account", key: "browser-account-key", cred: "browser-account-cred" },
         { id: "pool", name: "QA pool", keys: ["browser-pool-one", "browser-pool-two"], cred: "browser-pool-cred" },

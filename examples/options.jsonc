@@ -6,11 +6,11 @@
 {
   // 独立服务仅监听 127.0.0.1，默认 37461；pagePort 只写在 Magpie 插件 options 中。
   // 可选：所有供应商共用的设置。单个供应商中的同名选项优先于此处；未设置时使用插件默认值。
-  // 适合放置压缩策略、超时、诊断等通用选项；不要在此配置 baseURL、key/apiKey、models、name 或 icon。
+  // 适合放置压缩策略、超时、诊断等通用选项；不要在此配置 baseURL、key/apiKey、models 或 name。
   "global": {
     // 仅限全局：个人账号共用来自 my.telegram.org 的应用凭据。账号 ID 不是手机号，API Hash 会写入配置。
     // "telegramAccounts": { "apiId": 12345, "apiHash": "0123456789abcdef0123456789abcdef", "accounts": ["personal", "work"] },
-    // 保存后，在 Telegram Accounts 点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
+    // 保存后，在侧栏 Telegram Accounts 页面点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
     // 明文 HTTP 会暴露配置、二维码和两步验证密码；仅在可信网络使用，建议 HTTPS。不要把会话或密码写进配置。
     // 会话明文保存在宿主 $XDG_STATE_HOME/magpie-autocompact/_telegram/（默认 ~/.local/state 下），迁移后重新扫码。
     // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 或 iOSAI 的 telegramAccount 或自定义签到的 cred。
@@ -49,7 +49,6 @@
       "enabled": true, // 可省略，默认启用；false 只停止注册，不删除账号或历史。
       // 可选："templates": ["compact-conservatively", "short-timeouts"]；多个模板按数组顺序覆盖。
       "name": "Responses 上游 · 自动压缩", // 可省略，默认使用供应商 ID。
-      // "icon": "https://your-upstream.example/logo.svg", // 可选，不能填空字符串；省略时从站点根目录 /favicon.ico 或首页声明发现图标，仅缓存有效图片。
       "protocol": "responses", // 可省略，默认 responses；另支持 chat、anthropic。
       "baseURL": "https://your-upstream.example/v1", // API 根地址，不带 /responses；也可使用非空数组。
       // "baseURL": ["https://primary.example/v1", "https://backup.example/v1"],

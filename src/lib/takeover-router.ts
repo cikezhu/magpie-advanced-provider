@@ -233,7 +233,7 @@ export class TakeoverRouter {
   async registration(signal: AbortSignal) {
     const catalog = await this.catalog(signal, true);
     const models = Object.fromEntries([...catalog.entries()].map(([alias, entry]) => [alias, entry.model])) as ModelMap;
-    return { models, ...(this.config.provider.icon ? { icon: this.config.provider.icon } : {}) };
+    return { models };
   }
 
   async models(signal?: AbortSignal) {

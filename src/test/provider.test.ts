@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { before, after, test } from "node:test";
 import plugin, { Provider02, Provider03 } from "./runtime-fixture.ts";
-import { configurations, clearFaviconCache } from "../lib/provider-runtime.ts";
+import { configurations } from "../lib/provider-runtime.ts";
 import { apiBase, providerAccounts, providerSettings, accountHeaders } from "../lib/provider-config.ts";
 import { type HostConfig, type HostInput } from "../lib/provider-plugin.ts";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -15,13 +15,10 @@ type MockInit = UpstreamInit & { headers?: Headers };
 const inputs = { baseURL: "https://a.example/v1/" };
 const client = { client: { auth: { set: async () => {} } } };
 const networkFetch = globalThis.fetch;
-before(() => { 
-  clearFaviconCache();
+before(() => {
   globalThis.fetch = async (url: URL | string | Request, init: MockInit) => {
     const urlStr = String(url);
     if (urlStr === "https://pi.dev/api/models") return Response.json({});
-    // Default: reject favicon requests for test domains to avoid real network calls
-    if (init?.credentials === "omit" && urlStr.includes(".example")) return new Response(null, { status: 404 });
     return networkFetch(url, init);
   };
 });
@@ -149,7 +146,6 @@ test("configuration validates thresholds, URLs and protocol before registration"
     ...[null, 0, 1, "true", "false", {}, []].map((rejectUnauthorized) => ({ rejectUnauthorized })),
     ...[null, 0, 1, "true", "false", {}, []].map((enableWebSocket) => ({ enableWebSocket })),
     ...[null, 0, 1, "true", "false", {}, []].map((enableSearch) => ({ enableSearch })),
-    ...["", "  ", null, 0, 1, {}, []].map((icon) => ({ icon })),
     { protocol: "chat", enableWebSocket: true },
     { protocol: "anthropic", enableWebSocket: true },
     { protocol: "chat", enableSearch: true },
@@ -183,162 +179,26 @@ test("Anthropic discovery uses configured x-api-key and version without stale be
   assert.equal(models["claude-test"].api.npm, "@ai-sdk/anthropic");
 });
 
-test("icon, enableWebSocket and enableSearch register provider capabilities", async () => {
+test("enableWebSocket and enableSearch register provider capabilities without provider icons", async () => {
   const configs = [
-    { id: "explicit-icon", baseURL: inputs.baseURL, key: "key", models: ["test"], icon: "https://example.com/icon.png" },
+    { id: "plain", baseURL: inputs.baseURL, key: "key", models: ["test"] },
     { id: "with-websocket", baseURL: inputs.baseURL, key: "key", models: ["test"], protocol: "responses", enableWebSocket: true },
     { id: "with-search", baseURL: inputs.baseURL, key: "key", models: ["test"], protocol: "responses", enableSearch: true },
     { id: "with-alpha", baseURL: inputs.baseURL, key: "key", models: ["test"], protocol: "responses", enableAlphaSearch: true },
     { id: "anthropic-search", baseURL: inputs.baseURL, key: "key", models: ["test"], protocol: "anthropic", enableSearch: true },
-    { id: "all-features", baseURL: inputs.baseURL, key: "key", models: ["test"], protocol: "responses", 
-      icon: "/path/to/icon.svg", enableWebSocket: true, enableSearch: true, enableAlphaSearch: true },
+    { id: "all-features", baseURL: inputs.baseURL, key: "key", models: ["test"], protocol: "responses",
+      enableWebSocket: true, enableSearch: true, enableAlphaSearch: true },
   ];
   for (const config of configs) {
     const hooks = await plugin.server(client, { providers: { [config.id]: config } });
     const cfg: HostConfig = {}; await hooks.config(cfg);
     const provider = cfg.provider[config.id];
-    if (config.icon) assert.equal(provider.icon, config.icon);
+    assert.equal(Object.hasOwn(provider, "icon"), false, "Magpie ignores provider icons");
     assert.equal(Object.hasOwn(provider, "webSocket"), false);
     if (config.enableSearch || config.enableAlphaSearch) assert.equal(provider.searches, true);
     else assert.equal(provider.searches, false);
   }
 });
-
-test("icon auto-discovers from the site root and caches the image result", async (t) => {
-  clearFaviconCache(); // Clear cache before test
-  const original = globalThis.fetch; 
-  let fetchCount = 0;
-  t.after(() => { globalThis.fetch = original; });
-  globalThis.fetch = async (url: URL | string | Request, init: MockInit) => {
-    const urlStr = String(url);
-    if (urlStr === "https://a.example/favicon.ico") {
-      fetchCount++;
-      assert.equal(init.method, undefined, "GET works even when the site rejects HEAD");
-      return new Response(null, { status: 200, headers: { "content-type": "image/x-icon" } });
-    }
-    if (urlStr === "https://pi.dev/api/models") return Response.json({});
-    if (init?.credentials === "omit" && urlStr.includes(".example")) return new Response(null, { status: 404 });
-    return original(url, init);
-  };
-  // First registration discovers and caches
-  const hooks1 = await plugin.server(client, { providers: { test1: { baseURL: inputs.baseURL, key: "key", models: ["test"] } } });
-  const cfg1: HostConfig = {}; await hooks1.config(cfg1);
-  assert.equal(cfg1.provider.test1.icon, "https://a.example/favicon.ico");
-  assert.equal(fetchCount, 1);
-  // Second registration uses cache
-  const hooks2 = await plugin.server(client, { providers: { test2: { baseURL: inputs.baseURL, key: "key", models: ["test"] } } });
-  const cfg2: HostConfig = {}; await hooks2.config(cfg2);
-  assert.equal(cfg2.provider.test2.icon, "https://a.example/favicon.ico");
-  assert.equal(fetchCount, 1); // No additional fetch
-});
-
-test("icon discovery rejects SPA fallback HTML and follows the homepage SVG declaration", async (t) => {
-  clearFaviconCache();
-  const original = globalThis.fetch, requests: { url: string; init: UpstreamInit }[] = [];
-  t.after(() => { globalThis.fetch = original; });
-  globalThis.fetch = async (url: URL | string | Request, init: MockInit) => {
-    url = String(url); requests.push({ url, init });
-    if (url === "https://site.example/favicon.ico") return new Response("<!doctype html><html>SPA fallback</html>", { headers: { "content-type": "text/html" } });
-    if (url === "https://site.example/") return new Response('<html><head><link rel="icon" type="image/svg+xml" href="/logo.svg" /></head></html>', { headers: { "content-type": "text/html; charset=utf-8" } });
-    if (url === "https://site.example/logo.svg") return new Response("<svg/>", { headers: { "content-type": "image/svg+xml" } });
-    throw new Error(`Unexpected URL ${url}`);
-  };
-  const options = { providers: { test: { baseURL: "https://site.example/v1", key: "private-key", headers: { "x-private": "secret" }, models: { test: {} } } } };
-  const hooks = await plugin.server(client, options), cfg: HostConfig = {};
-  await hooks.config(cfg);
-  assert.equal(cfg.provider.test.icon, "https://site.example/logo.svg");
-  assert.deepEqual(requests.map(({ url }) => url), ["https://site.example/favicon.ico", "https://site.example/", "https://site.example/logo.svg"]);
-  for (const { init } of requests) { assert.equal(init.headers, undefined); assert.equal(init.credentials, "omit"); }
-  // Different API paths on the same origin can use the successful public-site cache.
-  const second = await plugin.server(client, { providers: { test: { ...options.providers.test, baseURL: "https://site.example/api/v2" } } });
-  const cfg2: HostConfig = {}; await second.config(cfg2);
-  assert.equal(cfg2.provider.test.icon, cfg.provider.test.icon); assert.equal(requests.length, 3);
-});
-
-test("homepage icons resolve relative URLs, base tags, CDN URLs and HTML entities", async (t) => {
-  const original = globalThis.fetch;
-  t.after(() => { globalThis.fetch = original; });
-  for (const [html, expected] of [
-    ["<LINK HREF='logo.svg' REL='shortcut ICON'>", "https://site.example/logo.svg"],
-    ['<base href="/assets/"><link href="icon.png?v=1&amp;size=32" rel="apple-touch-icon">', "https://site.example/assets/icon.png?v=1&size=32"],
-    ['<link rel=icon href=https://cdn.example/site.png>', "https://cdn.example/site.png"],
-  ]) {
-    clearFaviconCache();
-    const urls: string[] = [];
-    globalThis.fetch = async (url: URL | string | Request, init: MockInit) => {
-      url = String(url); urls.push(url);
-      assert.equal(init.headers, undefined);
-      if (url.endsWith("/favicon.ico")) return new Response(null, { status: 405 });
-      if (url === "https://site.example/") return new Response(html, { headers: { "content-type": "text/html" } });
-      if (url === expected) return new Response("image", { headers: { "content-type": "image/png" } });
-      throw new Error(`Unexpected URL ${url}`);
-    };
-    const hooks = await plugin.server(client, { providers: { test: { baseURL: "https://site.example/v1", key: "key", models: { test: {} } } } });
-    const cfg: HostConfig = {}; await hooks.config(cfg);
-    assert.equal(cfg.provider.test.icon, expected); assert.equal(urls.at(-1), expected);
-  }
-});
-
-test("icon discovery skips unsafe or non-image links and respects transport settings without sharing insecure cache", async (t) => {
-  clearFaviconCache();
-  const original = globalThis.fetch, requests: { url: string; init: UpstreamInit }[] = [];
-  t.after(() => { globalThis.fetch = original; });
-  const html = '<link rel="icon" href="javascript:alert(1)"><link rel="icon" href="https://user:pass@site.example/private.svg"><link rel="icon" href="/fake.svg"><link rel="icon" href="//cdn.example/real.svg">';
-  globalThis.fetch = async (url: URL | string | Request, init: MockInit) => {
-    url = String(url); requests.push({ url, init });
-    if (url.endsWith("/favicon.ico")) return new Response(null, { status: 404 });
-    if (url === "https://site.example/") return new Response(html, { headers: { "content-type": "text/html" } });
-    if (url === "https://site.example/fake.svg") return new Response("not an image", { headers: { "content-type": "text/html" } });
-    if (url === "https://cdn.example/real.svg") return new Response("<svg/>", { headers: { "content-type": "image/svg+xml" } });
-    throw new Error(`Unexpected URL ${url}`);
-  };
-  const config = { baseURL: "https://site.example/v1", key: "key", models: { test: {} }, http1Only: true, rejectUnauthorized: false };
-  const hooks = await plugin.server(client, { providers: { test: config } }), cfg: HostConfig = {};
-  await hooks.config(cfg);
-  assert.equal(cfg.provider.test.icon, "https://cdn.example/real.svg");
-  assert.equal(requests.length, 4);
-  for (const { init } of requests) { assert.equal(init.protocol, "http1.1"); assert.deepEqual(init.tls, { rejectUnauthorized: false }); assert.equal(init.headers, undefined); }
-  const normal = await plugin.server(client, { providers: { test: { ...config, http1Only: false, rejectUnauthorized: true } } });
-  await normal.config({});
-  assert.equal(requests.length, 8, "insecure probes must not satisfy normally verified discovery");
-  for (const { init } of requests.slice(4)) { assert.equal(init.tls, undefined); assert.equal(init.protocol, undefined); }
-});
-
-test("explicit icons bypass all automatic discovery", async (t) => {
-  const original = globalThis.fetch;
-  t.after(() => { globalThis.fetch = original; });
-  let requests = 0;
-  globalThis.fetch = async () => { requests++; throw new Error("No discovery expected"); };
-  const hooks = await plugin.server(client, { providers: { test: { baseURL: inputs.baseURL, key: "key", models: { test: {} }, icon: "/local/icon.svg" } } });
-  const cfg: HostConfig = {}; await hooks.config(cfg);
-  assert.equal(cfg.provider.test.icon, "/local/icon.svg"); assert.equal(requests, 0);
-});
-
-test("icon discovery retries after a transient failure", async (t) => {
-  clearFaviconCache(); // Clear cache before test
-  const original = globalThis.fetch;
-  let faviconRequests = 0;
-  t.after(() => { globalThis.fetch = original; });
-  globalThis.fetch = async (url: URL | string | Request, init: MockInit) => {
-    const urlStr = String(url);
-    if (urlStr === "https://nofavicon.example/favicon.ico") {
-      faviconRequests++;
-      return faviconRequests === 1 ? new Response(null, { status: 503 }) : new Response(null, { status: 200, headers: { "content-type": "image/x-icon" } });
-    }
-    if (urlStr === "https://pi.dev/api/models") return Response.json({});
-    if (init?.credentials === "omit" && urlStr.includes(".example")) return new Response(null, { status: 404 });
-    return original(url, init);
-  };
-  const options = { providers: { test: { baseURL: "https://nofavicon.example/v1", key: "key", models: ["test"] } } };
-  const hooks = await plugin.server(client, options);
-  const cfg: HostConfig = {}; await hooks.config(cfg);
-  assert.equal(cfg.provider.test.icon, undefined);
-  const retryHooks = await plugin.server(client, options);
-  const retryCfg: HostConfig = {}; await retryHooks.config(retryCfg);
-  assert.equal(retryCfg.provider.test.icon, "https://nofavicon.example/favicon.ico");
-  assert.equal(faviconRequests, 2);
-});
-
 
 test("multiple explicit providers register independent native hooks and configured credentials", async () => {
   const saved: AuthWrite[] = [], input = { client: { auth: { set: async (v: AuthWrite) => saved.push(v) } } };
@@ -394,16 +254,11 @@ test("invalid multi-provider configuration is rejected before credential writes"
 });
 
 test("omitted models are discovered at startup and refreshed when Magpie requests models", async (t) => {
-  clearFaviconCache(); // Clear cache before test
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
   let calls = 0;
   globalThis.fetch = async (url: URL | string | Request, init: MockInit) => {
     const urlStr = String(url);
-    // Ignore public favicon and homepage requests.
-    if (init.credentials === "omit") {
-      return new Response(null, { status: 404 });
-    }
     calls++;
     assert.equal(urlStr, "https://example.com/v1/models");
     assert.equal(init.headers.get("authorization"), "Bearer configured-key");
@@ -427,7 +282,6 @@ test("each key account discovers its own models and manual models filter by key 
   const original = globalThis.fetch, requests: [string, string | null][] = [];
   t.after(() => { globalThis.fetch = original; });
   globalThis.fetch = async (url: URL | string | Request, init: MockInit) => {
-    if (init.credentials === "omit") return new Response(null, { status: 404 });
     requests.push([String(url), init.headers.get("authorization")]);
     const key = init.headers.get("authorization");
     if (String(url).endsWith("/models")) return Response.json({ data: [{ id: key.includes("alpha") ? "model-a" : "model-b" }] });
@@ -458,7 +312,6 @@ test("model discovery retries with configured credentials and treats an unknown 
   t.after(() => { globalThis.fetch = original; });
   let calls = 0;
   globalThis.fetch = async (url: URL | string | Request, init: MockInit) => {
-    if (init.credentials === "omit") return new Response(null, { status: 404 });
     calls++;
     assert.equal(init.headers.get("authorization"), "Bearer configured-key");
     if (calls === 1) return Response.json({ detail: "secret-login-key" }, { status: 503 });
@@ -520,7 +373,7 @@ test("image models use Images API alongside Responses models on discovery and re
     { id: "openai/gpt-image-2" }, { id: "vision", type: "image", output_modalities: ["text", "image"] }, { id: "gemini-flash-image" }];
   globalThis.fetch = async (url) => String(url) === "https://pi.dev/api/models"
     ? Response.json({ custom: { canvas: { type: "chat", input: ["text"] } } }) : Response.json({ data });
-  const config = { baseURL: inputs.baseURL, key: "image-key", icon: "/icon.svg", catalogCacheHours: 0 };
+  const config = { baseURL: inputs.baseURL, key: "image-key", catalogCacheHours: 0 };
   const hooks = await plugin.server(client, { providers: { custom: config } });
   const cfg: HostConfig = {}; await hooks.config(cfg);
   assert.equal(cfg.provider.custom.npm, "@ai-sdk/openai");
@@ -537,7 +390,7 @@ test("image models use Images API alongside Responses models on discovery and re
 
 test("manual output overrides image ID inference; image aliases use the upstream ID", async () => {
   const models = { art: { id: "dall-e-3" }, "gpt-image-1": { modalities: { output: ["text"] } } };
-  const base = { baseURL: inputs.baseURL, key: "image-key", icon: "/icon.svg", models };
+  const base = { baseURL: inputs.baseURL, key: "image-key", models };
   const hooks = await plugin.server(client, { providers: { mixed: base } });
   const cfg: HostConfig = {}; await hooks.config(cfg);
   const declared = cfg.provider.mixed.models;

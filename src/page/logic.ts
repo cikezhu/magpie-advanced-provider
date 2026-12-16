@@ -152,7 +152,7 @@ declare var AutocompactLogic: PageLogic;
   const BOOLEANS = ["http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket"];
   const BALANCE_STYLES = ["openai", "sub2api", "newapi", "anyrouter", "none"];
   const BALANCE_ERROR = `必须是 ${BALANCE_STYLES.join("、")} 或布尔值`;
-  const TEXTS = ["stateDir", "name", "icon"];
+  const TEXTS = ["stateDir", "name"];
 
   function stringListError(value: unknown) {
     const list = asList(value);
@@ -480,7 +480,7 @@ declare var AutocompactLogic: PageLogic;
     if (value.provider !== undefined) {
       if (!isObj(value.provider)) add("takeoverRouting.provider", "必须是对象");
       else for (const [key, entry] of Object.entries(value.provider)) {
-        if (!["name", "icon"].includes(key)) add(`takeoverRouting.provider.${key}`, "不是支持的声明字段");
+        if (key !== "name") add(`takeoverRouting.provider.${key}`, "不是支持的声明字段");
         else if (typeof entry !== "string" || !entry.trim()) add(`takeoverRouting.provider.${key}`, "必须是非空字符串");
       }
     }

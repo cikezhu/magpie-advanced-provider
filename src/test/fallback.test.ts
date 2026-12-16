@@ -401,7 +401,7 @@ const reply = () => Response.json({ id: "reply", status: "completed", output: []
 
 test("discovery and multiple loaders share queues; provider registrations never contain backup secrets", async (t) => {
   const calls: string[] = [];
-  const { hooks } = await mockProvider(t, { test: { ...config, models: undefined, icon: "icon" } }, async (url, init) => {
+  const { hooks } = await mockProvider(t, { test: { ...config, models: undefined } }, async (url, init) => {
     calls.push(pair(url, init));
     if (calls.at(-1) !== "b:key-two") return new Response(null, { status: 503 });
     return String(url).endsWith("/models") ? Response.json({ data: [{ id: "unique-test-model" }] }) : reply();

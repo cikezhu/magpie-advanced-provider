@@ -24,7 +24,6 @@ export interface HostConfig {
     api: string;
     models: ModelMap;
     searches: boolean;
-    icon?: string;
   }>;
 }
 
@@ -160,7 +159,7 @@ export function createHooks(slot: number, input: HostInput, client: ServiceClien
   return {
     async config(cfg) {
       // Check the captured revision before touching host credentials or config.
-      let registration: { models: ModelMap; icon?: string } = { models: {} };
+      let registration: { models: ModelMap } = { models: {} };
       let discoveryError: ControlError | undefined;
       try { registration = await control(prefix + "/registration"); }
       catch (error) {
@@ -176,8 +175,7 @@ export function createHooks(slot: number, input: HostInput, client: ServiceClien
       }
       cfg.provider ??= {};
       cfg.provider[id] = { name: descriptor.name, npm, api: baseURL,
-        models: registerModels(registration.models, npm), searches: descriptor.searches,
-        ...(registration.icon ? { icon: registration.icon } : {}) };
+        models: registerModels(registration.models, npm), searches: descriptor.searches };
       if (discoveryError) throw discoveryError;
     },
     auth: {

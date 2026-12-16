@@ -1,6 +1,6 @@
 type PageEntryKind = "provider" | "template";
 type PageFormSelection = { kind: "global"; name?: never } | { kind: PageEntryKind; name: string } | { kind: "routes"; name?: never };
-type PageSelection = PageFormSelection | { kind: "json"; name?: never };
+type PageSelection = PageFormSelection | { kind: "telegram"; name?: never } | { kind: "json"; name?: never };
 interface PageOptions extends PageObject {
   global?: PageObject;
   templates?: Record<string, PageObject>;
@@ -174,6 +174,7 @@ globalThis.AutocompactModelEditor = function(deps) {
   
     function modelCard(alias: string, model: PageObject) {
       const cur = () => models()[alias];
+      const key = `model:${ctx.kind}:${ctx.name ?? ""}:${alias}`;
       const json = h("textarea", { rows: 10, spellcheck: "false", value: JSON.stringify(model, null, 2), class: "mono", "aria-label": `${alias} 完整 JSON`,
         onchange(e) {
           try { const parsed = JSON.parse(e.target.value); if (!isObj(parsed)) throw new Error("必须是对象"); models()[alias] = parsed; render(); touch(); }
@@ -233,14 +234,15 @@ globalThis.AutocompactModelEditor = function(deps) {
         models()[alias] = { ...cur(), ...value }; sync();
       }, `${alias} 其他元数据`);
   
-      return h("div", { class: "model" },
-        h("div", { class: "row" },
-          h("label", { class: "inline grow" }, "别名", h("input", { type: "text", value: alias, spellcheck: "false", onchange(e) {
-            const to = e.target.value.trim();
-            if (!to || (to !== alias && Object.hasOwn(models(), to))) { e.target.value = alias; return showStatus(!to ? "别名不能为空" : `别名 ${to} 已存在`, "error"); }
-            if (to !== alias) { renameKey(models(), alias, to); render(); touch(); } } })),
-          text("上游模型 ID", ["id"], alias),
-          h("button", { type: "button", class: "icon", title: "移除模型", onclick() { delete models()[alias]; render(); touch(); } }, "✕")),
+      const label = h("label", { class: "inline grow" }, "别名", h("input", { type: "text", value: alias, spellcheck: "false", onchange(e) {
+        const to = e.target.value.trim();
+        if (!to || (to !== alias && Object.hasOwn(models(), to))) { e.target.value = alias; return showStatus(!to ? "别名不能为空" : `别名 ${to} 已存在`, "error"); }
+        if (to !== alias) { renameKey(models(), alias, to); render(); touch(); } } }));
+      const card = h("details", { class: "model collapsible", open: state.open.has(key) ? state.open.get(key) : false, ontoggle(e) { state.open.set(key, e.target.open); } },
+        h("summary", { class: "model-summary row" },
+          h("span", { class: "model-summary-title" }, alias)),
+        label,
+        text("上游模型 ID", ["id"], alias),
         text("显示名称", ["name"], alias),
         keySelection,
         h("div", { class: "model-grid" },
@@ -267,6 +269,10 @@ globalThis.AutocompactModelEditor = function(deps) {
             });
           } }, "补全")),
         h("details", {}, h("summary", {}, "完整 JSON"), json));
+      // 删除按钮放在 summary 外，避免点击删除时触发折叠。
+      const remove = h("div", { class: "model-remove" }, h("button", { type: "button", class: "icon", title: "移除模型", onclick() { delete models()[alias]; render(); touch(); } }, "✕"));
+      card.append(remove);
+      return card;
     }
   
     render();

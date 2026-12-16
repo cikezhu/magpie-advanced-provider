@@ -43,6 +43,12 @@
   const notices = h("div", { class: "stack config-notices" });
   const portWarning = "pagePort 仅用于启动服务和连接插件，未写入私有配置。";
 
+  function collapsibleCard(key: string, title: string, desc: string | undefined, content: PageChild, options: { id?: string; open?: boolean; summary?: PageChild } = {}) {
+    const open = state.open.has(key) ? state.open.get(key) : options.open ?? true;
+    return h("details", { class: "card collapsible", ...(options.id ? { id: options.id } : {}), open, ontoggle(e) { state.open.set(key, e.target.open); } },
+      options.summary ?? h("summary", {}, h("h3", {}, title), desc ? h("p", { class: "card-desc" }, desc) : null), content);
+  }
+
   function renderNotices() {
     const legacyLayers = [
       ["全局", state.options.global] as const,
@@ -62,18 +68,16 @@
   }
 
   // ---------- 选中项与图层 ----------
-  const scopeOf = (sel: PageSelection): PageScope => (sel.kind === "global" || sel.kind === "routes" ? "global" : sel.kind === "template" ? `template:${sel.name}` : sel.kind === "provider" ? `provider:${sel.name}` : "root");
+  const scopeOf = (sel: PageSelection): PageScope => (sel.kind === "global" || sel.kind === "routes" || sel.kind === "telegram" ? "global" : sel.kind === "template" ? `template:${sel.name}` : sel.kind === "provider" ? `provider:${sel.name}` : "root");
   function layerOf(sel: PageSelection) {
     const o = state.options;
-    if (sel.kind === "global") return (o.global ??= {});
+    if (sel.kind === "global" || sel.kind === "telegram") return (o.global ??= {});
     if (sel.kind === "template") return o.templates?.[sel.name];
     if (sel.kind === "provider") return o.providers?.[sel.name];
     return undefined;
   }
-  const takeoverEnabled = () => isObj(state.options.global) && isObj(state.options.global.takeoverRouting) && state.options.global.takeoverRouting.enabled === true;
   function ensureSelection() {
-    if (state.sel.kind === "routes" && takeoverEnabled()) return;
-    if (state.sel.kind !== "json" && (state.sel.kind === "routes" || !layerOf(state.sel))) state.sel = { kind: "global" };
+    if (state.sel.kind !== "json" && state.sel.kind !== "routes" && state.sel.kind !== "telegram" && !layerOf(state.sel)) state.sel = { kind: "global" };
   }
 
   // ---------- 变更与校验 ----------
@@ -116,9 +120,9 @@
   // ---------- 侧边栏 ----------
   function renderSidebar() {
     const o = state.options;
-    const item = (sel: PageSelection, label: string, extra: { dot?: boolean; off?: boolean; tag?: string } = {}) => {
+    const item = (sel: PageSelection, label: string, extra: { dot?: boolean; off?: boolean; tag?: string; scope?: PageScope } = {}) => {
       const active = state.sel.kind === sel.kind && state.sel.name === sel.name;
-      const count = sel.kind === "json" ? 0 : errorsFor(scopeOf(sel)).length;
+      const count = sel.kind === "json" ? 0 : errorsFor(extra.scope ?? scopeOf(sel)).length;
       return h("button", { type: "button", class: `nav-item${active ? " active" : ""}${extra.off ? " off" : ""}`, onclick: () => select(sel) },
         extra.dot !== undefined ? h("span", { class: `dot${extra.dot ? " on" : ""}`, "aria-hidden": "true" }) : null,
         h("span", { class: "nav-label" }, label),
@@ -129,7 +133,8 @@
     const providers = Object.entries(isObj(o.providers) ? o.providers : {});
     fill(sidebar,
       item({ kind: "global" }, "全局设置"),
-      takeoverEnabled() ? item({ kind: "routes" }, "路由管理") : null,
+      item({ kind: "routes" }, "路由管理"),
+      item({ kind: "telegram" }, "Telegram Accounts", { scope: "global", tag: isObj(state.options.global?.telegramAccounts) ? "已配置" : undefined }),
       h("div", { class: "nav-head" }, h("span", {}, "模板"), h("button", { type: "button", class: "mini", title: "新建模板", onclick: addTemplate }, "＋")),
       ...templates.map((name) => item({ kind: "template", name }, name)),
       templates.length ? null : h("p", { class: "nav-empty" }, "暂无模板"),
@@ -1130,18 +1135,16 @@
     const responsesOnly = () => protocol !== undefined && protocol !== "responses";
     // 顺序按依赖排列：余额与签到先于账号，账号卡片里的 cred / balance_key 随二者自动切换。
     return [
-      ...(ctx.kind === "global" ? [{ title: "接管路由", desc: "只向 Magpie 注册一个供应商，由服务按供应商顺序调度；公开模型从所有上游推导，可在“路由管理”覆盖声明并拖动优先级。", fields: [
-        B(["takeoverRouting", "enabled"], "启用接管路由", "关闭后恢复每个供应商独立注册。开启后会话优先固定到具体 key，失败时回退并在成功后改绑。", { def: false, rerender: true }),
-      ] }] : []),
-      { title: "基本", desc: "名称、协议与模板引用。", fields: [
-        { type: "bool", path: ["enabled"], label: "启用", def: true, hint: "关闭后不再注册，数据保留。" },
-        { type: "text", path: ["name"], label: "显示名称", hint: "默认使用供应商 ID。" },
+      { title: "基本", desc: provider ? "名称、协议与模板引用。" : "协议。", fields: [
+        ...(provider ? [
+          { type: "bool" as const, path: ["enabled"], label: "启用", def: true, hint: "关闭后不再注册，数据保留。" },
+          { type: "text" as const, path: ["name"], label: "显示名称", hint: "默认使用供应商 ID。" },
+        ] : []),
         { type: "select", path: ["protocol"], label: "上游协议", options: ["responses", "chat", "anthropic"], def: "responses", rerender: true, hint: "决定请求路径：/responses、/chat/completions 或 /messages。" },
-        { type: "text", path: ["icon"], label: "图标 URL / 路径", hint: "留空则自动获取站点图标。" },
         ...(provider ? [{ type: "templates" as const, path: ["templates"], label: "引用模板", wide: true, hint: "按顺序覆盖全局设置，供应商自身优先。" }] : []),
       ] },
-      { title: "连接", desc: "上游地址、请求头与传输选项。", fields: [
-        { type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" },
+      { title: "连接", desc: provider ? "上游地址、请求头与传输选项。" : "请求头、超时与传输选项。", fields: [
+        ...(provider ? [{ type: "urls" as const, path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" }] : []),
         { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "不要放 Authorization，认证使用密钥。" },
         B(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
         B(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
@@ -1161,13 +1164,12 @@
         { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "签到策略可全局或按模板继承；签到凭据需通过每个 API key 对象的 cred 单独绑定，有凭据的账号参与签到。" },
         { type: "cron", path: ["checkinCron"], label: "签到 Cron", def: L.checkinCron.defaultExpression, wide: true, hint: "独立服务后台调度；配置签到方式及账号或池外层 cred 即启用。点击各项选择时间，或填写五段表达式。按服务本地时间执行，错过不补，失败不重试。" },
       ] },
-      ...(ctx.kind === "global" ? [{ title: "Telegram Accounts", desc: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。代理使用服务进程的 ALL_PROXY、HTTPS_PROXY 或 HTTP_PROXY 设置（按此顺序）；修改后需重启服务。", fields: [
-        { type: "telegramAccounts" as const, path: ["telegramAccounts"], label: "应用凭据与账号", wide: true },
-      ] }] : []),
-      { title: "账号与密钥", desc: "同一供应商下的每个 API key / 池注册为独立 Magpie auth 账号。", fields: [
-        { type: "keyConfig", path: ["key"], label: "API key / 账号池", wide: true, hint: "可填写账号 ID、显示名称、cred（签到凭据）和 balance_key（余额令牌）；账号池可添加多把密钥并分别绑定凭据。cred 与 balance_key 的填写方式随上方签到预设和余额方式自动切换。" },
-      ] },
-      { title: "模型", desc: "自动获取、ID 列表或手动声明。", fields: [{ type: "models", path: ["models"], label: "模型列表", wide: true, noReset: false }] },
+      ...(provider ? [
+        { title: "账号与密钥", desc: "同一供应商下的每个 API key / 池注册为独立 Magpie auth 账号。", fields: [
+          { type: "keyConfig" as const, path: ["key"], label: "API key / 账号池", wide: true, hint: "可填写账号 ID、显示名称、cred（签到凭据）和 balance_key（余额令牌）；账号池可添加多把密钥并分别绑定凭据。cred 与 balance_key 的填写方式随上方签到预设和余额方式自动切换。" },
+        ] },
+        { title: "模型", desc: "自动获取、ID 列表或手动声明。", fields: [{ type: "models" as const, path: ["models"], label: "模型列表", wide: true, noReset: false }] },
+      ] : []),
       { title: "压缩策略", desc: "触发条件、保留比例与提示词。", fields: [
         { type: "int", path: ["maxMessages"], label: "消息数上限", min: 0, max: 100000, def: 0, hint: "消息数超过该值才压缩；0 或留空表示不压缩。" },
         { type: "ratio", path: ["compactionTargetRatio"], label: "压缩目标比例", min: 0, max: 1, def: 0.5, hint: "压缩后保留 maxMessages 的此比例（0–1）。" },
@@ -1246,17 +1248,14 @@
       if (el.tagName === "DETAILS") (el as HTMLDetailsElement).open = true;
       el.scrollIntoView();
     };
-    const head = (s: Section) => [h("h3", {}, s.title), s.desc ? h("p", { class: "card-desc" }, s.desc) : null];
     const body = (s: Section) => [s.note ? h("p", { class: "hint warn" }, s.note) : null, h("div", { class: "grid" }, s.fields.map((f) => renderField(ctx, f)))];
-    const card = (s: Section, index: number) => s.collapsed
-      ? h("details", { class: "card collapsible", id: ids[index], open: sectionOpen(s), ontoggle: (e) => state.open.set(s.title, e.target.open) }, h("summary", {}, head(s)), body(s))
-      : h("section", { class: "card", id: ids[index] }, head(s), body(s));
-    fill(main, 
+    const card = (s: Section, index: number) => collapsibleCard(`${selection.kind}:${s.title}`, s.title, s.desc, body(s), { id: ids[index], open: sectionOpen(s) && !s.collapsed, summary: h("summary", {}, h("h3", {}, s.title), s.desc ? h("p", { class: "card-desc" }, s.desc) : null) });
+    fill(main,
       h("div", { class: "page-head" }, h("div", {}, h("h2", {}, title), h("p", { class: "intro" }, intro)), h("div", { class: "actions" }, actions)),
       notices,
       h("nav", { class: "jump", "aria-label": "页内导航" }, defs.map((s, index) => h("button", { type: "button", class: "chip-link", onclick: () => jump(index) }, s.title))),
-      identityRow ? h("section", { class: "card" }, h("h3", {}, kind === "provider" ? "标识" : "名称"), h("div", { class: "grid" }, identityRow)) : null,
-      defs.map(card));
+      ...defs.map(card),
+      identityRow ? collapsibleCard(`${selection.kind}:identity`, kind === "provider" ? "标识" : "名称", undefined, h("div", { class: "grid" }, identityRow), { open: true }) : null);
   }
 
   // ---------- JSON 源码 ----------
@@ -1320,7 +1319,7 @@
       h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "JSON 源码"), h("p", { class: "intro" }, "直接编辑完整配置，仅支持严格 JSON（不含注释）。")),
         h("div", { class: "actions" }, h("button", { type: "button", class: "secondary", onclick() { if (applyJson()) { state.jsonText = JSON.stringify(state.options, null, 2); area.value = state.jsonText; paint(); showStatus("已载入表单。"); touch(); } } }, "应用"))),
       notices,
-      h("section", { class: "card" }, h("div", { class: "json-editor" }, pre, area)));
+      collapsibleCard("json:source", "JSON 源码", undefined, h("div", { class: "json-editor" }, pre, area), { open: true }));
   }
   function applyJson() {
     try {
@@ -1339,13 +1338,14 @@
   function takeoverObject(create = false) {
     if (!create) return isObj(state.options.global) && isObj(state.options.global.takeoverRouting) ? state.options.global.takeoverRouting : undefined;
     state.options.global ??= {};
-    if (!isObj(state.options.global.takeoverRouting)) state.options.global.takeoverRouting = { enabled: true };
+    if (!isObj(state.options.global.takeoverRouting)) state.options.global.takeoverRouting = {};
     return state.options.global.takeoverRouting;
   }
 
   function renderRoutes() {
-    errorSlots = new Map();
     const takeover = takeoverObject() ?? {};
+    const takeoverError = h("span", { class: "error-text", role: "alert" });
+    errorSlots = new Map([["takeoverRouting", takeoverError]]);
     const providers = isObj(state.options.providers) ? state.options.providers : {};
     const enabledIds = Object.entries(providers).filter(([, cfg]) => isObj(cfg) && cfg.enabled !== false).map(([id]) => id);
     const disabledIds = Object.entries(providers).filter(([, cfg]) => isObj(cfg) && cfg.enabled === false).map(([id]) => id);
@@ -1429,10 +1429,10 @@
     });
 
     const providerMeta = isObj(takeover.provider) ? takeover.provider : {};
-    const setProviderMeta = (key: "name" | "icon", value: string | undefined) => {
+    const setProviderMeta = (value: string | undefined) => {
       const target = takeoverObject(true);
       const provider = isObj(target.provider) ? target.provider : (target.provider = {});
-      if (value === undefined) delete provider[key]; else provider[key] = value;
+      if (value === undefined) delete provider.name; else provider.name = value;
       if (!Object.keys(provider).length) delete target.provider;
       touch();
     };
@@ -1540,20 +1540,39 @@
     fill(main,
       h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "路由管理"), h("p", { class: "intro" }, "接管路由只向 Magpie 注册一个供应商：模型列表从所有启用上游推导，按供应商优先级和具体 key 调度，必要时转换协议。"))),
       notices,
-      h("section", { class: "card" },
-        h("h3", {}, "路由优先级"),
-        h("p", { class: "card-desc" }, "拖动或使用按钮调整启用供应商的优先级。模型由多个供应商提供时按此顺序尝试；会话已绑定的 key 优先于这里的新顺序。调整只写 global.takeoverRouting.order，保存后生效。"),
-        announcement,
-        rows.length ? h("div", { class: "stack route-list" }, rows) : h("p", { class: "hint" }, "暂无启用的供应商。"),
-        disabledIds.length ? h("p", { class: "hint" }, `已禁用并跳过：${disabledIds.join("、")}`) : null),
-      h("section", { class: "card" },
-        h("h3", {}, "对外声明"),
-        h("p", { class: "card-desc" }, "公开模型清单只来自各上游的模型别名，不在这里增删模型。以下字段仅覆盖向 Magpie 声明的元数据；留空或选择“推导”使用最高优先级候选上游的声明。没有候选上游的覆盖会保留但暂不生效。"),
+      collapsibleCard("routes:takeover", "接管路由", "开启后只向 Magpie 注册固定 ID 为 advanced-provider 的一个供应商，由服务按下方优先级调度；关闭后恢复每个供应商独立注册。",
         h("div", { class: "grid" },
-          h("label", { class: "inline" }, "公开供应商名称", h("input", { type: "text", value: typeof providerMeta.name === "string" ? providerMeta.name : "", placeholder: "高级供应商", "aria-label": "公开供应商名称", oninput(e) { setProviderMeta("name", textOf(e.target)); } })),
-          h("label", { class: "inline" }, "图标 URL / 路径", h("input", { type: "text", value: typeof providerMeta.icon === "string" ? providerMeta.icon : "", placeholder: "可选", "aria-label": "公开供应商图标", oninput(e) { setProviderMeta("icon", textOf(e.target)); } }))),
-        h("div", { class: "model-toolbar" }, addAlias, h("button", { type: "button", class: "ghost", onclick: addOverride }, "添加或编辑别名覆盖")),
-        cards.length ? h("div", { class: "stack" }, cards) : h("p", { class: "hint" }, "暂无已知模型别名；仍可先添加覆盖，等上游提供该别名后生效。")));
+          h("div", { class: "field" },
+            h("div", { class: "field-head" }, h("label", {}, "启用接管路由")),
+            h("select", { "aria-label": "启用接管路由", onchange(e) {
+              takeoverObject(true).enabled = e.target.value === "true";
+              touch();
+            } },
+              h("option", { value: "true", selected: takeover.enabled === true }, "开启"),
+              h("option", { value: "false", selected: takeover.enabled !== true }, "关闭")),
+            h("p", { class: "hint" }, "关闭后恢复每个供应商独立注册。开启后会话优先固定到具体 key，失败时回退并在成功后改绑。"),
+            takeoverError)), { open: true }),
+      collapsibleCard("routes:order", "路由优先级", "拖动或使用按钮调整启用供应商的优先级。模型由多个供应商提供时按此顺序尝试；会话已绑定的 key 优先于这里的新顺序。调整只写 global.takeoverRouting.order，保存后生效。",
+        [announcement,
+          rows.length ? h("div", { class: "stack route-list" }, rows) : h("p", { class: "hint" }, "暂无启用的供应商。"),
+          disabledIds.length ? h("p", { class: "hint" }, `已禁用并跳过：${disabledIds.join("、")}`) : null], { open: true }),
+      collapsibleCard("routes:declaration", "对外声明", "公开模型清单只来自各上游的模型别名，不在这里增删模型。以下字段仅覆盖向 Magpie 声明的元数据；留空或选择“推导”使用最高优先级候选上游的声明。没有候选上游的覆盖会保留但暂不生效。",
+        [h("div", { class: "grid" },
+          h("label", { class: "inline" }, "公开供应商名称", h("input", { type: "text", value: typeof providerMeta.name === "string" ? providerMeta.name : "", placeholder: "高级供应商", "aria-label": "公开供应商名称", oninput(e) { setProviderMeta(textOf(e.target)); } }))),
+          h("div", { class: "model-toolbar" }, addAlias, h("button", { type: "button", class: "ghost", onclick: addOverride }, "添加或编辑别名覆盖")),
+          cards.length ? h("div", { class: "stack" }, cards) : h("p", { class: "hint" }, "暂无已知模型别名；仍可先添加覆盖，等上游提供该别名后生效。")], { open: true }));
+  }
+
+  // ---------- Telegram Accounts ----------
+  function renderTelegram() {
+    const layer: PageObject = state.options.global ??= {};
+    const ctx: PageContext = { kind: "global", layer, set: (path, value) => setPath(layer, path, value), inherited: {} };
+    errorSlots = new Map();
+    fill(main,
+      h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "Telegram Accounts"), h("p", { class: "intro" }, "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。"))),
+      notices,
+      collapsibleCard("telegram:credentials", "应用凭据与账号", "从 my.telegram.org 获取应用凭据。代理使用服务进程的 ALL_PROXY、HTTPS_PROXY 或 HTTP_PROXY 设置（按此顺序）；修改后需重启服务。",
+        telegramAccountsField(ctx, { path: ["telegramAccounts"], label: "应用凭据与账号" }), { open: true }));
   }
 
   function renderMain() {
@@ -1564,7 +1583,10 @@
     renderVersion++;
     ensureSelection();
     const top = main.scrollTop, y = window.scrollY;
-    if (state.sel.kind === "json") renderJson(); else if (state.sel.kind === "routes") renderRoutes(); else renderForm(state.sel);
+    if (state.sel.kind === "json") renderJson();
+    else if (state.sel.kind === "routes") renderRoutes();
+    else if (state.sel.kind === "telegram") renderTelegram();
+    else renderForm(state.sel);
     main.scrollTop = top;
     if (y) window.scrollTo(0, y);
   }
@@ -1686,11 +1708,10 @@
       }
       if (JSON.stringify(next) !== JSON.stringify(discoveredCatalog)) {
         discoveredCatalog = next;
-        if (state.sel.kind === "routes" && takeoverEnabled()) { renderMain(); touch(); }
+        if (state.sel.kind === "routes") { renderMain(); touch(); }
       }
     } catch { /* 页面仍可使用静态模型声明编辑覆盖。 */ }
   }
-  if (takeoverEnabled()) void refreshDiscovered();
   const firstProvider = Object.keys(isObj(state.options.providers) ? state.options.providers : {})[0];
   state.sel = firstProvider ? { kind: "provider", name: firstProvider } : { kind: "global" };
   renderMain();
