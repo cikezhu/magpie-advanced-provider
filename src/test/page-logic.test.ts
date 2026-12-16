@@ -1666,3 +1666,66 @@ test("页面使用的 catalog 地址与服务端一致", () => {
   assert.equal(CATALOG_URL, L.CATALOG_URL);
   assert.deepEqual(LEVELS, L.LEVELS);
 });
+
+test("接管配置校验、顺序规则和派生模型与运行时一致", async () => {
+  const takeover = (enable = true) => ({
+    global: { takeoverRouting: { enabled: enable, order: ["missing", "b", "a", "b"], metadata: { coder: { protocol: "chat", name: "Coder", tool_call: true, limit: { context: 1000 } } } } },
+    providers: {
+      a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" }, onlyA: {} } },
+      b: { protocol: "anthropic", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } } },
+    },
+  });
+  const valid = takeover();
+  assert.deepEqual(L.validateAll(valid), []);
+  assert.equal(await serverAccepts(valid), true);
+  assert.deepEqual(L.effectiveRouteOrder(valid.global.takeoverRouting.order, ["a", "b"]), ["b", "a"]);
+  assert.deepEqual(L.takeoverDerived(valid), { coder: { providers: ["b", "a"], protocols: ["anthropic", "responses"] }, onlyA: { providers: ["a"], protocols: ["responses"] } });
+  assert.deepEqual(L.takeoverProblems(valid.global.takeoverRouting, valid.providers), []);
+
+  const invalid: TestOptions[] = [
+    { ...valid, global: { takeoverRouting: { enabled: "yes" } } },
+    { ...valid, global: { takeoverRouting: { enabled: true, metadata: { coder: { protocol: "bad" } } } } },
+    { ...valid, global: { takeoverRouting: { enabled: true, metadata: { coder: { keys: ["x"] } } } } },
+    { ...valid, global: { takeoverRouting: { enabled: true, order: "a" } } },
+    { ...valid, templates: { t: { takeoverRouting: {} } } },
+  ];
+  for (const options of invalid) {
+    assert.notDeepEqual(L.validateAll(options), [], JSON.stringify(options.global ?? options.templates));
+    assert.equal(await serverAccepts(options), false, JSON.stringify(options.global ?? options.templates));
+  }
+  const reserved = { ...valid, providers: { ...valid.providers, "advanced-provider": { baseURL: "https://c.example/v1", key: "kc", models: ["m"] } } };
+  assert.ok(L.validateAll(reserved).some((error) => error.scope === "global" && error.field === "takeoverRouting"));
+  assert.equal(await serverAccepts(reserved), false);
+});
+
+test("路由管理页仅在接管启用时显示，按钮可重排并写回草稿", async () => {
+  const modelOptions: TestOptions = {
+    global: { takeoverRouting: { enabled: true, order: ["a", "b"], metadata: { coder: { protocol: "chat", name: "Coder" } } } },
+    providers: {
+      a: { name: "甲", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } } },
+      b: { name: "乙", protocol: "anthropic", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } } },
+    },
+  };
+  const page = await loadPage(modelOptions, { fetch: async (url: string) => {
+    if (url === "api/takeover/catalog") return Response.json({ models: { coder: { providers: ["a", "b"], protocols: ["responses", "anthropic"], protocol: "chat" } } });
+    throw new Error(`unexpected ${url}`);
+  } });
+  assert.ok(page.nav("路由管理"));
+  page.nav("路由管理").fire("click");
+  assert.match(page.roots.main.textContent, /路由优先级/);
+  assert.match(page.roots.main.textContent, /由 b → a 提供|由 a → b 提供|对外协议/);
+  const lower = page.all().find((el) => el.attrs["aria-label"] === "降低 a 的优先级");
+  assert.ok(lower);
+  lower.fire("click");
+  const nameInput = page.byLabel("coder 显示名称");
+  assert.ok(nameInput);
+  nameInput.fire("input", "Coder UI 2");
+  const draft = page.json() as any;
+  assert.deepEqual(draft.global.takeoverRouting.order, ["b", "a"]);
+  assert.equal(draft.global.takeoverRouting.metadata.coder.name, "Coder UI 2");
+
+  const disabled = L.clone(modelOptions);
+  disabled.global.takeoverRouting.enabled = false;
+  const hidden = await loadPage(disabled, { fetch: async (url: string) => { throw new Error(`unexpected ${url}`); } });
+  assert.equal(hidden.nav("路由管理"), undefined);
+});

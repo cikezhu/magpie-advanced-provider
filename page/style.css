@@ -219,3 +219,17 @@ fieldset.chips legend { padding: 0 4px; font-size: 12px; font-weight: 600; }
 .page-head h2 { overflow-wrap: anywhere; }
 .nav-head { margin-top: 20px; }
 @media (max-width: 420px) { .jump { gap: 4px; } }
+
+.route-list { gap: 8px; margin: 12px 0; }
+.route-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.route-row.dragging { opacity: .55; }
+.route-row.drag-over { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
+.route-rank { flex: none; width: 22px; color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; text-align: center; }
+.route-handle { cursor: grab; touch-action: none; }
+.route-handle:active { cursor: grabbing; }
+.route-info { flex: 1; min-width: 0; }
+.route-info p { overflow-wrap: anywhere; }
+.route-actions { display: flex; flex: none; gap: 4px; }
+.card > .row { align-items: center; margin-top: 12px; }
+.card > .row input[type="text"] { flex: 1; }
+.card label.inline textarea { width: 100%; }

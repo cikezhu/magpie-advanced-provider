@@ -522,7 +522,7 @@ async function waitService(signal?: AbortSignal) {
       secrets.add(connection.token);
       const response = await fetch(serviceURL + "/internal/health", { redirect: "error", signal: AbortSignal.any([AbortSignal.timeout(500), ...(signal ? [signal] : [])]) });
       if (response.status === 200) {
-        assert.deepEqual(await response.json(), { service: "advanced-provider", version: 3 });
+        assert.deepEqual(await response.json(), { service: "advanced-provider", version: 4 });
         return;
       }
       await response.body?.cancel();
@@ -560,7 +560,7 @@ async function stopService() {
   try {
     const health = await fetch(publishedURL + "/internal/health", { redirect: "error", signal: AbortSignal.timeout(500) });
     assert.equal(health.status, 200);
-    assert.deepEqual(await health.json(), { service: "advanced-provider", version: 3 });
+    assert.deepEqual(await health.json(), { service: "advanced-provider", version: 4 });
   } catch (error) {
     if (((error as Error).cause as NodeJS.ErrnoException)?.code !== "ECONNREFUSED") throw error;
     listening = false;

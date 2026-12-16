@@ -217,7 +217,8 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
       const endpoint = endpoints.exec(path);
       const isConfig = Object.hasOwn(configEndpoints, path);
       const isCheckin = path === "/api/checkin/run";
-      if (endpoint || isConfig || isCheckin) {
+      const isTakeoverCatalog = path === "/api/takeover/catalog";
+      if (endpoint || isConfig || isCheckin || isTakeoverCatalog) {
         const sandbox = req.headers.origin === "null";
         if (!sandbox && req.headers.origin !== origin) return fail(res, 403, "来源无效");
         if (sandbox) res.setHeader("Access-Control-Allow-Origin", "null");
@@ -231,6 +232,13 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
         if (req.headers["x-page-token"] !== token) return fail(res, 403, "配置页已失效，请刷新页面");
         if (isConfig) return await configRequest(req, res, state, path.endsWith("/get") ? "get" : "set");
         if (isCheckin) return await checkinRequest(req, res, state);
+        if (isTakeoverCatalog) {
+          const body = await readJson(req, res, maxLoginBody);
+          if (!body) return;
+          if (Object.keys(body).length) return fail(res, 400);
+          const models = await state.current.runtime.takeoverCatalog?.() ?? {};
+          return json(res, 200, { models });
+        }
         return await loginRequest(req, res, logins, endpoint![1]);
       }
       if (path.includes("?")) return fail(res, 400);

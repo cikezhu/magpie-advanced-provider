@@ -61,7 +61,7 @@ async function available(origin: string) {
   await editor.text();
   const health = await fetch(origin + "/internal/health", { signal: AbortSignal.timeout(2000) });
   assert.equal(health.status, 200);
-  assert.deepEqual(await health.json(), { service: "advanced-provider", version: 3 });
+  assert.deepEqual(await health.json(), { service: "advanced-provider", version: 4 });
 }
 
 async function gone(service: StartedService, directory: string, origin: string) {

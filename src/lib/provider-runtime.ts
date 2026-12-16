@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import "../page/checkin-cron.ts";
 import "../../page/telegram-config.js";
@@ -15,6 +16,8 @@ import { CheckinScheduler, type ScheduledCheckin } from "./checkin/scheduler.ts"
 import { failureCode } from "./diagnostics.ts";
 import type { CheckinResult } from "./checkin/types.ts";
 import type { JsonObject, Protocol } from "./types.ts";
+import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, parseTakeoverRouting, effectiveRouteOrder, takeoverStateDir } from "./takeover-config.ts";
+import { TakeoverRouter, publicTakeoverModel, type TakeoverProviderView } from "./takeover-router.ts";
 
 const checkinCron = globalThis.AutocompactCheckinCron;
 
@@ -160,13 +163,18 @@ function mergeProviders(options: ProviderOptions, expanded?: Map<string, Provide
   if (Object.hasOwn(options, "provider")) throw new Error("顶层 provider 配置已移除，请迁移到 providers: { \"供应商 ID\": { ... } }");
   const defaults = options.global ?? {};
   if (typeof defaults !== "object" || Array.isArray(defaults)) throw new Error("global 必须是配置对象");
-  const { telegramAccounts, ...global } = defaults;
+  if (Object.hasOwn(options, "takeoverRouting")) throw new Error("takeoverRouting 只能配置在 global");
+  const { telegramAccounts, takeoverRouting: _takeoverRouting, ...global } = defaults;
   const problem = globalThis.AutocompactTelegramConfig.problem(telegramAccounts);
   if (problem) throw new Error(problem);
   const rejectTelegram = (layer: JsonObject) => {
     if (Object.hasOwn(layer, "telegramAccounts")) throw new Error("telegramAccounts 只能配置在 global");
   };
+  const rejectTakeover = (layer: JsonObject, path: string) => {
+    if (Object.hasOwn(layer, "takeoverRouting")) throw new Error(`${path}.takeoverRouting 只能配置在 global`);
+  };
   rejectTelegram(options);
+  rejectTakeover(options, "options");
   const rejectStandaloneBalanceKey = (config: JsonObject, path: string) => {
     if (Object.hasOwn(config, "balance_key")) throw new Error(`${path}.balance_key 已移除，请移入 API key 账号对象，与 cred 同级，值为令牌或 JSON 字符串`);
   };
@@ -181,6 +189,7 @@ function mergeProviders(options: ProviderOptions, expanded?: Map<string, Provide
     if (!name.trim()) throw new Error("template ID 不能为空");
     if (!template || typeof template !== "object" || Array.isArray(template)) throw new Error(`模板 ${name} 必须是配置对象`);
     rejectTelegram(template);
+    rejectTakeover(template, `templates.${name}`);
     rejectStandaloneBalanceKey(template, `templates.${name}`);
     validateSchedule(template, `templates.${name}`);
   }
@@ -191,6 +200,7 @@ function mergeProviders(options: ProviderOptions, expanded?: Map<string, Provide
     for (const [id, config] of entries) {
       if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("每个 provider 必须是配置对象");
       rejectTelegram(config);
+      rejectTakeover(config, `providers.${id}`);
       rejectStandaloneBalanceKey(config, `providers.${id}`);
       if (config.enabled !== false) validateSchedule(config, `providers.${id}`);
       if (config.id !== undefined && config.id !== id) throw new Error("provider.id 必须与 providers 中的键一致");
@@ -242,15 +252,18 @@ export interface ProviderRuntime {
   usage(id: string, keyId: string): Promise<ProviderUsage>;
   checkin(id: string, keyId: string, provider?: unknown): Promise<CheckinResult>;
   forward(id: string, keyId: string, request: Request): Promise<Response>;
+  takeoverCatalog?(): Promise<Record<string, { providers: string[]; protocols: string[]; protocol: Protocol }>>;
 }
 
 interface RuntimeProvider {
   descriptor: ProviderDescriptor;
   registration(signal: AbortSignal): Promise<{ models: ModelMap; icon?: string }>;
   models(keyId: string, signal: AbortSignal): Promise<ModelMap>;
+  rawModels(keyId: string, signal?: AbortSignal): Promise<ModelMap>;
   usage(keyId: string): Promise<ProviderUsage>;
   checkin(keyId: string, provider?: unknown): Promise<CheckinResult>;
   forward(keyId: string, request: Request): Promise<Response>;
+  forwardWithKey(keyId: string, key: string, request: Request): Promise<Response>;
 }
 
 function sameHeaders(left: Headers, right: Headers): boolean {
@@ -267,6 +280,10 @@ function publicModels(models: ModelMap): ModelMap {
 export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
   const expanded = new Map<string, ProviderAccount[]>();
   const configs = mergeProviders(options, expanded);
+  const takeoverConfig = parseTakeoverRouting(options.global?.takeoverRouting);
+  if (takeoverConfig.enabled && configs.some((config) => config.id === TAKEOVER_PROVIDER_ID)) {
+    throw new Error(`接管路由使用保留的供应商 ID ${TAKEOVER_PROVIDER_ID}，请修改该供应商的 ID`);
+  }
   const registry: TelegramAccounts | undefined = options.global?.telegramAccounts;
   // Validate the whole file before any credential writes or registration. Each
   // provider owns its accounts; Magpie keeps account 1 under the provider id
@@ -281,7 +298,8 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
       // names one stateDir: the first account keeps that directory, the others
       // get a subdirectory named by their key/pool id.
       if (account.authKey !== id) settings.stateDir = join(settings.stateDir, account.keyId);
-      return { account, settings, upstream: createUpstreamFallback(account.config, id), transport: undefined as Promise<SessionTransport> | undefined };
+      return { account, settings, upstream: createUpstreamFallback(account.config, id), transport: undefined as Promise<SessionTransport> | undefined,
+        keyTransports: new Map<string, Promise<SessionTransport>>() };
     });
     return { config, id, accounts };
   });
@@ -305,12 +323,45 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
   const upstreams = new Map<string, UpstreamFallback>();
   for (const entry of prepared) if (entry) upstreams.set(entry.id, entry.accounts[0].upstream);
   const providers = new Map<string, RuntimeProvider>();
-  const slots = prepared.map((entry) => {
-    if (!entry) return null;
-    const provider = prepareProvider(entry);
-    providers.set(entry.id, provider);
-    return provider.descriptor;
-  });
+  const runtimeProviders = prepared.map((entry) => entry ? prepareProvider(entry) : null);
+  runtimeProviders.forEach((provider) => { if (provider) providers.set(provider.descriptor.id, provider); });
+  let takeoverRouter: TakeoverRouter | undefined;
+  let slots: (ProviderDescriptor | null)[] = runtimeProviders.map((provider) => provider?.descriptor ?? null);
+  if (takeoverConfig.enabled) {
+    const entries = prepared.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    const order = effectiveRouteOrder(takeoverConfig.order, entries.map((entry) => entry.id));
+    const views: TakeoverProviderView[] = order.map((id) => {
+      const index = prepared.findIndex((entry) => entry?.id === id);
+      const entry = prepared[index]!;
+      const runtime = runtimeProviders[index]!;
+      return {
+        id: entry.id, name: entry.config.name ?? entry.id, protocol: entry.accounts[0].settings.protocol,
+        config: entry.config,
+        accounts: entry.accounts.map(({ account }) => {
+          const raw: unknown = account.config.key;
+          const keys: string[] = Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : typeof raw === "string" ? [raw] : [];
+          return {
+            keyId: account.keyId, authKey: account.authKey, keys,
+            models: (signal?: AbortSignal) => runtime.rawModels(account.keyId, signal),
+            forward: (key: string, request: Request) => runtime.forwardWithKey(account.keyId, key, request),
+          };
+        }),
+      };
+    });
+    takeoverRouter = new TakeoverRouter({ config: takeoverConfig, providers: views, stateDir: takeoverStateDir() });
+    const router = takeoverRouter;
+    providers.set(TAKEOVER_PROVIDER_ID, {
+      descriptor: router.descriptor,
+      registration: (signal) => router.registration(signal),
+      models: (_keyId, signal) => router.models(signal),
+      rawModels: () => router.models(),
+      usage: async () => ({ windows: [] }),
+      checkin: async () => ({ outcome: "inactive", message: "接管路由模式不提供供应商签到" }),
+      forward: (_keyId, request) => router.forward(request),
+      forwardWithKey: (_keyId, _key, request) => router.forward(request),
+    });
+    slots = [router.descriptor];
+  }
 
   function prepareProvider({ config, id, accounts }: NonNullable<typeof prepared[number]>): RuntimeProvider {
     const first = accounts[0];
@@ -366,25 +417,30 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
       }
       return handler;
     };
-    return {
-      descriptor,
-      async registration(signal: AbortSignal) {
-        const icon = config.icon ?? await discoverFavicon(first.settings.baseURL, config);
-        return { models: publicModels(await registeredModels(first, signal)), ...(icon ? { icon } : {}) };
-      },
-      async models(keyId: string, signal: AbortSignal) {
-        const held = byKeyId.get(keyId)!;
-        return publicModels(availableModels(await registeredModels(held, signal), held.account));
-      },
-      usage(keyId: string) { return providerUsage(byKeyId.get(keyId)!.account.config); },
-      async checkin(keyId: string, provider?: unknown): Promise<CheckinResult> {
-        const { account } = byKeyId.get(keyId)!;
-        if (!account.config.checkin) return { outcome: "inactive", message: "此账号未启用签到" };
-        if (!hasCheckinCredential(account.config)) return { outcome: "ineligible", message: "此账号未配置签到凭据" };
-        return checkinFor(account)(undefined, provider);
-      },
-      async forward(keyId: string, request: Request) {
-        const held = byKeyId.get(keyId)!;
+    const transportFor = (held: typeof first, forcedKey?: string) => {
+      if (!forcedKey) {
+        if (!held.transport) {
+          const scoped = new Map(upstreams);
+          scoped.set(id, held.upstream);
+          held.transport = createSessionTransport(settingsFor(held).transportOptions, { stateDir: settingsFor(held).stateDir, summaryProviders, upstreams: scoped });
+          held.transport.catch(() => { held.transport = undefined; });
+        }
+        return held.transport;
+      }
+      const cacheKey = createHash("sha256").update(forcedKey).digest("hex");
+      let pending = held.keyTransports.get(cacheKey);
+      if (!pending) {
+        const settings = settingsFor(held);
+        const scoped = new Map(upstreams);
+        scoped.set(id, createUpstreamFallback({ ...held.account.config, key: forcedKey, apiKey: undefined }, id));
+        pending = createSessionTransport(settings.transportOptions, { stateDir: settings.stateDir, summaryProviders, upstreams: scoped });
+        held.keyTransports.set(cacheKey, pending);
+        pending.catch(() => { if (held.keyTransports.get(cacheKey) === pending) held.keyTransports.delete(cacheKey); });
+      }
+      return pending;
+    };
+    function settingsFor(held: typeof first) { return held.settings; }
+    async function forwardRequest(held: typeof first, keyId: string, request: Request, forcedKey?: string) {
         const { settings, account } = held;
         const url = new URL(request.url), target = new URL(settings.baseURL + "/");
         const prefix = "/internal/providers/" + id + "/accounts/" + keyId + "/v1/";
@@ -422,15 +478,36 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
         }
         for (const [name, value] of Object.entries(settings.config.headers ?? {})) headers.set(name, value);
         for (const name of [modelHeader, "x-service-token", "x-service-registration"]) headers.delete(name);
-        if (!held.transport) {
-          const scoped = new Map(upstreams);
-          scoped.set(id, held.upstream);
-          held.transport = createSessionTransport(settings.transportOptions, { stateDir: settings.stateDir, summaryProviders, upstreams: scoped });
-          held.transport.catch(() => { held.transport = undefined; });
-        }
-        const authenticated = accountHeaders(headers, providerCredentials(account.config, id)[0], settings.protocol);
+        const authenticated = accountHeaders(headers, forcedKey ?? providerCredentials(account.config, id)[0], settings.protocol);
         const init = { method: request.method, headers: authenticated, body: request.body, signal: request.signal, duplex: "half" };
-        return (await held.transport).fetch(id, new Request(target, init));
+        return (await transportFor(held, forcedKey)).fetch(id, new Request(target, init));
+    }
+    return {
+      descriptor,
+      async registration(signal: AbortSignal) {
+        const icon = config.icon ?? await discoverFavicon(first.settings.baseURL, config);
+        return { models: publicModels(await registeredModels(first, signal)), ...(icon ? { icon } : {}) };
+      },
+      async models(keyId: string, signal: AbortSignal) {
+        const held = byKeyId.get(keyId)!;
+        return publicModels(availableModels(await registeredModels(held, signal), held.account));
+      },
+      usage(keyId: string) { return providerUsage(byKeyId.get(keyId)!.account.config); },
+      async checkin(keyId: string, provider?: unknown): Promise<CheckinResult> {
+        const { account } = byKeyId.get(keyId)!;
+        if (!account.config.checkin) return { outcome: "inactive", message: "此账号未启用签到" };
+        if (!hasCheckinCredential(account.config)) return { outcome: "ineligible", message: "此账号未配置签到凭据" };
+        return checkinFor(account)(undefined, provider);
+      },
+      async rawModels(keyId: string, signal?: AbortSignal) {
+        const held = byKeyId.get(keyId)!;
+        return availableModels(await registeredModels(held, signal), held.account);
+      },
+      async forward(keyId: string, request: Request) {
+        return forwardRequest(byKeyId.get(keyId)!, keyId, request);
+      },
+      async forwardWithKey(keyId: string, key: string, request: Request) {
+        return forwardRequest(byKeyId.get(keyId)!, keyId, request, key);
       },
     };
   }
@@ -466,7 +543,7 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
       return new Response(body, result) as T;
     } finally { if (!streaming) release(); }
   }
-  const registrationShape = JSON.stringify(prepared.map((entry) => {
+  const providerShape = prepared.map((entry) => {
     if (!entry) return null;
     const { config, id, accounts } = entry;
     const source = config.key ?? config.apiKey;
@@ -483,7 +560,28 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
           implicitIdentity: typeof identity === "object" && identity?.id !== undefined ? undefined : account.config.key };
       }),
     };
-  }));
+  });
+  let registrationShape: string;
+  if (takeoverRouter) {
+    const entries = prepared.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    const order = effectiveRouteOrder(takeoverConfig.order, entries.map((entry) => entry.id));
+    const automatic = entries.some((entry) => entry.config.models === undefined);
+    if (automatic) {
+      registrationShape = JSON.stringify({ takeover: true, provider: takeoverConfig.provider, order, metadata: Object.fromEntries(takeoverConfig.metadata), providers: providerShape });
+    } else {
+      const publicCatalog: Record<string, ModelConfig> = {};
+      for (const id of order) {
+        const entry = entries.find((item) => item.id === id)!;
+        const protocol = entry.accounts[0].settings.protocol;
+        for (const [alias, model] of Object.entries(entry.accounts[0].settings.models)) {
+          if (Object.hasOwn(publicCatalog, alias)) continue;
+          const override = takeoverConfig.metadata.get(alias);
+          publicCatalog[alias] = publicTakeoverModel(alias, override, model, override?.protocol ?? protocol);
+        }
+      }
+      registrationShape = JSON.stringify({ takeover: true, provider: takeoverConfig.provider, catalog: publicCatalog });
+    }
+  } else registrationShape = JSON.stringify(providerShape);
   return {
     registrationShape,
     slots,
@@ -499,7 +597,11 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
         await scheduler?.close();
         for (const entry of prepared) if (entry) for (const held of entry.accounts) {
           if (held.transport) await (await held.transport).close();
+          for (const pending of held.keyTransports.values()) {
+            try { await (await pending).close(); } catch { /* 失败的惰性传输无需关闭 */ }
+          }
         }
+        await takeoverRouter?.retire();
       })();
     },
     registration: (id, signal) => run(id, p => p.registration(signal)),
@@ -507,6 +609,7 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
     usage: (id, keyId) => run(id, p => p.usage(keyId)),
     checkin: (id, keyId, provider) => run(id, p => p.checkin(keyId, provider)),
     forward: (id, keyId, request) => run(id, p => p.forward(keyId, request)),
+    ...(takeoverRouter ? { takeoverCatalog: () => takeoverRouter!.catalogSummary() } : {}),
   };
 }
 

@@ -1,5 +1,5 @@
 type PageEntryKind = "provider" | "template";
-type PageFormSelection = { kind: "global"; name?: never } | { kind: PageEntryKind; name: string };
+type PageFormSelection = { kind: "global"; name?: never } | { kind: PageEntryKind; name: string } | { kind: "routes"; name?: never };
 type PageSelection = PageFormSelection | { kind: "json"; name?: never };
 interface PageOptions extends PageObject {
   global?: PageObject;

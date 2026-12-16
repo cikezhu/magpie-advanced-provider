@@ -61,6 +61,9 @@ interface PageLogic {
   fillModel(model: PageObject, meta: PiModelMetadata, overwrite?: boolean): number;
   validateLayer(cfg: PageObject, options?: { partialCheckin?: boolean }): PageProblem[];
   validateAll(options: PageObject): PageError[];
+  takeoverProblems(value: unknown, providers?: PageObject): PageProblem[];
+  effectiveRouteOrder(order: unknown, providerIds: string[]): string[];
+  takeoverDerived(options: PageObject): Record<string, { providers: string[]; protocols: string[] }>;
 }
 declare var AutocompactLogic: PageLogic;
 
@@ -442,9 +445,102 @@ declare var AutocompactLogic: PageLogic;
     return errors;
   }
 
+  const TAKEOVER_ID = "advanced-provider";
+  const TAKEOVER_META_FIELDS = ["protocol", "name", "tool_call", "reasoning", "temperature", "attachment", "modalities", "cost", "limit", "options", "variants"];
+  const TAKEOVER_BOOLS = ["tool_call", "reasoning", "temperature", "attachment"];
+
+  function takeoverProblems(value: unknown, providers?: PageObject): PageProblem[] {
+    const problems: PageProblem[] = [];
+    const add = (field: string, message: string) => { problems.push({ field, message }); };
+    if (value === undefined) return problems;
+    if (!isObj(value)) { add("takeoverRouting", "必须是对象"); return problems; }
+    for (const key of Object.keys(value)) if (!["enabled", "provider", "order", "metadata"].includes(key)) add(`takeoverRouting.${key}`, "不是支持的配置字段");
+    if (value.enabled !== undefined && typeof value.enabled !== "boolean") add("takeoverRouting.enabled", "必须是布尔值");
+    if (value.provider !== undefined) {
+      if (!isObj(value.provider)) add("takeoverRouting.provider", "必须是对象");
+      else for (const [key, entry] of Object.entries(value.provider)) {
+        if (!["name", "icon"].includes(key)) add(`takeoverRouting.provider.${key}`, "不是支持的声明字段");
+        else if (typeof entry !== "string" || !entry.trim()) add(`takeoverRouting.provider.${key}`, "必须是非空字符串");
+      }
+    }
+    if (value.order !== undefined && (!Array.isArray(value.order) || value.order.some((entry) => typeof entry !== "string" || !entry.trim()))) {
+      add("takeoverRouting.order", "必须是供应商 ID 字符串数组");
+    }
+    if (value.metadata !== undefined) {
+      if (!isObj(value.metadata)) add("takeoverRouting.metadata", "必须是对象");
+      else for (const [alias, raw] of Object.entries(value.metadata)) {
+        const base = `takeoverRouting.metadata.${alias}`;
+        if (!alias.trim()) { add("takeoverRouting.metadata", "模型别名不能为空"); continue; }
+        if (!isObj(raw)) { add(base, "必须是对象"); continue; }
+        for (const key of Object.keys(raw)) if (!TAKEOVER_META_FIELDS.includes(key)) add(`${base}.${key}`, "不是支持的声明字段");
+        if (raw.protocol !== undefined && !PROTOCOLS.includes(raw.protocol)) add(`${base}.protocol`, "必须是 responses、chat 或 anthropic");
+        if (raw.name !== undefined && (typeof raw.name !== "string" || !raw.name.trim())) add(`${base}.name`, "必须是非空字符串");
+        for (const field of TAKEOVER_BOOLS) if (raw[field] !== undefined && typeof raw[field] !== "boolean") add(`${base}.${field}`, "必须是布尔值");
+        for (const field of ["modalities", "cost", "limit", "options", "variants"]) if (raw[field] !== undefined && !isObj(raw[field])) add(`${base}.${field}`, "必须是对象");
+        if (isObj(raw.modalities)) for (const kind of ["input", "output"]) {
+          const list = raw.modalities[kind];
+          if (list !== undefined && (!Array.isArray(list) || !list.length || list.some((entry) => typeof entry !== "string" || !entry.trim()))) add(`${base}.modalities.${kind}`, "必须是非空字符串数组");
+        }
+        if (isObj(raw.limit)) for (const field of ["context", "output"]) {
+          const entry = raw.limit[field];
+          if (entry !== undefined && (!Number.isSafeInteger(entry) || entry <= 0)) add(`${base}.limit.${field}`, "必须是正整数");
+        }
+        if (isObj(raw.cost)) {
+          for (const field of ["input", "output"]) {
+            const entry = raw.cost[field];
+            if (entry !== undefined && (typeof entry !== "number" || !Number.isFinite(entry) || entry < 0)) add(`${base}.cost.${field}`, "必须是非负数值");
+          }
+          if (raw.cost.cache !== undefined) {
+            if (!isObj(raw.cost.cache)) add(`${base}.cost.cache`, "必须是对象");
+            else for (const field of ["read", "write"]) {
+              const entry = raw.cost.cache[field];
+              if (entry !== undefined && (typeof entry !== "number" || !Number.isFinite(entry) || entry < 0)) add(`${base}.cost.cache.${field}`, "必须是非负数值");
+            }
+          }
+        }
+        if (isObj(raw.variants)) for (const [name, variant] of Object.entries(raw.variants)) {
+          if (!isObj(variant)) add(`${base}.variants.${name}`, "必须是对象");
+        }
+      }
+    }
+    if (value.enabled === true && isObj(providers) && Object.hasOwn(providers, TAKEOVER_ID)) {
+      add("takeoverRouting", `接管路由使用保留的供应商 ID ${TAKEOVER_ID}，请修改该供应商的 ID`);
+    }
+    return problems;
+  }
+
+  function effectiveRouteOrder(order: unknown, providerIds: string[]) {
+    const listed = Array.isArray(order) ? order.filter((id): id is string => typeof id === "string") : [];
+    const available = new Set(providerIds);
+    const result = listed.filter((id, index) => available.has(id) && listed.indexOf(id) === index);
+    for (const id of providerIds) if (!result.includes(id)) result.push(id);
+    return result;
+  }
+
+  function takeoverDerived(options: PageObject) {
+    const providers = isObj(options.providers) ? options.providers : {};
+    const enabled = Object.entries(providers).filter(([, cfg]) => isObj(cfg) && cfg.enabled !== false);
+    const order = effectiveRouteOrder(isObj(options.global?.takeoverRouting) ? options.global.takeoverRouting.order : undefined, enabled.map(([id]) => id));
+    const result: Record<string, { providers: string[]; protocols: string[] }> = {};
+    for (const id of order) {
+      const cfg = providers[id];
+      if (!isObj(cfg)) continue;
+      const protocol = typeof cfg.protocol === "string" ? cfg.protocol : "responses";
+      const models = cfg.models;
+      const aliases = Array.isArray(models) ? models.filter((entry): entry is string => typeof entry === "string")
+        : isObj(models) ? Object.keys(models) : [];
+      for (const alias of aliases) {
+        const entry = result[alias] ?? (result[alias] = { providers: [], protocols: [] });
+        if (!entry.providers.includes(id)) entry.providers.push(id);
+        if (!entry.protocols.includes(protocol)) entry.protocols.push(protocol);
+      }
+    }
+    return result;
+  }
+
   const mergedFor = (options: PageObject, config: PageObject) => {
     const templates = isObj(options.templates) ? options.templates : {};
-    const { telegramAccounts: _registry, ...defaults } = isObj(options.global) ? options.global : {};
+    const { telegramAccounts: _registry, takeoverRouting: _takeover, ...defaults } = isObj(options.global) ? options.global : {};
     const merged = mergeConfig({}, defaults);
     for (const name of asList(config.templates)) if (isObj(templates[name])) mergeConfig(merged, templates[name]);
     const { templates: _t, ...own } = config;
@@ -516,6 +612,11 @@ declare var AutocompactLogic: PageLogic;
       if (Object.hasOwn(layer, "telegramAccounts")) add(scope, "telegramAccounts", "telegramAccounts 只能配置在 global");
     };
     rejectTelegram("root", options);
+    const rejectTakeover = (scope: PageScope, layer: PageObject, path: string) => {
+      if (Object.hasOwn(layer, "takeoverRouting")) add(scope, "takeoverRouting", `${path}takeoverRouting 只能配置在 global`);
+    };
+    rejectTakeover("root", options, "");
+    if (isObj(options.global)) for (const e of takeoverProblems(options.global.takeoverRouting, options.providers)) add("global", e.field, e.message);
     const problem = globalThis.AutocompactTelegramConfig.problem(options.global?.telegramAccounts);
     if (problem) add("global", "telegramAccounts", problem);
     if (Object.hasOwn(options, "provider")) add("root", "provider", "顶层 provider 已移除，请改用 providers");
@@ -525,7 +626,7 @@ declare var AutocompactLogic: PageLogic;
     else for (const [name, template] of Object.entries(templates)) {
       if (!name.trim()) add(`template:${name}`, "name", "模板 ID 不能为空");
       if (!isObj(template)) add(`template:${name}`, "", "模板必须是配置对象");
-      else { rejectTelegram(`template:${name}`, template); layer(`template:${name}`, template); }
+      else { rejectTelegram(`template:${name}`, template); rejectTakeover(`template:${name}`, template, "模板 "); layer(`template:${name}`, template); }
     }
     if (options.providers === undefined) return errors;
     if (!isObj(options.providers)) { add("root", "providers", "providers 必须是对象"); return errors; }
@@ -536,6 +637,7 @@ declare var AutocompactLogic: PageLogic;
       const scope = `provider:${id}` as const;
       if (!isObj(config)) { add(scope, "", "供应商必须是配置对象"); continue; }
       rejectTelegram(scope, config);
+      rejectTakeover(scope, config, "供应商 ");
       if (!ID_RE.test(id)) add(scope, "id", "ID 只能用小写字母、数字、_ 或 -，且以字母或数字开头");
       const refs = config.templates ?? [];
       if (!Array.isArray(refs) || refs.some((name) => typeof name !== "string" || !isObj(templates) || !Object.hasOwn(templates, name))) {
@@ -599,5 +701,6 @@ declare var AutocompactLogic: PageLogic;
 
   globalThis.AutocompactLogic = { ID_RE, MAX_PROVIDERS, PROTOCOLS, PRESETS, CATALOG_URL, LEVELS, isObj, clone, mergeConfig, mergedFor, getPath, setPath, renameKey, asList,
     checkinCron, pruned, checkinAccount,
-    hasLegacyCheckinCredentials, migrateLegacyCheckinCredentials, checkinForMode, modelProblems, findCatalogModel, catalogMetadata, fillModel, validateLayer, validateAll };
+    hasLegacyCheckinCredentials, migrateLegacyCheckinCredentials, checkinForMode, modelProblems, findCatalogModel, catalogMetadata, fillModel, validateLayer, validateAll,
+    takeoverProblems, effectiveRouteOrder, takeoverDerived };
 })();
