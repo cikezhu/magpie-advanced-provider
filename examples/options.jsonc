@@ -13,7 +13,7 @@
     // 保存后，在 Telegram Accounts 点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
     // 明文 HTTP 会暴露配置、二维码和两步验证密码；仅在可信网络使用，建议 HTTPS。不要把会话或密码写进配置。
     // 会话明文保存在宿主 $XDG_STATE_HOME/magpie-autocompact/_telegram/（默认 ~/.local/state 下），迁移后重新扫码。
-    // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 的 telegramAccount 或自定义签到的 cred。
+    // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 或 iOSAI 的 telegramAccount 或自定义签到的 cred。
     // "maxMessages": 80,
     // "compactionTargetRatio": 0.5,
     // "timeoutMs": 120000,
@@ -190,6 +190,9 @@
       // Keyruo：在账号或密钥池外层引用已扫码登录的 Telegram 账号。向 @keyruobot 发送 /checkin，在 https://keyruo.com 兑换。
       // "key": { "key": "replace-with-api-key", "telegramAccount": "personal", "cred": "replace-with-refresh-token" },
       // "checkin": { "type": "preset", "preset": "keyruo", "timeoutMs": 30000 },
+      // iOSAI：在账号或密钥池外层引用已扫码登录的 Telegram 账号。向 @iosiosai_bot（9206466789）发送 /checkin，在 https://api.duduplus.cv 兑换。
+      // "key": { "key": "replace-with-api-key", "telegramAccount": "personal", "cred": "replace-with-refresh-token" },
+      // "checkin": { "type": "preset", "preset": "iosai", "timeoutMs": 30000 },
       // AgentRouter 账号登录签到：HTTPS baseURL 指向站点根或 /v1；站点开启 Turnstile 时无法自动登录。
       // 对应 API key 对象的 cred 填 JSON 字符串："cred": "{\"username\":\"邮箱或用户名\",\"secret\":\"站点登录口令\"}"。
       // "checkin": { "type": "preset", "preset": "agentrouter-account", "timeoutMs": 15000 },
@@ -221,7 +224,22 @@
       // timeoutMs 默认 15000，至少 100，不支持 0；只能取消协作式异步任务，不能中断同步死循环。
       "checkin": false,
 
-      "timeoutMs": 120000, // 请求级静默超时，单位 ms；每个压缩、摘要或推理阶段重新计时。切换地址、密钥或下游保活不重置计时；0 关闭此层超时。
+      "timeoutMs": 120000, // 请求级静默超时，单位 ms；每个压缩、摘要或推理阶段重新计时。切换地址、密钥、重试等待或下游保活不重置计时；0 关闭此层超时。
+      // 可选：上游瞬时失败重试（默认关闭）。所有经过供应商路由的请求（推理、压缩/摘要、模型发现、管理路由）都会应用。
+      // 网络异常/单次尝试超时、HTTP 408、429、5xx 触发指数退避；其他 4xx 不原地重试，仍按现有 fallback 换地址或 key。
+      // 429/503 等失败响应带有效 Retry-After（秒数或 HTTP-date）时优先使用该值，仍受 maxDelayMs 限制。
+      // 收到 2xx 后不重试（正文/SSE 中途错误不重试）；重试与 fallback 都可能重复执行已到达上游的请求，注意重复执行和计费风险。
+      // 单账号（key 为单个密钥字符串或单密钥对象）使用 maxRetries；账号池使用 pool.sameKeyRetries 与 pool.switchKeyRetries。
+      // 第 n 次重试前等待 min(maxDelayMs, initialDelayMs × 2^(n-1))；n 为本次请求内的重试序号。
+      // 每次尝试一个 key 时会先按顺序试完该 key 的全部 baseURL，全部失败后才退避并重试该 key。
+      // 账号池每个 key 最多尝试一次；pool.switchKeyRetries 省略时保持现有“尝试所有 key”，设置后限制换 key 次数（0 只用当前 key）。
+      // 同一 key 原地重试复用上游 session ID；换 key 仍生成新 session ID；只有 2xx 才更新会话 key 绑定。
+      // "retry": {
+      //   "maxRetries": 2,
+      //   "initialDelayMs": 500,
+      //   "maxDelayMs": 30000,
+      //   "pool": { "sameKeyRetries": 1, "switchKeyRetries": 2 }
+      // },
       // 持久状态包括对话内容、摘要和加密上下文，请为每个供应商使用独立目录。
       // 省略时使用 XDG_STATE_HOME 或用户默认状态目录下的 magpie-autocompact/<ID>。
       // 改变目录后旧响应链无法从新目录恢复；不同密钥的状态也互相隔离。

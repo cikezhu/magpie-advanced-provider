@@ -386,6 +386,27 @@ declare var AutocompactLogic: PageLogic;
     int("maxMessages", cfg.maxMessages, { min: 0, max: 100000 });
     int("maxRequests", cfg.maxRequests, { min: 0, max: 100000 });
     int("timeoutMs", cfg.timeoutMs, { min: 100 });
+    if (cfg.retry !== undefined) {
+      if (!isObj(cfg.retry)) add("retry", "必须是对象");
+      else {
+        const count = (field: string, value: unknown) => {
+          if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > 20)) add(field, "必须是 0–20 的整数");
+        };
+        const delay = (field: string, value: unknown) => {
+          if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > 600000)) add(field, "必须是 0–600000 的整数");
+        };
+        count("retry.maxRetries", cfg.retry.maxRetries);
+        delay("retry.initialDelayMs", cfg.retry.initialDelayMs);
+        delay("retry.maxDelayMs", cfg.retry.maxDelayMs);
+        if (cfg.retry.pool !== undefined) {
+          if (!isObj(cfg.retry.pool)) add("retry.pool", "必须是对象");
+          else {
+            count("retry.pool.sameKeyRetries", cfg.retry.pool.sameKeyRetries);
+            count("retry.pool.switchKeyRetries", cfg.retry.pool.switchKeyRetries);
+          }
+        }
+      }
+    }
     ratio("compactionTargetRatio", cfg.compactionTargetRatio);
     ratio("maxRetainedRatio", cfg.maxRetainedRatio);
     if (cfg.contextWindowPrompt !== undefined && typeof cfg.contextWindowPrompt !== "boolean"

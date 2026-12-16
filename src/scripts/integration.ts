@@ -264,6 +264,7 @@ upstream.listen(0, "127.0.0.1"); await once(upstream, "listening");
 const upstreamURL = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
 const fallbackAttempts: FallbackAttempt[] = [], fallbackSessionAttempts: SessionAttempt[] = [];
 const fallbackSessionSuccess = new Map<string, Set<string>>();
+const fallbackRetryFailures = new Map<string, number>();
 let fallbackSuccess = "b:local-fallback-key-2";
 const fallbackUpstreams: Server[] = [];
 for (const base of ["a", "b"]) {
@@ -282,6 +283,11 @@ for (const base of ["a", "b"]) {
       headerSessionId: req.headers["session-id"], headerSessionAlias: req.headers.session_id,
       turnState: req.headers["x-codex-turn-state"] });
     res.setHeader("content-type", "application/json");
+    const retryLabel = [...fallbackRetryFailures.keys()].find((value) => JSON.stringify(body?.input ?? "").includes(value));
+    if (retryLabel && (fallbackRetryFailures.get(retryLabel) ?? 0) > 0) {
+      fallbackRetryFailures.set(retryLabel, fallbackRetryFailures.get(retryLabel)! - 1);
+      res.writeHead(503).end(JSON.stringify({ error: { message: "Local transient retry failure" } })); return;
+    }
     if (allowed ? !allowed.has(pair) : pair !== fallbackSuccess) {
       const status = key === "local-fallback-key-1" ? (base === "a" ? 401 : 403) : 503;
       res.writeHead(status).end(JSON.stringify({ error: { message: "Local fallback candidate unavailable" } })); return;
@@ -1650,7 +1656,23 @@ async function testFallback() {
     assert.equal(sessionAttempts(session).at(-1)!.sessionId, session === "A" ? aSessionId : bSessionId,
       `Session ${session}'s generated upstream ID must survive a real host restart`);
   }
-  console.log("PASS: same-provider 2 URLs x 2 keys: URL-before-key attempts, JSON/SSE, recovery, queue persistence across host reload and reset on service restart, discovery routing, isolated session-key affinity, key-switch session ID rotation, all-failed rollback, and durable restart persistence.");
+  // Provider retry: a pool key's whole URL group is retried after transient failures.
+  await stopGateway();
+  fallbackRetryFailures.set("retry-single", 2);
+  fallbackSuccess = initialPairs[3];
+  await setOptions({ providers: { fallback_retry: {
+    ...fallbackConfig,
+    key: { id: "retrypool", keys: ["local-fallback-key-2"] },
+    retry: { initialDelayMs: 1, maxDelayMs: 1, pool: { sameKeyRetries: 1 } },
+    stateDir: join(sandbox, "fallback-retry-state"),
+  } } });
+  await restartService();
+  await startGateway();
+  fallbackStart = fallbackAttempts.length;
+  const retryReply = await request("responses", { model: "fallback_retry/test", input: "retry-single transient upstream failure", store: false, stream: false });
+  assert.match(retryReply, /fallback reply/);
+  assertFallbackAttempts(fallbackStart, [initialPairs[2], initialPairs[3], initialPairs[2], initialPairs[3]]);
+  console.log("PASS: same-provider 2 URLs x 2 keys: URL-before-key attempts, JSON/SSE, recovery, queue persistence across host reload and reset on service restart, discovery routing, isolated session-key affinity, key-switch session ID rotation, all-failed rollback, durable restart persistence, and provider-level retry after transient failures.");
   await stopGateway();
 }
 

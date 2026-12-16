@@ -45,6 +45,8 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, contextWindowPrompt: "窗口 {n}" }),
     wrap({ ...base, balance: true }),
     wrap({ ...base, balance: false }),
+    wrap({ ...base, retry: { maxRetries: 2, initialDelayMs: 500, maxDelayMs: 30000, pool: { sameKeyRetries: 1, switchKeyRetries: 2 } } }),
+    wrap({ ...base, retry: { maxRetries: 20, initialDelayMs: 0, maxDelayMs: 600000 } }),
     wrap({ ...base, enabled: false, baseURL: "bad" }),
     wrap({ ...base }, { global: { maxMessages: 80 }, templates: { t: { timeoutMs: 30000 } } }),
     // 应被拒绝
@@ -77,11 +79,34 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, templates: ["missing"] }),
     wrap({ ...base, diagnostics: "yes" }),
     wrap({ ...base, responses: { enabled: "no" } }),
+    wrap({ ...base, retry: [] }),
+    wrap({ ...base, retry: null }),
+    wrap({ ...base, retry: "off" }),
+    wrap({ ...base, retry: { maxRetries: -1 } }),
+    wrap({ ...base, retry: { maxRetries: 21 } }),
+    wrap({ ...base, retry: { maxRetries: 1.5 } }),
+    wrap({ ...base, retry: { initialDelayMs: 600001 } }),
+    wrap({ ...base, retry: { maxDelayMs: -1 } }),
+    wrap({ ...base, retry: { pool: "x" } }),
+    wrap({ ...base, retry: { pool: { sameKeyRetries: 21 } } }),
+    wrap({ ...base, retry: { pool: { switchKeyRetries: 1.5 } } }),
   ];
   for (const options of cases) {
     const page = L.validateAll(options).length === 0;
     assert.equal(page, await serverAccepts(options), JSON.stringify(options));
   }
+});
+
+test("retry 配置在 global、模板与供应商间递归合并", async () => {
+  const options = wrap({ ...base, templates: ["t"], retry: { pool: { switchKeyRetries: 2 } } }, {
+    global: { retry: { initialDelayMs: 100, pool: { sameKeyRetries: 1 } } },
+    templates: { t: { retry: { maxDelayMs: 1000 } } },
+  });
+  assert.deepEqual(L.mergedFor(options, options.providers.main).retry, {
+    initialDelayMs: 100, pool: { sameKeyRetries: 1, switchKeyRetries: 2 }, maxDelayMs: 1000,
+  });
+  assert.equal(L.validateAll(options).length, 0);
+  assert.equal(await serverAccepts(options), true);
 });
 
 test("balance_key 仅在账号和池绑定中接受令牌或 JSON 对象字符串", async () => {

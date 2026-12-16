@@ -177,6 +177,7 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true`。仅自签名证书的开发环境设为 `false`。 |
 | `icon` | 供应商图标 URL 或路径。省略时自动探测站点图标。 |
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭。 |
+| `retry` | 上游瞬时失败重试：`maxRetries`（单账号）、`pool.sameKeyRetries` / `pool.switchKeyRetries`（账号池）、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。 |
 | `diagnostics` | 默认关闭。开启后服务标准错误输出 `[magpie-advanced-provider]` 请求结构、缓存命中、压缩结果、耗时和失败类别，不记录正文或凭据。需要查看时先停止自动启动的服务，再在终端前台启动。 |
 
 - 默认 `stateDir` 为 `~/.local/state/magpie-autocompact/<供应商 ID>`，也可用 `XDG_STATE_HOME` 或 `stateDir` 指定。
@@ -232,6 +233,7 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | --- | --- | --- |
 | Xingchi（星驰） | `xingchi` | 网页 refresh token |
 | Keyruo | `keyruo` | 网页 refresh token；同级 `telegramAccount` 选已登录账号 |
+| iOSAI | `iosai` | 网页 refresh token；同级 `telegramAccount` 选已登录账号 |
 | AgentRouter | `agentrouter-account` | JSON `{"username":"…","secret":"…"}` |
 | AnyRouter | `anyrouter` | JSON `{"username":"…","secret":"…"}` |
 | apikey.casa | `apikey-casa` | 网页 refresh token |
@@ -269,9 +271,23 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 
 预设核对 `@keyruobot` 的机器人 ID `9043183295`，发送 `/checkin`，只从新回复提取单个兑换码，固定向 `https://keyruo.com` 兑换。已签到但未返回兑换码时，请核对网页兑换记录。兑换结果不明时不重发，请从机器人对话取码并核对后手动兑换。
 
+#### iOSAI 签到兑换
+
+在账号或密钥池外层选择已登录的 Telegram 账号，另填 iOSAI 网页 refresh token。例如：
+
+```json
+{
+  "baseURL": "https://api.duduplus.cv/v1",
+  "key": { "key": "replace-with-api-key", "telegramAccount": "personal", "cred": "replace-with-refresh-token" },
+  "checkin": { "type": "preset", "preset": "iosai", "timeoutMs": 30000 }
+}
+```
+
+预设核对 `@iosiosai_bot` 的机器人 ID `9206466789`，发送 `/checkin`，只从新回复提取单个兑换码，固定向 `https://api.duduplus.cv` 兑换。已签到但未返回兑换码时，请核对网页兑换记录。兑换结果不明时不重发，请从机器人对话取码并核对后手动兑换。
+
 #### Telegram Accounts
 
-Keyruo 和自定义签到可使用个人 Telegram 账号。所有账号共用一套应用凭据，不支持机器人登录。仅在 `global` 配置以下对象，不使用时省略整项：
+Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号共用一套应用凭据，不支持机器人登录。仅在 `global` 配置以下对象，不使用时省略整项：
 
 ```json
 {
@@ -285,7 +301,7 @@ Keyruo 和自定义签到可使用个人 Telegram 账号。所有账号共用一
 
 1. 在 [my.telegram.org](https://my.telegram.org) 创建应用，将 API ID（1–2147483647 的整数）和 API Hash（32 个十六进制字符）填入「全局设置 → Telegram Accounts」。添加至少一个不重复的账号 ID；用小写字母、数字、`_` 和 `-`，以字母或数字开头。ID 是引用名，不是手机号。
 2. 保存配置后即可登录；插件需重新加载以同步模型。若页面已失效，请刷新。点击「扫码登录」，用手机 Telegram → 设置 → 设备 → 连接桌面设备扫描，按需输入两步验证密码。每轮限时 180 秒；失败后重新扫码。「本机已保存」只表示本机有会话，实际使用时才联网验证。
-3. 在供应商的单个账号或密钥池外层选择账号。Keyruo 用 `telegramAccount: "personal"` 引用账号，`cred` 保留给网页 refresh token。`code`、`module`、`upload` 按去除首尾空白的 `cred` 精确匹配账号 ID；池内 `keys[j].cred` 不参与。未匹配时不默认选取首个账号。其他预设不使用 Telegram。
+3. 在供应商的单个账号或密钥池外层选择账号。Keyruo 和 iOSAI 用 `telegramAccount: "personal"` 引用账号，`cred` 保留给网页 refresh token。`code`、`module`、`upload` 按去除首尾空白的 `cred` 精确匹配账号 ID；池内 `keys[j].cred` 不参与。未匹配时不默认选取首个账号。其他预设不使用 Telegram。
 
 扫码登录和 Telegram 签到使用服务启动环境中的 `ALL_PROXY` / `all_proxy`、`HTTPS_PROXY` / `https_proxy`、`HTTP_PROXY` / `http_proxy`，按此顺序取首个非空值，支持 HTTP、HTTPS 和 SOCKS5。未设置时直连；无效代理或连接失败会报错。Magpie 内部的 `MAGPIE_*` 代理和 IPC 环境不传给独立服务。修改代理后重启服务及插件。本机内部 API 始终直连 `127.0.0.1`，不使用代理。
 
@@ -384,6 +400,25 @@ return reply.text === "今日签到成功" ? { outcome: "claimed" } : { outcome:
 - 收到 2xx 后不再重试，避免重复输出。全部失败时返回最后的错误。
 - 地址和密钥须属于可互换的同一服务。网络断开或 5xx 时上游可能已执行请求，注意重复执行和计费风险。
 - fallback 顺序只保存在内存中，插件重载后按配置顺序重新开始。
+
+`retry` 可选配置（默认关闭，可继承自 `global` 或模板）：
+
+```jsonc
+"retry": {
+  "maxRetries": 2,
+  "initialDelayMs": 500,
+  "maxDelayMs": 30000,
+  "pool": { "sameKeyRetries": 1, "switchKeyRetries": 2 }
+}
+```
+
+- 作用于所有经过供应商路由的上游请求：推理、压缩/摘要、模型发现、图片/搜索和管理路由。
+- 网络异常、单次尝试超时、HTTP `408`、`429`、`5xx` 触发指数退避；其他 `4xx` 不原地重试。同一供应商内仍按现有 fallback 规则立即换 `baseURL` 或 key；收到 `2xx` 后不再重试，正文/SSE 中途错误也不重试。
+- 单账号（`key` 为单个密钥字符串或单密钥对象）使用 `maxRetries`（默认 `0`）：每次按当前 `baseURL` 顺序试完该 key 的全部地址，仍失败后等待并重新尝试该 key，最多额外重试指定次数。
+- 账号池使用 `pool.sameKeyRetries`（默认 `0`，每个被尝试的 key 原地重试次数）和 `pool.switchKeyRetries`（换到不同 key 的次数上限）。每个 key 最多尝试一次，换 key 次数受池内可用 key 数限制；`switchKeyRetries` 省略时保持尝试全部 key，设为 `0` 时只使用当前 key。非重试 `4xx` 不等待，仍立即换下一个 key，也计入换 key 次数。
+- 第 `n` 次重试前等待 `min(maxDelayMs, initialDelayMs × 2^(n-1))`；失败响应带有效 `Retry-After`（秒数或 HTTP-date）时优先使用该值，并受 `maxDelayMs` 约束。等待可被请求取消或静默超时中断，且不重置静默超时。
+- 同一 key 原地重试复用上游 session ID；换 key 沿用现有规则生成新 session ID；只有最终 `2xx` 才更新会话 key 绑定。
+- 重试与 fallback 都可能重复执行已到达上游的请求（如网络断开或 `5xx`），注意重复执行和计费风险。
 
 ### 会话密钥粘性
 
