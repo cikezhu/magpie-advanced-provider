@@ -3,8 +3,10 @@ import test, { type TestContext } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createProviderCheckin } from "../lib/provider-checkin.ts";
+import { presets } from "../lib/checkin/registry.ts";
+import type { CheckinContext, CheckinSession } from "../lib/checkin/types.ts";
 
+const preset = await presets.get("chatflowsai").load();
 const base = { id: "chatflowsai-checkin", baseURL: "https://sub.example/v1", key: "inference-secret", cred: "initial-refresh-token", models: { test: {} },
   headers: { cookie: "inference-cookie", "x-api-key": "inference-api-key", "user-agent": "configured-agent" },
   checkin: { type: "preset", preset: "chatflowsai" } as const };
@@ -19,12 +21,41 @@ async function withMock(t: TestContext, config: Partial<typeof base>, respond: R
   const stateDir = await mkdtemp(join(tmpdir(), "magpie-chatflowsai-checkin-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const original = globalThis.fetch, requests: RecordedRequest[] = [];
-  globalThis.fetch = async (request: Request, init: RequestInit) => {
-    requests.push({ request, init, path: new URL(request.url).pathname, method: request.method });
-    return respond(request, init, requests);
+  let botReply = "签到成功！+3 额度，当前余额：218.81410594";
+  globalThis.fetch = async (request: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = request instanceof Request ? request.url : request instanceof URL ? request.href : request;
+    const recorded = { request: request instanceof Request ? request : new Request(request, init), init,
+      path: new URL(url).pathname, method: init?.method ?? (request instanceof Request ? request.method : "GET") };
+    requests.push(recorded);
+    return respond(recorded.request, init, requests);
   };
   t.after(() => { globalThis.fetch = original; });
-  return { requests, run: createProviderCheckin({ ...base, ...config, stateDir }) };
+  const context: CheckinContext = { id: base.id, baseURL: base.baseURL, baseURLs: [base.baseURL], protocol: "responses",
+    key: base.key, keys: [base.key], credential: config.cred ?? base.cred, refreshToken: config.cred ?? base.cred,
+    headers: new Headers(), provider: undefined, signal: new AbortController().signal,
+    async fetch(input, init) { return globalThis.fetch(input, init); },
+    telegram: {
+      async sendMessage(peer, text) {
+        assert.deepEqual(peer, { username: "@chatuser_fl_bot", botId: "9024075701" });
+        assert.equal(text, "/checkin");
+        return { id: 1, text, out: true, buttons: [] };
+      },
+      async waitForReply(_peer, afterId) {
+        assert.equal(afterId, 1);
+        return { id: 2, text: botReply, out: false, buttons: [] };
+      },
+      async getMessages() { assert.fail("unexpected history read"); },
+      async clickButton() { assert.fail("unexpected button click"); },
+    },
+  };
+  const session: CheckinSession = { accessToken: "", refreshToken: context.refreshToken,
+    async save(tokens) { Object.assign(session, tokens); } };
+  const run = async () => {
+    try { return await preset.run({ ...context, http1Only: false,
+      stateDir, redact() {}, withSession: handler => handler(context, session) }); }
+    catch { return { outcome: "failed" as const, message: "签到请求失败" }; }
+  };
+  return { requests, run, setBotReply(text: string) { botReply = text; } };
 }
 
 function assertAuth(request: Request, expected: string | null) {
@@ -37,7 +68,7 @@ function assertAuth(request: Request, expected: string | null) {
 
 test("ChatflowsAI refreshes, persists rotated credentials, and claims with status confirmation", async (t) => {
   let checkedIn = false;
-  const { requests, run } = await withMock(t, {}, async (request, _init, all) => {
+  const { requests, run, setBotReply } = await withMock(t, {}, async (request, _init, all) => {
     const path = new URL(request.url).pathname;
     assert.equal(new URL(request.url).origin, "https://sub.example");
     if (path.endsWith("/auth/refresh")) {
@@ -58,12 +89,15 @@ test("ChatflowsAI refreshes, persists rotated credentials, and claims with statu
     assert.fail(`unexpected request ${request.url}`);
   });
 
-  assert.deepEqual(await run(), { outcome: "claimed", credit: 50, streak: 4,
-    message: "签到成功，获得 50 额度", until: "2027-01-01T00:00:00.000Z" });
+  assert.deepEqual(await run(), { outcome: "claimed", credit: 3, streak: 4,
+    message: "签到成功！+3 额度，当前余额：218.81410594", until: "2027-01-01T00:00:00.000Z" });
   assert.deepEqual(requests.map(({ method, path }) => `${method} ${path}`), [
     "POST /api/v1/auth/refresh", "GET /api/checkin/status", "POST /api/checkin", "GET /api/checkin/status",
   ]);
-  assert.deepEqual(await run(), { outcome: "done", streak: 4, message: "本轮已签到", until: "2027-01-01T00:00:00.000Z" });
+  setBotReply("今天已经签到");
+  const webRequests = requests.length;
+  assert.deepEqual(await run(), { outcome: "done", message: "今天已经签到" });
+  assert.equal(requests.length, webRequests, "later check-ins only contact Telegram");
   assert.equal(requests.filter((request) => request.path.endsWith("/auth/refresh")).length, 1);
 });
 

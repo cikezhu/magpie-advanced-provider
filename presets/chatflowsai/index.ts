@@ -32,6 +32,20 @@ function failure(response: PanelResponse): CheckinResult {
 // The web refresh token is supplied by this API key's cred binding; rotated
 // credentials are persisted privately before panel requests use them.
 export default definePanelPreset(async (ctx, session) => {
+  const bot = { username: "@chatuser_fl_bot", botId: "9024075701" };
+  if (!ctx.telegram) return { outcome: "ineligible", message: "请为当前账号或密钥池选择已登录的 Telegram 账号（telegramAccount）" };
+  const sent = await ctx.telegram.sendMessage(bot, "/checkin");
+  const reply = await ctx.telegram.waitForReply(bot, sent.id);
+  const success = /签到成功[！!]\s*\+([\d.]+)\s*额度，当前余额：([\d.]+)/.exec(reply.text);
+  if (!success) {
+    if (/已(?:经)?签(?:过)?到|今天.*签到|already checked in/i.test(reply.text))
+      return { outcome: "done", message: reply.text };
+    return { outcome: "failed", message: `未识别到 @chatuser_fl_bot 的签到结果：${reply.text}` };
+  }
+  const botCredit = Number(success[1]);
+  const balance = Number(success[2]);
+  if (!Number.isFinite(botCredit) || !Number.isFinite(balance))
+    return { outcome: "failed", message: "@chatuser_fl_bot 返回了无效的签到额度" };
   const refreshToken = session.refreshToken;
   let accessToken = session.accessToken;
   let expiresAt = session.accessExpiresAt ?? NaN;
@@ -99,7 +113,6 @@ export default definePanelPreset(async (ctx, session) => {
   const claimUntil = timestamp(confirmed.ok ? confirmed.data.next_reset_at : undefined) ?? until;
   const streak = confirmed.ok && Number.isInteger(confirmed.data.streak) && confirmed.data.streak >= 0
     ? confirmed.data.streak : undefined;
-  return { outcome: "claimed", credit, message: confirmed.ok && confirmed.data.checked_in
-    ? `签到成功，获得 ${credit} 额度` : `已领取 ${credit} 额度，状态待刷新`,
+  return { outcome: "claimed", credit: botCredit, message: reply.text,
     ...(claimUntil ? { until: claimUntil } : {}), ...(streak === undefined ? {} : { streak }) };
 });
