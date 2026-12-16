@@ -1,0 +1,227 @@
+# 开发文档
+
+## 环境要求
+
+- Node.js 22.13+ 与 npm。
+- Magpie 使用 Bun 宿主直接加载 `src/autocompact.provider.ts`。
+- 配置页服务按需把 `src/page/` 下的脚本转换为浏览器可执行的 JavaScript。
+- 静态启动页与离线模型目录位于 `page/`。
+
+本地安装：
+
+```sh
+git clone https://github.com/originalFactor/magpie-advanced-provider.git
+Set-Location magpie-advanced-provider
+npm ci
+magpie plugin add "$PWD"
+```
+
+更新源码后重新加载插件，自动受管服务会替换为新实例；手动独立服务需先停止再重启。依赖锁文件变化时先运行 `npm ci`。本地路径安装时，Magpie 按目录名识别插件。
+
+## 常用命令
+
+```sh
+npm ci
+npm run typecheck
+npm test
+npm pack
+```
+
+- `npm run update:catalog` 更新离线模型目录。
+- `npm run test:integration` 需要已安装 Magpie。
+  - `--images-only`：同一供应商的生图与文本模型。
+  - `--fallback-only`：多地址与密钥 fallback。
+  - `--checkin-only`：供应商签到。
+- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 检查类型、测试并打包。推送与 `package.json` 版本一致的标签后发布到 npm。
+
+## 配置文件
+
+- 业务配置：`$XDG_CONFIG_HOME/advanced-provider/options.json`，未设置时为 `~/.config/advanced-provider/options.json`。
+- 连接信息：`service.json`，含端口与私有令牌，关闭服务时清理。
+- 会话状态：`~/.local/state/magpie-autocompact/<供应商 ID>`，可用 `XDG_STATE_HOME` 或 `stateDir` 指定。
+- 合并顺序：默认值 < `global` < 模板 < provider。对象字段递归合并，数组和其他值整项替换。
+- Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范围 `0`–`8760`。
+
+**页面是可信管理入口，无独立登录密码。** 能打开页面或 Magpie Web 代理页面的用户可读取密钥、配置签到代码。请限制宿主与代理页面的访问权限。
+
+## 服务
+
+编辑器与内部 API 由独立进程提供，默认只监听 `127.0.0.1:37461`。直接访问页面无需 Magpie；Magpie Web 经宿主临时页面端口转发到同一服务。
+
+自动启动的服务由插件宿主管理：最后一个持有连接租约的宿主退出后关闭。每个新宿主加载都会替换已有受管服务，中断旧推理流和签到。
+
+需要跨宿主持续运行或关闭 Magpie 后继续后台签到时，手动启动独立服务。停止或重启机器后不补签。服务控制命令在插件安装目录运行：
+
+```sh
+npm run service                    # 前台启动，默认 37461
+npm run service -- --port=37462     # 指定端口
+npm run service -- --stop           # 停止当前用户服务
+```
+
+端口冲突时，先停止原服务，再在 Magpie 插件 options 中仅设置 `{"pagePort":37462}`，重新加载插件并重开配置页。手动启动端口需与 `pagePort` 一致。接受 1–65535 的整数或十进制整数字符串，无效 options 使用 37461。
+
+其余服务细节：
+
+- 服务已在其他端口运行时报错，不会启动第二个服务。
+- 导入 JSON 中的顶层 `pagePort` 会被移除，不写入私有业务配置。
+- 其他程序占用端口、服务版本不匹配或启动失败会明确报错，不退回进程内供应商。
+- 内部服务协议为 v3；旧 v2 服务需先停止再加载新版插件。
+
+## 配置参考
+
+完整字段见 [`examples/options.jsonc`](../examples/options.jsonc) 的注释。
+
+| 选项 | 说明 |
+| --- | --- |
+| `protocol` | `responses`、`chat`、`anthropic` |
+| `baseURL` | API 根地址，单个或数组 |
+| `key` | 密钥、账号对象或密钥池；`apiKey` 为兼容别名 |
+| `balance` | `openai`、`sub2api`、`newapi`、`anyrouter`、`none` |
+| `balance_key` | 账号级余额查询凭据 |
+| `checkin` | 签到配置 |
+| `checkinCron` | 服务自动签到 Cron，默认 `5 0 * * *` |
+| `models` | 模型列表与别名；`models.keys` 指定可用账号 |
+| `maxMessages` | 超过该消息数时压缩，`0` 或省略关闭 |
+| `contextWindowPrompt` | 节约上下文提示词，`{n}` 替换为 `maxMessages` |
+| `compactionTargetRatio` | 压缩后保留比例，`0`–`1`，默认 `0.5` |
+| `maxRetainedRatio` | 强制压缩到该比例，省略关闭 |
+| `compactionNotice` | 按压缩方式与保留消息数显示提示，默认关闭 |
+| `responses.enabled` | Responses 原生压缩，默认 `true` |
+| `summary.enabled` | 摘要阶段，默认 `true` |
+| `enablePack` | 打包阶段，默认 `true` |
+| `enableSearch` | 联网搜索，默认 `false`；支持 Responses 与 Anthropic |
+| `enableAlphaSearch` | Codex 原生 `/alpha/search`，默认 `false`；仅 Responses |
+| `http1Only` | 强制上游使用 HTTP/1.1，默认 `false` |
+| `rejectUnauthorized` | HTTPS 证书校验，默认 `true` |
+| `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭 |
+| `retry` | 上游瞬时失败重试 |
+| `diagnostics` | 默认关闭；输出请求结构与耗时，不记录正文或凭据 |
+
+- `responses` 与 `chat` 供应商可提供生图模型：将 `modalities.output` 设为 `["image"]`，再在 Magpie「设置 → 模型 → 生图模型」选择。
+- `enableWebSocket` 仅保留并校验旧字段；本机服务桥只提供 HTTP/SSE。
+- `retry` 字段：`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
+
+## 余额查询
+
+| `balance` | 行为 |
+| --- | --- |
+| `openai` | 查 OpenAI 兼容 billing 接口；未填 `balance_key` 时用账号 API key |
+| `sub2api` | 查 `GET usage` 的 `remaining`；未填 `balance_key` 时用账号 API key |
+| `newapi` | 用 `balance_key` 中的系统访问令牌查 `/api/user/self`，余额为 `quota / 500000` 美元 |
+| `anyrouter` | 先获取动态 Cookie，再查 `/api/user/self` |
+| `none` | 不查询 |
+
+- 旧配置 `true` 等同 `"openai"`，`false` 等同 `"none"`。
+- NewAPI / AnyRouter 必须填写 `balance_key`，不回退到模型 API key。
+- `balance_key` 中的 `user_id` 可省略；原先写在 `headers.New-Api-User` 的 ID 请移入 `user_id`。
+- 余额查询只使用首个 `baseURL`，超时 8 秒。
+- 池账号配置池级 `balance_key` 时只查询一次；否则按池内凭据去重查询并求和，最多 4 个并发。
+- 池内部分成功时显示部分余额；全部失败时不显示余额。不同凭据可能指向同一钱包，请确保单位相同且额度可相加。
+
+## 多地址、密钥池与重试
+
+- 先试完当前 key 的全部 URL，再切换下一个 key。
+- 失败项移到队尾，成功不轮换；每个 URL 与 key 的组合最多尝试一次。
+- 收到 2xx 后不再重试；全部失败返回最后的错误。
+- 地址与密钥须属于可互换的同一服务；网络断开或 5xx 可能已在上游执行，注意重复执行与计费风险。
+- fallback 顺序只保存在内存中，重载后按配置顺序重新开始。
+
+`retry` 默认关闭，可继承自 `global` 或模板：
+
+```jsonc
+"retry": {
+  "maxRetries": 2,
+  "initialDelayMs": 500,
+  "maxDelayMs": 30000,
+  "pool": { "sameKeyRetries": 1, "switchKeyRetries": 2 }
+}
+```
+
+- 作用于所有经过供应商路由的上游请求：推理、压缩/摘要、模型发现、图片/搜索与管理路由。
+- 网络异常、单次尝试超时、HTTP `408`、`429`、`5xx` 触发指数退避；其他 `4xx` 不原地重试。
+- 同一供应商内仍按 fallback 规则立即换 `baseURL` 或 key；收到 2xx 后不再重试，正文/SSE 中途错误也不重试。
+- 单账号使用 `maxRetries`（默认 `0`），每次试完当前 key 的全部地址后再等待重试。
+- 账号池使用 `pool.sameKeyRetries`（默认 `0`）与 `pool.switchKeyRetries`；省略 `switchKeyRetries` 时尝试全部 key，设为 `0` 时只使用当前 key。
+- 第 `n` 次重试前等待 `min(maxDelayMs, initialDelayMs × 2^(n-1))`；有效 `Retry-After` 优先，并受 `maxDelayMs` 约束。
+- 等待可被请求取消或静默超时中断，且不重置静默超时。
+- 同 key 原地重试复用上游 session ID；换 key 生成新 session ID；只有最终 2xx 才更新会话 key 绑定。
+- 重试与 fallback 都可能重复执行已到达上游的请求，注意重复执行与计费风险。
+
+## 会话密钥粘性
+
+默认开启。同一会话优先使用上次成功响应的密钥，不受其他请求影响。
+
+- 通过请求头 `session-id` / `session_id` / `x-session-id`、请求体 `session_id` / `metadata.session_id`，或 thread / conversation / `prompt_cache_key` 识别会话，并按模型隔离。
+- 绑定的密钥不可用时，先尝试它的全部 URL，再切换其他密钥；成功后更新绑定。
+- 切换密钥时自动生成新的上游 sessionId，客户端会话标识不变。
+- 绑定只保存密钥摘要，不保存密钥原文；地址或密钥池变更后旧绑定失效。
+- 不固定 URL，也不阻止失败回退。
+
+## 接管路由
+
+`global.takeoverRouting.enabled` 为 `true` 时，只向 Magpie 注册固定 ID 为 `advanced-provider` 的一个供应商和一个合成账号。配置只允许位于 `global`，不会被模板或供应商继承；关闭后恢复每个供应商独立注册。`providers` 中不能使用 `advanced-provider` 作为 ID。
+
+```jsonc
+"global": {
+  "takeoverRouting": {
+    "enabled": true,
+    "provider": { "name": "高级供应商" },
+    "order": ["main", "backup"],
+    "metadata": {
+      "coder": { "protocol": "chat", "name": "统一编程模型", "tool_call": true }
+    }
+  }
+}
+```
+
+- 公开模型清单从所有启用供应商当前可用的模型别名取并集。省略 `models` 的供应商只贡献成功发现的模型；某个供应商发现失败不影响其他供应商。`models.keys` 只限制账号能否接模型，不改变公开清单。
+- `order` 只排序整个供应商；未列出的启用供应商按 `providers` 定义顺序追加，未知或重复条目忽略。
+- `metadata` 按公开模型别名覆盖字段；未覆盖的协议、名称、能力、模态、限额取当前顺序最高候选的声明。没有候选的覆盖保留但暂不生效。
+- 服务展开候选的顺序：`order` 中的供应商 → 供应商账号配置顺序 → 账号池中的 key 顺序。一把具体 key 是一次尝试；同一把 key 内继续尝试多个地址和重试。接管模式由路由层选择 key，账号池不再自行换 key。
+- 会话优先固定到上次成功终态响应的具体 key（供应商、账号、key 摘要和目标模型身份）。即使调整顺序，下次仍先试这把 key；失败后按优先级尝试其他候选。全部失败不改绑；删除 key、账号、供应商或改变目标模型身份会使旧绑定失效。无会话标识的请求不绑定。
+- 每次尝试都从规范会话重新生成目标请求并改写为目标模型 ID；公开协议与候选协议不同时，再转换请求、响应和流式事件。转换覆盖常见文本、图像输入、函数工具调用/结果、工具选择和生成参数。
+- 原生压缩端点、`alpha/search`、生图与文件管理以及无法无损表示的内置/托管工具、加密内容等不会跨协议模拟：发出请求前可拒绝并尝试下一候选；已经返回 2xx 后按公开协议报错。上游自己的压缩、摘要和会话仍在目标协议里执行。
+- 接管会话层保存公开协议侧的历史与响应引用，因此 `previous_response_id` 等后续请求可以换供应商甚至换协议继续同一会话；非流式响应中的加密或仅原上游可理解的内容只允许同一来源、协议和目标使用。流式输出中的提供方专有加密签名不写入会话历史，依赖这些签名续接工具调用的模型在换路由后可能被上游拒绝。
+- 任一候选返回网络错误、非 2xx 或请求无法转换时，在尚未开始公开响应前尝试下一候选；一旦返回 2xx 或打开包括保活在内的流就停止切换，随后错误直接在流内返回。
+- 每个候选使用目标供应商自己的超时、重试和地址 fallback。失败尝试可能已在上游产生副作用，切换可能导致重复执行或计费。
+- 公开模型、元数据覆盖、候选或注册形状变化会同步当前 Magpie；纯调度顺序调整在保存后即时生效。
+
+## 压缩与响应行为
+
+- 压缩或摘要期间，流式请求会发送保活：上游有进度时立即发送，静默时每 15 秒一次。
+- 连续的空文本消息会在计数和转发前移除。
+- 压缩顺序：Responses 原生压缩 → Summary → Pack；非 Responses 协议只尝试后两者。
+- 所有压缩方式都失败且尚未开流时，返回 HTTP 422 和 `compaction_failed`；已开流时通过 SSE 错误帧报告。
+- 正常推理响应不做完整性校验，上游错误和不完整响应继续透传。只有足以恢复会话的响应才写入会话状态。
+- 摘要与打包支持复用已压缩的历史前缀，缓存位于各账号的 `stateDir`。
+- `contextWindowPrompt` 会追加到正常推理的系统提示中，保留原有内容；不占 `maxMessages` 预算，不写入历史或缓存，也不用于压缩、摘要或搜索请求。
+
+## 签到实现
+
+签到配置、自定义代码与 Telegram 账号见[自定义签到](checkin.md)。
+
+### 签到预设安装
+
+在插件安装目录的 `presets/<id>/` 放入 `preset.json` 和入口 `index.ts`，参考 [OmniAI](../presets/omniai/)。增删或修改后重启独立服务并刷新配置页，无需重新编译。只安装可信来源的预设：入口以服务用户权限运行。
+
+- 服务启动时读取声明，配置页使用同一份清单。
+- 目录名与 `id` 必须一致，使用小写字母、数字和单个连字符分段。
+- 声明无效或缺少入口的预设会被跳过并记录警告；未安装的 ID 会报配置错误。
+- 按 `order`、`id` 升序排列，优先选第一个 `default: true` 的预设，否则选列表首项。
+- `name`、`description`、`ui.hint`、`credential` 控制页面说明与输入方式。
+- `credential.mode` 为 `token` 或 `login`；`credential.scope: "account"` 把密钥池输入框放在池外层。
+- `login` 可设 `credential.validateLogin: true` 在保存时检查用户名和口令。
+- `telegram: true` 启用独立的 Telegram 账号选择；`baseURLs` 可限定首个 API 根地址。
+- 入口默认导出带 `run(ctx)` 的对象，仅在签到时加载；可使用 [签到 SDK](../src/lib/checkin/sdk.ts) 的 `definePreset` 或 `definePanelPreset`。
+- TypeScript 入口使用可擦除的类型语法；`npm run typecheck` 同时检查主体和预设，不生成文件。
+
+### 签到 SDK 与旧字段
+
+- 旧版 `checkin.credential` / `checkin.credentials` 自动迁移到账号的 `cred`；配置页检测到旧字段时显示“迁移签到并保存”。
+- 旧 `type: "module"` 本地路径配置仍兼容，但配置页不再提供路径编辑。
+- 废弃的高级自动签到开关在导入旧配置时自动移除。
+
+## 相关
+
+- [README](../README.md)
+- [自定义签到](checkin.md)
