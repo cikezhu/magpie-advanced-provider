@@ -31,6 +31,18 @@ interface NormalizedKey {
   bindings: CredentialBinding[];
 }
 
+export interface RetryConfig extends JsonObject {
+  maxRetries?: number;
+  initialDelayMs?: number;
+  maxDelayMs?: number;
+  pool?: {
+    sameKeyRetries?: number;
+    switchKeyRetries?: number;
+  };
+}
+
+export const RETRY_LIMITS = { count: 20, delayMs: 600000, initialDelayMs: 500, maxDelayMs: 30000 };
+
 export interface ModelConfig extends JsonObject {
   id?: string;
   name?: string;
@@ -85,6 +97,7 @@ export interface ProviderConfig extends JsonObject {
   maxMessages?: number;
   maxRequests?: number;
   timeoutMs?: number;
+  retry?: RetryConfig;
   maxRetainedRatio?: number;
   compactionTargetRatio?: number;
   compactionNotice?: boolean;
@@ -145,6 +158,39 @@ export function modelMap(value: unknown): ModelMap {
   const entries = Array.isArray(value) ? value.map((id) => [id, { name: id }]) : Object.entries(value ?? {});
   if (!entries.length || entries.some(([id, model]) => typeof id !== "string" || !id.trim() || !model || typeof model !== "object" || Array.isArray(model))) throw new Error("请至少填写一个模型 ID，或从上游获取模型");
   return Object.fromEntries(entries.map(([id, model]) => [id, { name: id, tool_call: true, ...model }]));
+}
+
+export function retrySettings(config: Pick<ProviderConfig, "retry">, pool: boolean) {
+  const retry = config.retry;
+  return {
+    retries: pool ? retry?.pool?.sameKeyRetries ?? 0 : retry?.maxRetries ?? 0,
+    switchKeyRetries: pool ? retry?.pool?.switchKeyRetries : undefined,
+    initialDelayMs: retry?.initialDelayMs ?? RETRY_LIMITS.initialDelayMs,
+    maxDelayMs: retry?.maxDelayMs ?? RETRY_LIMITS.maxDelayMs,
+  };
+}
+
+export function validateRetry(retry: unknown, path = "retry"): asserts retry is RetryConfig | undefined {
+  if (retry === undefined) return;
+  if (!retry || typeof retry !== "object" || Array.isArray(retry)) throw new Error(`${path} 必须是对象`);
+  const value = retry as Record<string, unknown>;
+  const checkCount = (field: string, entry: unknown) => {
+    if (entry !== undefined && (!Number.isSafeInteger(entry) || (entry as number) < 0 || (entry as number) > RETRY_LIMITS.count))
+      throw new Error(`${path}.${field} 必须是 0–${RETRY_LIMITS.count} 的整数`);
+  };
+  const checkDelay = (field: string, entry: unknown) => {
+    if (entry !== undefined && (!Number.isSafeInteger(entry) || (entry as number) < 0 || (entry as number) > RETRY_LIMITS.delayMs))
+      throw new Error(`${path}.${field} 必须是 0–${RETRY_LIMITS.delayMs} 的整数`);
+  };
+  checkCount("maxRetries", value.maxRetries);
+  checkDelay("initialDelayMs", value.initialDelayMs);
+  checkDelay("maxDelayMs", value.maxDelayMs);
+  if (value.pool !== undefined) {
+    if (!value.pool || typeof value.pool !== "object" || Array.isArray(value.pool)) throw new Error(`${path}.pool 必须是对象`);
+    const pool = value.pool as Record<string, unknown>;
+    checkCount("pool.sameKeyRetries", pool.sameKeyRetries);
+    checkCount("pool.switchKeyRetries", pool.switchKeyRetries);
+  }
 }
 
 export function validateSummary(summary?: JsonObject): asserts summary is Policy["summary"] {
@@ -341,6 +387,7 @@ export function providerSettings(raw: JsonObject, id: string) {
   const config: ProviderConfig = raw;
   validateSummary(config.summary);
   validateCheckin(config.checkin, config.cred);
+  validateRetry(config.retry);
   if (config.responses !== undefined && (!config.responses || typeof config.responses !== "object" || Array.isArray(config.responses))) throw new Error("responses 必须是对象");
   if (config.responses?.enabled !== undefined && typeof config.responses.enabled !== "boolean") throw new Error("responses.enabled 必须是布尔值");
   if (config.diagnostics !== undefined && typeof config.diagnostics !== "boolean") throw new Error("diagnostics must be a boolean");
@@ -383,7 +430,7 @@ export function providerSettings(raw: JsonObject, id: string) {
   }
   if (config.keyPools !== undefined) throw new Error(`${id}.keyPools 已移除，请将池配置迁移到 key 对象的 keys`);
   if (Object.values(models).some((model) => Object.hasOwn(model, "keyPools") || Object.hasOwn(model, "keyPool"))) throw new Error(`${id}.models.keyPools 已移除，请在 key 中配置账号池`);
-  const { key: _key, apiKey: _apiKey, keyPools: _keyPools, cred: _cred, balance_key: _balanceKey, accountBalanceKey: _accountBalanceKey, credentialBindings: _credentialBindings, mode: _mode, maxTurns: _maxTurns, keepTurns: _keepTurns, ...policyConfig } = config;
+  const { key: _key, apiKey: _apiKey, keyPools: _keyPools, cred: _cred, balance_key: _balanceKey, accountBalanceKey: _accountBalanceKey, credentialBindings: _credentialBindings, mode: _mode, maxTurns: _maxTurns, keepTurns: _keepTurns, retry: _retry, ...policyConfig } = config;
   const { checkin: _checkin, advancedAutoCheckin: _advanced, checkinCron: _cron,
     diagnosticsRetentionHours: _retention, ...transportConfig } = policyConfig;
   const policy: StatefulPolicy = { ...transportConfig, protocol, maxMessages: config.maxMessages || undefined, enablePack: config.enablePack ?? true,

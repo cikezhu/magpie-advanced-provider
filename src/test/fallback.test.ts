@@ -7,6 +7,7 @@ import plugin, { Provider02 } from "./runtime-fixture.ts";
 import { providerBaseURLs, providerCredentials, providerSettings, type ProviderConfig } from "../lib/provider-config.ts";
 import type { Policy } from "../lib/core.ts";
 import { createUpstreamFallback, type Affinity, type AffinityBinding, type UpstreamFetch } from "../lib/upstream-fallback.ts";
+import { configurations } from "../lib/provider-runtime.ts";
 import { createSessionTransport, type SessionTransport } from "../lib/session-transport.ts";
 import type { JsonObject, Protocol } from "../lib/types.ts";
 
@@ -31,6 +32,261 @@ test("list configuration validates every entry, normalizes duplicates and preser
   assert.equal(createUpstreamFallback({ ...config, key: "single", baseURL: config.baseURL[0] }, "test").identityScope, undefined);
   assert.notEqual(createUpstreamFallback(config, "test").identityScope,
     createUpstreamFallback({ ...config, key: { id: "pool", keys: ["key-one", "different"] } }, "test").identityScope);
+});
+
+test("retry configuration validates bounds, merges through layers and stays out of the transport policy", () => {
+  const valid = [
+    { maxRetries: 0 },
+    { maxRetries: 20, initialDelayMs: 0, maxDelayMs: 600000 },
+    { pool: { sameKeyRetries: 2, switchKeyRetries: 0 } },
+    { initialDelayMs: 100, maxDelayMs: 100, pool: { sameKeyRetries: 1 } },
+  ];
+  for (const retry of valid) assert.doesNotThrow(() => providerSettings({ ...config, retry }, "test"));
+  const invalid: unknown[] = [
+    null, [], "retry", 1, true,
+    { maxRetries: -1 }, { maxRetries: 21 }, { maxRetries: 1.5 }, { maxRetries: "1" },
+    { initialDelayMs: -1 }, { initialDelayMs: 600001 }, { maxDelayMs: 1.5 }, { maxDelayMs: 600001 },
+    { pool: null }, { pool: [] }, { pool: { sameKeyRetries: -1 } }, { pool: { sameKeyRetries: 21 } }, { pool: { switchKeyRetries: 1.5 } },
+  ];
+  for (const retry of invalid) assert.throws(() => providerSettings({ ...config, retry: retry as ProviderConfig["retry"] }, "test"), /retry/);
+  const settings = providerSettings({ ...config, retry: { maxRetries: 2 } }, "test");
+  assert.equal(settings.transportOptions.providers.test.retry, undefined);
+  const merged = configurations({
+    global: { retry: { initialDelayMs: 100, pool: { sameKeyRetries: 1 } } },
+    templates: { t: { retry: { maxDelayMs: 2000 } } },
+    providers: { test: { ...config, templates: ["t"], retry: { pool: { switchKeyRetries: 3 } } } },
+  })[0];
+  assert.deepEqual(merged.retry, { initialDelayMs: 100, pool: { sameKeyRetries: 1, switchKeyRetries: 3 }, maxDelayMs: 2000 });
+});
+
+test("retry is opt-in and only transient upstream failures are retried in place", async () => {
+  const single = { baseURL: "https://a.example/v1", key: "key-one", models: { test: {} } };
+  const disabledCalls: string[] = [];
+  await (await createUpstreamFallback(single, "test").fetch("https://a.example/v1/models", {}, async () => {
+    disabledCalls.push("call"); return new Response(null, { status: 503 });
+  })).body?.cancel();
+  assert.equal(disabledCalls.length, 1, "retry defaults to disabled");
+  for (const status of [400, 401, 403, 404, 409, 422]) {
+    const calls: string[] = [];
+    const response = await createUpstreamFallback({ ...single, retry: { maxRetries: 3, initialDelayMs: 0 } }, "test").fetch(
+      "https://a.example/v1/responses", {}, async () => { calls.push("call"); return new Response("bad", { status }); });
+    assert.equal(calls.length, 1, `HTTP ${status} must not retry in place`);
+    assert.equal(response.status, status); assert.equal(await response.text(), "bad");
+  }
+  for (const status of [408, 429, 500, 502, 503, 599]) {
+    const calls: string[] = [];
+    const response = await createUpstreamFallback({ ...single, retry: { maxRetries: 1, initialDelayMs: 0 } }, "test").fetch(
+      "https://a.example/v1/responses", {}, async () => {
+        calls.push("call");
+        return new Response(null, { status: calls.length === 1 ? status : 200 });
+      });
+    assert.equal(calls.length, 2, `HTTP ${status} should retry once`);
+    assert.equal(response.status, 200);
+  }
+  const networkCalls: string[] = [];
+  const response = await createUpstreamFallback({ ...single, retry: { maxRetries: 1, initialDelayMs: 0 } }, "test").fetch(
+    "https://a.example/v1/responses", {}, async () => {
+      networkCalls.push("call");
+      if (networkCalls.length === 1) throw new TypeError("connection reset");
+      return new Response("ok");
+    });
+  assert.equal(networkCalls.length, 2); assert.equal(await response.text(), "ok");
+});
+
+test("retry stops on HTTP success and preserves the final error while cancelling discarded bodies", async () => {
+  const single = { baseURL: "https://a.example/v1", key: "key-one", models: { test: {} } };
+  let calls = 0;
+  const ok = await createUpstreamFallback({ ...single, retry: { maxRetries: 3, initialDelayMs: 0 } }, "test").fetch(
+    "https://a.example/v1/responses", {}, async () => { calls++; return Response.json({ ok: true }); });
+  assert.equal(calls, 1); assert.deepEqual(await ok.json(), { ok: true });
+
+  const cancelled: number[] = [];
+  calls = 0;
+  const response = await createUpstreamFallback({ ...single, retry: { maxRetries: 2, initialDelayMs: 0 } }, "test").fetch(
+    "https://a.example/v1/responses", {}, async () => {
+      const number = ++calls;
+      if (number < 3) return new Response(new ReadableStream({
+        start(sink) { sink.enqueue(new TextEncoder().encode("discard")); },
+        cancel() { cancelled.push(number); },
+      }), { status: 503 });
+      return new Response("last failure", { status: 503, headers: { "retry-after": "7" } });
+    });
+  assert.equal(calls, 3);
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("retry-after"), "7");
+  assert.equal(await response.text(), "last failure");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(cancelled, [1, 2]);
+});
+
+test("retry waits with capped exponential backoff and honors Retry-After", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const single = { baseURL: "https://a.example/v1", key: "key-one", models: { test: {} },
+    retry: { maxRetries: 4, initialDelayMs: 500, maxDelayMs: 2500 } };
+  const times: number[] = [];
+  let call = 0;
+  const pending = createUpstreamFallback(single, "test").fetch("https://a.example/v1/models", {}, async () => {
+    times.push(Date.now());
+    const number = ++call;
+    if (number === 1) return new Response(null, { status: 503 });
+    if (number === 2) return new Response(null, { status: 429, headers: { "retry-after": "2" } });
+    if (number === 3) return new Response(null, { status: 503, headers: { "retry-after": new Date(Date.now() + 1000).toUTCString() } });
+    if (number === 4) return new Response(null, { status: 503, headers: { "retry-after": "10" } });
+    return new Response("ok");
+  });
+  await flush(); assert.deepEqual(times, [0]);
+  t.mock.timers.tick(499); await flush(); assert.deepEqual(times, [0]);
+  t.mock.timers.tick(1); await flush(); assert.deepEqual(times, [0, 500]);
+  t.mock.timers.tick(1999); await flush(); assert.deepEqual(times, [0, 500]);
+  t.mock.timers.tick(1); await flush(); assert.deepEqual(times, [0, 500, 2500]);
+  t.mock.timers.tick(499); await flush(); assert.deepEqual(times, [0, 500, 2500]);
+  t.mock.timers.tick(1); await flush(); assert.deepEqual(times, [0, 500, 2500, 3000]);
+  t.mock.timers.tick(2499); await flush(); assert.deepEqual(times, [0, 500, 2500, 3000]);
+  t.mock.timers.tick(1); await flush(); assert.deepEqual(times, [0, 500, 2500, 3000, 5500]);
+  const response = await pending;
+  assert.equal(await response.text(), "ok");
+});
+
+test("retry waits stop immediately when the request is aborted", async () => {
+  const single = { baseURL: "https://a.example/v1", key: "key-one", models: { test: {} },
+    retry: { maxRetries: 2, initialDelayMs: 10000 } };
+  const controller = new AbortController();
+  let calls = 0;
+  const pending = createUpstreamFallback(single, "test").fetch("https://a.example/v1/responses", { signal: controller.signal }, async () => {
+    calls++; return new Response(null, { status: 503 });
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 1);
+  controller.abort();
+  await assert.rejects(pending, (error: { name?: string }) => error.name === "AbortError");
+  assert.equal(calls, 1);
+});
+
+test("request idle timeout aborts retry backoff without another upstream attempt", async (t) => {
+  const single = { baseURL: "https://a.example/v1", key: "key-one", models: { test: {} } };
+  let calls = 0;
+  const { hooks } = await mockProvider(t, { test: { ...single, timeoutMs: 100, retry: { maxRetries: 2, initialDelayMs: 10000 } } }, async () => {
+    calls++; return new Response(null, { status: 503 });
+  });
+  const loader = await hooks.auth.loader();
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", body: JSON.stringify({ model: "test", input: "hello" }) });
+  assert.equal(response.status, 502);
+  await response.text();
+  assert.equal(calls, 1);
+});
+
+test("pool retries the same key in place and bounds key switches by distinct keys", async () => {
+  const poolConfig = { baseURL: "https://a.example/v1", key: { id: "pool", keys: ["key-one", "key-two", "key-three"] }, models: { test: {} } };
+  const run = async (pool: { sameKeyRetries?: number; switchKeyRetries?: number }) => {
+    const calls: string[] = [];
+    const response = await createUpstreamFallback({ ...poolConfig, retry: { initialDelayMs: 0, pool } }, "test").fetch(
+      "https://a.example/v1/responses", {}, async (url, init) => { calls.push(pair(url, init)); return new Response(null, { status: 503 }); });
+    assert.equal(response.status, 503);
+    return calls;
+  };
+  assert.deepEqual(await run({ sameKeyRetries: 1, switchKeyRetries: 1 }), [
+    "a:key-one", "a:key-one", "a:key-two", "a:key-two",
+  ]);
+  assert.deepEqual(await run({ sameKeyRetries: 1 }), [
+    "a:key-one", "a:key-one", "a:key-two", "a:key-two", "a:key-three", "a:key-three",
+  ]);
+  assert.deepEqual(await run({ sameKeyRetries: 0, switchKeyRetries: 5 }), [
+    "a:key-one", "a:key-two", "a:key-three",
+  ]);
+  assert.deepEqual(await run({ sameKeyRetries: 2, switchKeyRetries: 0 }), [
+    "a:key-one", "a:key-one", "a:key-one",
+  ]);
+});
+
+test("pool skips in-place retry for non-retryable HTTP errors but still switches keys", async () => {
+  const poolConfig = { baseURL: "https://a.example/v1", key: { id: "pool", keys: ["key-one", "key-two"] }, models: { test: {} } };
+  const calls: string[] = [];
+  const response = await createUpstreamFallback({ ...poolConfig, retry: { initialDelayMs: 0, pool: { sameKeyRetries: 3, switchKeyRetries: 1 } } }, "test").fetch(
+    "https://a.example/v1/responses", {}, async (url, init) => {
+      const name = pair(url, init);
+      calls.push(name);
+      return name === "a:key-one" ? new Response("unauthorized", { status: 401 }) : new Response("ok");
+    });
+  assert.equal(await response.text(), "ok");
+  assert.deepEqual(calls, ["a:key-one", "a:key-two"]);
+});
+
+test("pool in-place retries reuse the prepared key context and only successful keys bind affinity", async () => {
+  const poolConfig = { baseURL: "https://a.example/v1", key: { id: "pool", keys: ["key-one", "key-two"] }, models: { test: {} } };
+  const calls: { pair: string; session: string }[] = [], prepared: boolean[] = [], bindings: AffinityBinding[] = [];
+  let preparedCount = 0, keyTwoCalls = 0;
+  const affinity: Affinity = {
+    prepare(init, _candidate, keyChanged) {
+      prepared.push(keyChanged);
+      const session = `session-${++preparedCount}`;
+      const headers = new Headers(init.headers);
+      headers.set("x-retry-session", session);
+      return { init: { ...init, headers }, upstreamSessionId: session };
+    },
+    onSuccess(binding) { bindings.push(binding); },
+  };
+  const response = await createUpstreamFallback({ ...poolConfig, retry: { initialDelayMs: 0, pool: { sameKeyRetries: 1, switchKeyRetries: 1 } } }, "test").fetch(
+    "https://a.example/v1/responses", { headers: { authorization: "Bearer stale" } }, async (url, init) => {
+      const name = pair(url, init);
+      calls.push({ pair: name, session: init.headers.get("x-retry-session") ?? "" });
+      if (name === "a:key-one") return new Response(null, { status: 503 });
+      return new Response(null, { status: ++keyTwoCalls === 1 ? 503 : 200 });
+    }, affinity);
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls, [
+    { pair: "a:key-one", session: "session-1" },
+    { pair: "a:key-one", session: "session-1" },
+    { pair: "a:key-two", session: "session-2" },
+    { pair: "a:key-two", session: "session-2" },
+  ]);
+  assert.deepEqual(prepared, [false, true]);
+  assert.equal(bindings.length, 1);
+  assert.equal(bindings[0].upstreamSessionId, "session-2");
+});
+
+test("multi-URL retries repeat the whole key attempt group in queue order", async () => {
+  const multi = { baseURL: ["https://a.example/v1", "https://b.example/api"], key: "key-one", models: { test: {} },
+    retry: { maxRetries: 1, initialDelayMs: 0 } };
+  const calls: string[] = [];
+  const response = await createUpstreamFallback(multi, "test").fetch("https://a.example/v1/responses", {}, async (url, init) => {
+    calls.push(pair(url, init)); return new Response(null, { status: 503 });
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(calls, ["a:key-one", "b:key-one", "a:key-one", "b:key-one"]);
+  const successCalls: string[] = [];
+  const ok = await createUpstreamFallback(multi, "test").fetch("https://a.example/v1/responses", {}, async (url, init) => {
+    const name = pair(url, init); successCalls.push(name);
+    return new Response(null, { status: name.startsWith("b:") ? 200 : 503 });
+  });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(successCalls, ["a:key-one", "b:key-one"]);
+});
+
+test("retry configuration covers compaction, inference and management routing", async (t) => {
+  const single = { baseURL: "https://a.example/v1", key: "key-one", models: { test: {} } };
+  const calls: string[] = [], counts = new Map<string, number>();
+  const { hooks } = await mockProvider(t, { test: { ...single, maxMessages: 2, enablePack: false, summary: { enabled: false },
+    retry: { maxRetries: 1, initialDelayMs: 0 } } }, async (_url, init) => {
+    const body = init.body ? JSON.parse(init.body as string) : undefined;
+    const phase = init.method === "GET" ? "models" : body?.input?.at(-1)?.type === "compaction_trigger" ? "compact" : "inference";
+    calls.push(phase);
+    const count = (counts.get(phase) ?? 0) + 1; counts.set(phase, count);
+    if (count === 1) return new Response(null, { status: 503 });
+    if (phase === "models") return Response.json({ data: [] });
+    if (phase === "compact") return Response.json({ id: "compact", status: "completed", output: [{ type: "compaction", encrypted_content: "cipher" }] });
+    return reply();
+  });
+  const loader = await hooks.auth.loader();
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", body: JSON.stringify({ model: "test", input: [
+    { role: "user", content: "one" }, { role: "assistant", content: "two" }, { role: "user", content: "three" },
+  ] }) });
+  assert.equal(response.status, 200); await response.text();
+  assert.deepEqual(calls, ["compact", "compact", "inference", "inference"]);
+  calls.length = 0; counts.clear();
+  const models = await loader.fetch(loader.baseURL + "/models", { method: "GET" });
+  assert.equal(models.status, 200); assert.deepEqual(await models.json(), { data: [] });
+  assert.deepEqual(calls, ["models", "models"]);
 });
 
 test("URLs exhaust before keys; failures move to tail and successful candidates remain first", async () => {
