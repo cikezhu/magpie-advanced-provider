@@ -238,7 +238,10 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | apikey.casa | `apikey-casa` | 网页 refresh token |
 | OmniAI | `omniai` | 网页 refresh token |
 | ChatflowsAI | `chatflowsai` | 网页 refresh token |
+| OpenMinds | `openminds` | 官网 refresh token（`https://openminds.one`） |
 | Zenshi | `zenshi` | `zenshi_session` 网页 Cookie |
+| 12ZX | `12zx` | 12zx.net 官网 Cookie（签到后兑换公益站额度） |
+| Jarvis | `jarvis` | jarvisai.to 面板网页令牌（`auth_token`，可附 `refresh_token`） |
 
 示例：
 
@@ -254,6 +257,8 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 - refresh token 失效后，需重新登录站点并更新对应账号的 `cred`。
 - AgentRouter 与 AnyRouter 使用站点账号和口令登录。AnyRouter 固定使用 `anyrouter.top`。口令明文保存在配置中，请勿提交到版本库。
 - Zenshi 每次最多开启 20 次免费宝箱，不购买额外机会。
+- OpenMinds 首个 Base URL 须为 `https://openminds.one`。12ZX 首个 Base URL 须为 `https://www.12zx.net`、`https://api.12zx.net` 或 `https://api.12zx.net/v1`；`cred` 填 12zx.net 官网 Cookie，登录表单的图形验证码无法自动完成。签到后自动把可用算力兑换为公益站 `public-ai`，兑换带 `requestId` 并落盘，结果未知时下次用同一请求确认，不重复扣减。
+- Jarvis 首个 Base URL 须为 `https://jarvisai.to`；`cred` 填面板网页令牌（`localStorage.auth_token`，可用 JSON 同时给 `refresh_token`）。站点登录受 Turnstile 保护，只支持网页令牌。签到优先 `/perks/api/status` 与 `/perks/api/checkin`，不可用时回退 `/api/checkin/status` 与 `/api/checkin`；轮换后的令牌保存在 `stateDir/checkin/`。
 - 旧版 `checkin.credential` / `checkin.credentials` 会自动迁移到账号的 `cred`。配置页检测到旧字段时会显示“迁移签到并保存”按钮。
 
 #### Keyruo 签到兑换

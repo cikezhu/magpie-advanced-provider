@@ -134,6 +134,54 @@
       }
     },
 
+    // OpenMinds：官网 refresh token 每日补满，baseURL 固定为 https://openminds.one。
+    "openminds": {
+      "name": "OpenMinds",
+      "baseURL": "https://openminds.one/v1",
+      "templates": ["压缩"],
+      "checkin": {
+        "type": "preset",
+        "preset": "openminds"
+      },
+      "key": {
+        "key": "replace-with-openminds-api-key",
+        // 官网会话的 refresh token，不是聊天 API key。
+        "cred": "replace-with-openminds-refresh-token"
+      }
+    },
+
+    // 12ZX：官网 Cookie 签到并兑换公益站额度，首个 baseURL 须为 12zx.net。
+    "12zx": {
+      "name": "12ZX",
+      "baseURL": "https://api.12zx.net/v1",
+      "templates": ["压缩"],
+      "checkin": {
+        "type": "preset",
+        "preset": "12zx"
+      },
+      "key": {
+        "key": "replace-with-12zx-api-key",
+        // 12zx.net 官网登录后的 Cookie，不是 sk- 模型令牌。
+        "cred": "replace-with-12zx-website-cookie"
+      }
+    },
+
+    // Jarvis：面板网页令牌签到，首个 baseURL 须为 jarvisai.to。
+    "jarvis": {
+      "name": "Jarvis",
+      "baseURL": "https://jarvisai.to/v1",
+      "templates": ["压缩"],
+      "checkin": {
+        "type": "preset",
+        "preset": "jarvis"
+      },
+      "key": {
+        "key": "replace-with-jarvis-api-key",
+        // 浏览器 localStorage 的面板令牌，可用 {"auth_token":"…","refresh_token":"…"} 同时给出 refresh_token。
+        "cred": "replace-with-jarvis-auth-token"
+      }
+    },
+
     // 星驰：baseURL 数组提供同供应商多地址 fallback，先尝试所有地址再切换 key。
     "xingchi": {
       "name": "星驰",

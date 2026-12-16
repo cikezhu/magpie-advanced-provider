@@ -203,6 +203,16 @@
       // OmniAI 使用对应 key 对象的 cred（refresh token），自动获取并续期 access token，令牌对写入私有 stateDir/checkin/：
       // "checkin": { "type": "preset", "preset": "omniai", "timeoutMs": 15000 },
       // 访问同源 /api/v1/auth/refresh 与 /api/checkin；不自动网页登录。refresh token 失效后需手动更新配置。
+      // OpenMinds 每日补满：首个 baseURL 须为 https://openminds.one；对应 key 对象的 cred 填官网 refresh token（不是聊天 API key）。
+      // 固定访问 https://openminds.one 的 /api/v1/auth/refresh、/claim/api/status、/claim/api/daily；仅活动开启、今日未领且可补金额至少 $0.01 时提交一次。
+      // 结果不明时不重发，只回读状态确认；轮换令牌写入私有 stateDir/checkin/，不回写配置。
+      // "checkin": { "type": "preset", "preset": "openminds", "timeoutMs": 15000 },
+      // 12ZX 每日签到并兑换公益站额度：首个 baseURL 须为 12zx.net；对应 key 对象的 cred 填 12zx.net 官网 Cookie（不是 sk- 模型令牌）。
+      // 先判断今日是否已签到，再提交一次 /api/users/me/checkin，随后调用 /api/user/exchange 兑换 public-ai；兑换带 requestId 并落盘，结果未知时不重复扣减。
+      // "checkin": { "type": "preset", "preset": "12zx", "timeoutMs": 15000 },
+      // Jarvis 每日签到：首个 baseURL 须为 https://jarvisai.to；对应 key 对象的 cred 填面板网页令牌（localStorage 的 auth_token，可附 refresh_token）。
+      // 先读 /perks/api/status，未签时提交 /perks/api/checkin；不可用时回退 /api/checkin/status 与 /api/checkin。access token 过期或 401 时用 /api/v1/auth/refresh 续期并保存轮换令牌对。
+      // "checkin": { "type": "preset", "preset": "jarvis", "timeoutMs": 15000 },
       // 以下两种自定义形式均为可信管理员代码，拥有宿主进程权限，不是沙箱；切勿运行不可信来源代码。
       // 上传模块：配置页上传 UTF-8 .js/.mjs 文件并提供语法高亮，内容保存在 source，不保存本地文件路径。
       // 默认导出 async function(ctx)；不支持相对路径导入。页面不执行代码，保存后立即由服务使用。
