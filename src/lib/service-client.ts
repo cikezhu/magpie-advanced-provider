@@ -24,11 +24,12 @@ $ErrorActionPreference = 'Stop'
 $executable = $env:ADVANCED_PROVIDER_EXEC
 $entry = $env:ADVANCED_PROVIDER_ENTRY
 $port = $env:ADVANCED_PROVIDER_PORT
+$flags = $env:ADVANCED_PROVIDER_FLAGS
 $executable = (Get-Command -Name $executable -CommandType Application -ErrorAction Stop).Source
-Remove-Item Env:ADVANCED_PROVIDER_EXEC, Env:ADVANCED_PROVIDER_ENTRY, Env:ADVANCED_PROVIDER_PORT
+Remove-Item Env:ADVANCED_PROVIDER_EXEC, Env:ADVANCED_PROVIDER_ENTRY, Env:ADVANCED_PROVIDER_PORT, Env:ADVANCED_PROVIDER_FLAGS
 $vars = [string[]](Get-ChildItem Env: | ForEach-Object { $_.Name + '=' + $_.Value })
 $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=[uint16]0;EnvironmentVariables=$vars}
-$line = '"' + $executable + '" "' + $entry + '" --port=' + $port + ' --managed'
+$line = '"' + $executable + '" ' + $flags + ' "' + $entry + '" --port=' + $port + ' --managed'
 $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$line;ProcessStartupInformation=$startup}
 if ($result.ReturnValue -ne 0) { exit 1 }
 `;
@@ -160,13 +161,18 @@ export async function connectService(port: number): Promise<ServiceClient> {
         started = true;
         const env = { ...process.env };
         for (const name of Object.keys(env)) if (/^MAGPIE_/i.test(name) || /^(?:NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE|BUN_INTERNAL_IPC_FD|VSCODE_IPC_HOOK)$/i.test(name)) delete env[name];
-        const executable = globalThis.Bun ? process.execPath : "bun";
+        // Magpie loads the plugin in a Bun host, where process.execPath is bun.
+        // Everywhere else (node --test, plain Node) run the service with this
+        // runtime, passing the flag Node 22.13 still needs for TypeScript entries.
+        const executable = process.execPath;
+        const flags = globalThis.Bun ? [] : ["--experimental-strip-types"];
         const windows = process.platform === "win32";
         const child = spawn(windows ? "powershell.exe" : executable,
           windows ? ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(windowsLaunch, "utf16le").toString("base64")]
-            : [entry, `--port=${port}`, "--managed"], {
+            : [...flags, entry, `--port=${port}`, "--managed"], {
             detached: !windows, windowsHide: true, stdio: "ignore",
-            env: windows ? { ...env, ADVANCED_PROVIDER_EXEC: executable, ADVANCED_PROVIDER_ENTRY: entry, ADVANCED_PROVIDER_PORT: String(port) } : env,
+            env: windows ? { ...env, ADVANCED_PROVIDER_EXEC: executable, ADVANCED_PROVIDER_ENTRY: entry, ADVANCED_PROVIDER_PORT: String(port),
+              ADVANCED_PROVIDER_FLAGS: flags.join(" ") } : env,
           });
         child.on("error", () => { spawnError = true; });
         child.on("exit", code => { if (code !== 0) spawnError = true; });
