@@ -232,6 +232,7 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 | --- | --- | --- |
 | Xingchi（星驰） | `xingchi` | 网页 refresh token |
 | Keyruo | `keyruo` | 网页 refresh token；同级 `telegramAccount` 选已登录账号 |
+| iOSAI | `iosai` | 网页 refresh token；同级 `telegramAccount` 选已登录账号 |
 | AgentRouter | `agentrouter-account` | JSON `{"username":"…","secret":"…"}` |
 | AnyRouter | `anyrouter` | JSON `{"username":"…","secret":"…"}` |
 | apikey.casa | `apikey-casa` | 网页 refresh token |
@@ -269,9 +270,23 @@ Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范�
 
 预设核对 `@keyruobot` 的机器人 ID `9043183295`，发送 `/checkin`，只从新回复提取单个兑换码，固定向 `https://keyruo.com` 兑换。已签到但未返回兑换码时，请核对网页兑换记录。兑换结果不明时不重发，请从机器人对话取码并核对后手动兑换。
 
+#### iOSAI 签到兑换
+
+在账号或密钥池外层选择已登录的 Telegram 账号，另填 iOSAI 网页 refresh token。例如：
+
+```json
+{
+  "baseURL": "https://api.duduplus.cv/v1",
+  "key": { "key": "replace-with-api-key", "telegramAccount": "personal", "cred": "replace-with-refresh-token" },
+  "checkin": { "type": "preset", "preset": "iosai", "timeoutMs": 30000 }
+}
+```
+
+预设核对 `@iosiosai_bot` 的机器人 ID `9206466789`，发送 `/checkin`，只从新回复提取单个兑换码，固定向 `https://api.duduplus.cv` 兑换。已签到但未返回兑换码时，请核对网页兑换记录。兑换结果不明时不重发，请从机器人对话取码并核对后手动兑换。
+
 #### Telegram Accounts
 
-Keyruo 和自定义签到可使用个人 Telegram 账号。所有账号共用一套应用凭据，不支持机器人登录。仅在 `global` 配置以下对象，不使用时省略整项：
+Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号共用一套应用凭据，不支持机器人登录。仅在 `global` 配置以下对象，不使用时省略整项：
 
 ```json
 {
@@ -285,7 +300,7 @@ Keyruo 和自定义签到可使用个人 Telegram 账号。所有账号共用一
 
 1. 在 [my.telegram.org](https://my.telegram.org) 创建应用，将 API ID（1–2147483647 的整数）和 API Hash（32 个十六进制字符）填入「全局设置 → Telegram Accounts」。添加至少一个不重复的账号 ID；用小写字母、数字、`_` 和 `-`，以字母或数字开头。ID 是引用名，不是手机号。
 2. 保存配置后即可登录；插件需重新加载以同步模型。若页面已失效，请刷新。点击「扫码登录」，用手机 Telegram → 设置 → 设备 → 连接桌面设备扫描，按需输入两步验证密码。每轮限时 180 秒；失败后重新扫码。「本机已保存」只表示本机有会话，实际使用时才联网验证。
-3. 在供应商的单个账号或密钥池外层选择账号。Keyruo 用 `telegramAccount: "personal"` 引用账号，`cred` 保留给网页 refresh token。`code`、`module`、`upload` 按去除首尾空白的 `cred` 精确匹配账号 ID；池内 `keys[j].cred` 不参与。未匹配时不默认选取首个账号。其他预设不使用 Telegram。
+3. 在供应商的单个账号或密钥池外层选择账号。Keyruo 和 iOSAI 用 `telegramAccount: "personal"` 引用账号，`cred` 保留给网页 refresh token。`code`、`module`、`upload` 按去除首尾空白的 `cred` 精确匹配账号 ID；池内 `keys[j].cred` 不参与。未匹配时不默认选取首个账号。其他预设不使用 Telegram。
 
 扫码登录和 Telegram 签到使用服务启动环境中的 `ALL_PROXY` / `all_proxy`、`HTTPS_PROXY` / `https_proxy`、`HTTP_PROXY` / `http_proxy`，按此顺序取首个非空值，支持 HTTP、HTTPS 和 SOCKS5。未设置时直连；无效代理或连接失败会报错。Magpie 内部的 `MAGPIE_*` 代理和 IPC 环境不传给独立服务。修改代理后重启服务及插件。本机内部 API 始终直连 `127.0.0.1`，不使用代理。
 

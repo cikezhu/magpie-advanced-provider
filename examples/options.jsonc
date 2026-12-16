@@ -13,7 +13,7 @@
     // 保存后，在 Telegram Accounts 点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
     // 明文 HTTP 会暴露配置、二维码和两步验证密码；仅在可信网络使用，建议 HTTPS。不要把会话或密码写进配置。
     // 会话明文保存在宿主 $XDG_STATE_HOME/magpie-autocompact/_telegram/（默认 ~/.local/state 下），迁移后重新扫码。
-    // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 的 telegramAccount 或自定义签到的 cred。
+    // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 或 iOSAI 的 telegramAccount 或自定义签到的 cred。
     // "maxMessages": 80,
     // "compactionTargetRatio": 0.5,
     // "timeoutMs": 120000,
@@ -173,6 +173,9 @@
       // Keyruo：在账号或密钥池外层引用已扫码登录的 Telegram 账号。向 @keyruobot 发送 /checkin，在 https://keyruo.com 兑换。
       // "key": { "key": "replace-with-api-key", "telegramAccount": "personal", "cred": "replace-with-refresh-token" },
       // "checkin": { "type": "preset", "preset": "keyruo", "timeoutMs": 30000 },
+      // iOSAI：在账号或密钥池外层引用已扫码登录的 Telegram 账号。向 @iosiosai_bot（9206466789）发送 /checkin，在 https://api.duduplus.cv 兑换。
+      // "key": { "key": "replace-with-api-key", "telegramAccount": "personal", "cred": "replace-with-refresh-token" },
+      // "checkin": { "type": "preset", "preset": "iosai", "timeoutMs": 30000 },
       // AgentRouter 账号登录签到：HTTPS baseURL 指向站点根或 /v1；站点开启 Turnstile 时无法自动登录。
       // 对应 API key 对象的 cred 填 JSON 字符串："cred": "{\"username\":\"邮箱或用户名\",\"secret\":\"站点登录口令\"}"。
       // "checkin": { "type": "preset", "preset": "agentrouter-account", "timeoutMs": 15000 },
