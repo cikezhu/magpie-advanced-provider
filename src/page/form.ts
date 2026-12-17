@@ -126,10 +126,10 @@ globalThis.AutocompactForm = function (deps: PageFormDeps): PageForm {
     const card = (s: PageSection, index: number) => deps.collapsibleCard(`${selection.kind}:${s.title}`, s.title, s.desc, body(s), { id: ids[index], open: sectionOpen(s) && !s.collapsed, summary: h("summary", {}, h("h3", {}, s.title), s.desc ? h("p", { class: "card-desc" }, s.desc) : null) });
     fill(deps.main,
       h("div", { class: "page-head" }, h("div", {}, h("h2", {}, title), h("p", { class: "intro" }, intro)), h("div", { class: "actions" }, actions)),
+      identityRow ? deps.collapsibleCard(`${selection.kind}:identity`, kind === "provider" ? "标识" : "名称", undefined, h("div", { class: "grid" }, identityRow), { open: true }) : null,
       deps.notices,
       h("nav", { class: "jump", "aria-label": "页内导航" }, defs.map((s, index) => h("button", { type: "button", class: "chip-link", onclick: () => jump(index) }, s.title))),
-      ...defs.map(card),
-      identityRow ? deps.collapsibleCard(`${selection.kind}:identity`, kind === "provider" ? "标识" : "名称", undefined, h("div", { class: "grid" }, identityRow), { open: true }) : null);
+      ...defs.map(card));
   }
 
   return { renderForm, renderField };

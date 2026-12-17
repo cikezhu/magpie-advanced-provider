@@ -1,7 +1,7 @@
 // 配置页 classic 脚本共享的类型与全局契约。TypeScript 仅在类型检查时使用。
 type PageEntryKind = "provider" | "template";
 type PageFormSelection = { kind: "global"; name?: never } | { kind: PageEntryKind; name: string } | { kind: "routes"; name?: never };
-type PageSelection = PageFormSelection | { kind: "telegram"; name?: never } | { kind: "json"; name?: never };
+type PageSelection = PageFormSelection | { kind: "telegram"; name?: never } | { kind: "json"; name?: never } | { kind: "overview"; name?: never };
 interface PageOptions extends PageObject {
   global?: PageObject;
   templates?: Record<string, PageObject>;

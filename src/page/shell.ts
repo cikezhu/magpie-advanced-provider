@@ -46,7 +46,7 @@ globalThis.AutocompactShell = function (deps: PageShellDeps): PageShell {
   }
 
   // ---------- 选中项与图层 ----------
-  const scopeOf = (sel: PageSelection): PageScope => (sel.kind === "global" || sel.kind === "routes" || sel.kind === "telegram" ? "global" : sel.kind === "template" ? `template:${sel.name}` : sel.kind === "provider" ? `provider:${sel.name}` : "root");
+  const scopeOf = (sel: PageSelection): PageScope => (sel.kind === "global" || sel.kind === "routes" || sel.kind === "telegram" || sel.kind === "overview" ? "global" : sel.kind === "template" ? `template:${sel.name}` : sel.kind === "provider" ? `provider:${sel.name}` : "root");
   function layerOf(sel: PageSelection) {
     const o = state.options;
     if (sel.kind === "global" || sel.kind === "telegram") return (o.global ??= {});
@@ -55,7 +55,7 @@ globalThis.AutocompactShell = function (deps: PageShellDeps): PageShell {
     return undefined;
   }
   function ensureSelection() {
-    if (state.sel.kind !== "json" && state.sel.kind !== "routes" && state.sel.kind !== "telegram" && !layerOf(state.sel)) state.sel = { kind: "global" };
+    if (state.sel.kind !== "json" && state.sel.kind !== "routes" && state.sel.kind !== "telegram" && state.sel.kind !== "overview" && !layerOf(state.sel)) state.sel = { kind: "global" };
   }
 
   // ---------- 变更与校验 ----------
@@ -113,6 +113,7 @@ globalThis.AutocompactShell = function (deps: PageShellDeps): PageShell {
     const templates = Object.keys(isObj(o.templates) ? o.templates : {});
     const providers = Object.entries(isObj(o.providers) ? o.providers : {});
     fill(sidebar,
+      item({ kind: "overview" }, "概览"),
       item({ kind: "global" }, "全局设置"),
       item({ kind: "routes" }, "路由管理"),
       item({ kind: "telegram" }, "Telegram Accounts", { scope: "global", tag: isObj(state.options.global?.telegramAccounts) ? "已配置" : undefined }),
@@ -153,7 +154,7 @@ globalThis.AutocompactShell = function (deps: PageShellDeps): PageShell {
     state.options.providers = isObj(state.options.providers) ? state.options.providers : {};
     if (Object.keys(state.options.providers).length >= L.MAX_PROVIDERS) return showStatus(`最多支持 ${L.MAX_PROVIDERS} 个供应商`, "error");
     const id = uniqueName("provider", state.options.providers);
-    state.options.providers[id] = { name: "新供应商", protocol: "responses" };
+    state.options.providers[id] = { name: "新供应商" };
     select({ kind: "provider", name: id });
   }
   function duplicateProvider(id: string) {

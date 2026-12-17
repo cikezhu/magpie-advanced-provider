@@ -171,6 +171,7 @@ export interface ProviderRuntime {
   models(id: string, keyId: string, signal: AbortSignal): Promise<ModelMap>;
   usage(id: string, keyId: string): Promise<ProviderUsage>;
   checkin(id: string, keyId: string, provider?: unknown): Promise<CheckinResult>;
+  overview(): Promise<{ providerId: string; providerName: string; keyId: string; accountName: string; history: { at: number; ok: boolean; status?: number }[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult } ; usage: ProviderUsage }[]>;
   forward(id: string, keyId: string, request: Request): Promise<Response>;
   takeoverCatalog?(): Promise<Record<string, { providers: string[]; protocols: string[]; protocol: Protocol }>>;
 }
@@ -182,6 +183,7 @@ interface RuntimeProvider {
   rawModels(keyId: string, signal?: AbortSignal): Promise<ModelMap>;
   usage(keyId: string): Promise<ProviderUsage>;
   checkin(keyId: string, provider?: unknown): Promise<CheckinResult>;
+  overview(): Promise<{ keyId: string; accountName: string; history: { at: number; ok: boolean; status?: number }[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult }; usage: ProviderUsage }[]>;
   forward(keyId: string, request: Request): Promise<Response>;
   forwardWithKey(keyId: string, key: string, request: Request): Promise<Response>;
 }
@@ -277,6 +279,7 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
       rawModels: () => router.models(),
       usage: async () => ({ windows: [] }),
       checkin: async () => ({ outcome: "inactive", message: "接管路由模式不提供供应商签到" }),
+      overview: async () => [],
       forward: (_keyId, request) => router.forward(request),
       forwardWithKey: (_keyId, _key, request) => router.forward(request),
     });
@@ -329,6 +332,8 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
       return enrichModels(models, config, catalog);
     }
     const checkinHandlers = new Map<string, ProviderCheckin>();
+    const history = new Map<string, { at: number; ok: boolean; status?: number }[]>();
+    const checkinResults = new Map<string, CheckinResult>();
     const checkinFor = (account: ProviderAccount) => {
       let handler = checkinHandlers.get(account.authKey);
       if (!handler) {
@@ -416,14 +421,37 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
         const { account } = byKeyId.get(keyId)!;
         if (!account.config.checkin) return { outcome: "inactive", message: "此账号未启用签到" };
         if (!hasCheckinCredential(account.config)) return { outcome: "ineligible", message: "此账号未配置签到凭据" };
-        return checkinFor(account)(undefined, provider);
+        const result = await checkinFor(account)(undefined, provider);
+        checkinResults.set(keyId, result);
+        return result;
+      },
+      async overview() {
+        return Promise.all(accounts.map(async ({ account }) => ({
+          keyId: account.keyId, accountName: account.config.name ?? account.keyId,
+          history: history.get(account.keyId) ?? [],
+          checkin: { enabled: !!account.config.checkin, eligible: !!account.config.checkin && hasCheckinCredential(account.config), ...(checkinResults.has(account.keyId) ? { result: checkinResults.get(account.keyId)! } : {}) },
+          usage: await providerUsage(account.config),
+        })));
       },
       async rawModels(keyId: string, signal?: AbortSignal) {
         const held = byKeyId.get(keyId)!;
         return availableModels(await registeredModels(held, signal), held.account);
       },
       async forward(keyId: string, request: Request) {
-        return forwardRequest(byKeyId.get(keyId)!, keyId, request);
+        const record = (ok: boolean, status?: number) => {
+          const samples = history.get(keyId) ?? [];
+          samples.push({ at: Date.now(), ok, ...(status === undefined ? {} : { status }) });
+          if (samples.length > 48) samples.splice(0, samples.length - 48);
+          history.set(keyId, samples);
+        };
+        try {
+          const response = await forwardRequest(byKeyId.get(keyId)!, keyId, request);
+          record(response.ok, response.status);
+          return response;
+        } catch (error) {
+          record(false);
+          throw error;
+        }
       },
       async forwardWithKey(keyId: string, key: string, request: Request) {
         return forwardRequest(byKeyId.get(keyId)!, keyId, request, key);
@@ -527,6 +555,8 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
     models: (id, keyId, signal) => run(id, p => p.models(keyId, signal)),
     usage: (id, keyId) => run(id, p => p.usage(keyId)),
     checkin: (id, keyId, provider) => run(id, p => p.checkin(keyId, provider)),
+    overview: async () => (await Promise.all([...providers.entries()].filter(([id]) => id !== TAKEOVER_PROVIDER_ID).map(async ([providerId, runtime]) =>
+      (await runtime.overview()).map((account) => ({ providerId, providerName: runtime.descriptor.name, ...account }))))).flat(),
     forward: (id, keyId, request) => run(id, p => p.forward(keyId, request)),
     ...(takeoverRouter ? { takeoverCatalog: () => takeoverRouter!.catalogSummary() } : {}),
   };

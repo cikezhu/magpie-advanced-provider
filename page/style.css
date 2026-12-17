@@ -233,6 +233,31 @@ details.card.collapsible:not([open]) > .card-desc { display: none; }
 
 .route-list { gap: 8px; margin: 12px 0; }
 .route-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+
+.overview-content { min-width: 0; }
+.overview-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr)); gap: 14px; }
+.overview-account { min-width: 0; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.overview-account-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.overview-account-head h3 { overflow-wrap: anywhere; font-size: 16px; }
+.overview-account-head .hint { margin-top: 3px; overflow-wrap: anywhere; }
+.account-state { flex: none; padding: 3px 8px; border-radius: 999px; background: color-mix(in srgb, var(--fg) 8%, transparent); font-size: 11px; }
+.account-state.good { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.account-state.failed { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.health-chart { position: relative; width: 100%; height: 78px; margin: 12px 0; overflow: hidden; }
+.health-guide { position: absolute; left: 3%; right: 3%; height: 1px; border-top: 1px dashed var(--line); }
+.health-guide.success { top: 20px; }
+.health-guide.failure { top: 58px; }
+.health-dot { position: absolute; width: 10px; height: 10px; transform: translate(-50%, -50%); border: 2px solid var(--card); border-radius: 50%; }
+.health-dot.ok { background: var(--ok); }
+.health-dot.bad { background: var(--danger); }
+.health-empty { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; opacity: .45; }
+.overview-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.overview-meta > div { min-width: 0; }
+.overview-meta strong { display: block; margin-bottom: 4px; font-size: 13px; }
+.overview-meta .hint { overflow-wrap: anywhere; }
+.overview-checkin button { margin-top: 8px; }
+.overview-empty { margin-top: 10px; }
+@media (max-width: 500px) { .overview-meta { grid-template-columns: 1fr; } .overview-account-head { flex-direction: column; } }
 .route-row.dragging { opacity: .55; }
 .route-row.drag-over { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
 .route-rank { flex: none; width: 22px; color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; text-align: center; }

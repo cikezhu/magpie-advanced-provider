@@ -83,7 +83,60 @@
   const api: { json?: PageJson } = {};
   const setSlots = (slots: Map<string, HTMLSpanElement>) => { shell.errorSlots = slots; };
   const getSlots = () => shell.errorSlots;
+  let overviewTimer: ReturnType<typeof setInterval> | undefined;
+  function renderOverview() {
+    const version = shell.renderVersion;
+    const content = h("div", { class: "overview-content", role: "status", "aria-live": "polite" }, "正在读取账号状态…");
+    const refresh = async () => {
+      try {
+        const response = await pageFetch("api/overview", {});
+        const reply = await response.json();
+        if (!response.ok || !isObj(reply) || !Array.isArray(reply.accounts)) throw new Error(isObj(reply) ? reply.error : "概览读取失败");
+        if (shell.state.sel.kind !== "overview" || shell.renderVersion !== version) return;
+        const accounts = reply.accounts.filter((item: unknown) => isObj(item) && typeof item.providerId === "string" && typeof item.keyId === "string");
+        const cards = accounts.map((account: PageObject) => {
+          const history = Array.isArray(account.history) ? account.history.filter((sample: unknown) => isObj(sample) && typeof sample.at === "number" && typeof sample.ok === "boolean").slice(-48) : [];
+          const dots = history.map((sample: PageObject, index: number) => {
+            const dot = h("span", { class: `health-dot ${sample.ok ? "ok" : "bad"}`, title: `${new Date(sample.at).toLocaleString()} ${sample.ok ? "成功" : "失败"}${sample.status ? ` HTTP ${sample.status}` : ""}` });
+            dot.style.left = `${history.length < 2 ? 50 : 3 + index * 94 / (history.length - 1)}%`;
+            dot.style.top = sample.ok ? "16px" : "54px";
+            return dot;
+          });
+          const checkin = isObj(account.checkin) ? account.checkin : {};
+          const lastCheckin = isObj(checkin.result) ? `${checkin.result.outcome}${checkin.result.message ? `：${checkin.result.message}` : ""}` : checkin.eligible ? "尚未签到" : checkin.enabled ? "未配置签到凭据" : "未启用签到";
+          const usage = isObj(account.usage) && Array.isArray(account.usage.windows) ? account.usage.windows : [];
+          const button = h("button", { type: "button", class: "secondary small", disabled: !checkin.eligible, onclick: async (event: Event) => {
+            const target = event.currentTarget as HTMLButtonElement;
+            target.disabled = true; target.textContent = "正在签到…";
+            try {
+              const result = await pageFetch("api/checkin/run", { revision: shell.revision, providerId: account.providerId, keyId: account.keyId });
+              const body = await result.json();
+              if (!result.ok) throw new Error(isObj(body) && typeof body.error === "string" ? body.error : "签到失败");
+              await refresh();
+            } catch (error) { target.disabled = !checkin.eligible; target.textContent = "立即签到"; shell.showStatus(`签到失败：${(error as Error).message}`, "error"); }
+          } }, "立即签到");
+          button.setAttribute("aria-label", `${account.accountName} 立即签到`);
+          const graph = h("div", { class: "health-chart", role: "img", "aria-label": history.length ? `最近 ${history.length} 次请求状态` : "暂无请求记录" },
+            h("span", { class: "health-guide success" }), h("span", { class: "health-guide failure" }),
+            dots.length ? dots : h("span", { class: "health-empty" }, "暂无请求记录"));
+          return h("article", { class: "overview-account" },
+            h("div", { class: "overview-account-head" }, h("div", {}, h("h3", {}, account.accountName ?? account.keyId), h("p", { class: "hint" }, `${account.providerName ?? account.providerId} · ${account.keyId}`)), h("span", { class: `account-state${history.length ? history.at(-1).ok ? " good" : " failed" : " idle"}` }, history.length ? history.at(-1).ok ? "最近请求成功" : "最近请求失败" : "等待请求")),
+            graph,
+            h("div", { class: "overview-meta" }, h("div", { class: "overview-checkin" }, h("strong", {}, "签到状态"), h("p", { class: "hint" }, lastCheckin), button),
+              h("div", { class: "overview-balance" }, h("strong", {}, "余额"), usage.length ? usage.map((window: PageObject) => h("p", { class: "hint" }, `${window.name}: ${window.balance}`)) : h("p", { class: "hint" }, isObj(account.usage) && account.usage.error ? account.usage.error : "暂无余额数据"))));
+        });
+        fill(content, cards.length ? h("div", { class: "overview-grid" }, cards) : h("div", { class: "card overview-empty" }, h("h3", {}, "还没有可监控的账号"), h("p", { class: "hint" }, "先添加并启用供应商账号；状态会在请求经过插件后自动记录。")));
+      } catch (error) {
+        if (shell.state.sel.kind === "overview" && shell.renderVersion === version) fill(content, h("p", { class: "error-text" }, `概览读取失败：${(error as Error).message}`));
+      }
+    };
+    fill(main, h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "概览"), h("p", { class: "intro" }, "按账号查看最近请求结果、余额与签到状态。请求状态被动采集，仅保留服务运行期间最近 48 次记录。"))), content);
+    void refresh();
+    overviewTimer = setInterval(() => { void refresh(); }, 30_000);
+  }
   const renderMain = () => {
+    clearInterval(overviewTimer);
+    overviewTimer = undefined;
     shell.renderVersion++;
     for (const row of shell.telegramRows) row.stop();
     shell.telegramRows.length = 0;
@@ -92,6 +145,7 @@
     shell.ensureSelection();
     const top = main.scrollTop, y = window.scrollY;
     if (shell.state.sel.kind === "json") api.json!.renderJson();
+    else if (shell.state.sel.kind === "overview") renderOverview();
     else if (shell.state.sel.kind === "routes") routes.renderRoutes();
     else if (shell.state.sel.kind === "telegram") renderTelegram();
     else form.renderForm(shell.state.sel);
@@ -451,8 +505,7 @@
       }
     } catch { /* 页面仍可使用静态模型声明编辑覆盖。 */ }
   }
-  const firstProvider = Object.keys(isObj(shell.state.options.providers) ? shell.state.options.providers : {})[0];
-  shell.state.sel = firstProvider ? { kind: "provider", name: firstProvider } : { kind: "global" };
+  shell.state.sel = { kind: "overview" };
   renderMain();
   shell.touch();
 })().catch((error) => {
