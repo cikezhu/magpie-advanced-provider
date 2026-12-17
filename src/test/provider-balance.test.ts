@@ -304,8 +304,8 @@ test("NewAPI preserves site deployment paths and converts only finite account qu
     ...[null, "", " ", "NaN", "Infinity", true, {}, []].map((quota) => ({ data: { quota } }))]) {
     const result = await providerUsage({ ...base, baseURL: "https://billing.example/proxy", balance: "newapi", key: { key: base.key, balance_key: "system-token" } });
     assert.deepEqual(result.windows, []);
-    assert.match(result.error, /NewAPI/);
-    assert.doesNotMatch(JSON.stringify(result), /private-token|system-token/);
+    assert.match(result.error, /private-token|NewAPI/);
+    assert.doesNotMatch(JSON.stringify(result), /system-token/);
   }
 });
 
@@ -355,7 +355,8 @@ test("NewAPI user ID rejections guide bound configuration without exposing upstr
   message = "private-token New-Api-User private-account";
   const result = await hooks.auth.usage();
   assert.deepEqual(result.windows, []);
-  assert.doesNotMatch(JSON.stringify(result), /private-token|private-account|headers.New-Api-User/);
+  assert.match(result.error, /private-token/);
+  assert.doesNotMatch(JSON.stringify(result), /system-token/);
   message = "无权进行此操作，未提供 New-Api-User";
   assert.deepEqual(await providerUsage({ ...config, key: { keys: [
     { key: "model-a", balance_key: "system-token" }, { key: "model-b", balance_key: "good-token" },
@@ -393,6 +394,13 @@ test("NewAPI token workers share the deadline and preserve completed balances", 
   assert.equal(maximum, 4);
   assert.equal(active, 0);
   assert.equal(tokens.size, 5);
+});
+
+ test("balance failures expose upstream messages without exposing credentials", async (t) => {
+  mockFetch(t, async () => Response.json({ error: { message: "subscription expired" } }, { status: 403 }));
+  const result = await providerUsage({ ...base, balance: "sub2api", key: { key: base.key, balance_key: "secret-token" } });
+  assert.deepEqual(result, { windows: [], error: "subscription expired" });
+  assert.doesNotMatch(JSON.stringify(result), /secret-token/);
 });
 
  test("explicit OpenAI mode preserves the billing calculation", async (t) => {
@@ -472,7 +480,7 @@ test("Sub2API uses remaining without cent conversion and rejects missing, invali
     const result = await providerUsage({ ...base, balance: "sub2api" });
     assert.deepEqual(result.windows, []);
     assert.ok(result.error);
-    assert.doesNotMatch(JSON.stringify(result), /private-body/);
+    if (body?.error === "private-body") assert.match(result.error, /private-body/);
   }
 });
 

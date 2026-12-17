@@ -11,6 +11,22 @@ const TIMEOUT_MS = 8000;
 const KEY_CONCURRENCY = 4;
 
 class NewapiUserIdError extends Error {}
+class UpstreamBalanceError extends Error {}
+
+function bodyError(body: unknown) {
+  const value = body && typeof body === "object" ? body as JsonObject : undefined;
+  const error = value?.error;
+  return typeof value?.message === "string" ? value.message
+    : typeof error === "string" ? error
+      : error && typeof error === "object" && typeof error.message === "string" ? error.message
+        : typeof value?.detail === "string" ? value.detail : undefined;
+}
+
+async function upstreamFailure(response: Response) {
+  let body: unknown;
+  try { body = await response.json(); } catch {}
+  return bodyError(body)?.trim() || `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`;
+}
 
 function amount(value: unknown, allowNegative = false) {
   if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return;
@@ -20,11 +36,8 @@ function amount(value: unknown, allowNegative = false) {
 
 async function newapiBalance(base: string, headers: Headers, options: RequestInit) {
   const response = await fetch(new URL("api/user/self", base), { ...options, headers, redirect: "error" });
-  if (!response.ok && response.status !== 401) {
-    void response.body?.cancel().catch(() => {});
-    return;
-  }
-  const body: JsonObject = await response.json();
+  const body: JsonObject = await response.json().catch(() => ({}));
+  if (!response.ok && response.status !== 401) throw new UpstreamBalanceError(bodyError(body)?.trim() || `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`);
   const userId = headers.get("new-api-user");
   const mismatchedUser = response.ok && userId && body?.data?.id !== undefined && String(body.data.id) !== userId;
   const rejectedUser = response.status === 401 && [
@@ -35,19 +48,17 @@ async function newapiBalance(base: string, headers: Headers, options: RequestIni
   if (mismatchedUser || rejectedUser) {
     throw new NewapiUserIdError("余额暂不可用：请在 API key 的 balance_key JSON 字符串中的 user_id 配置与系统访问令牌所属账号一致的数字用户 ID");
   }
-  if (!response.ok || !body || body.error || body.success === false) return;
+  if (!response.ok) throw new UpstreamBalanceError(bodyError(body)?.trim() || `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`);
+  if (!body || body.error || body.success === false) throw new UpstreamBalanceError(bodyError(body)?.trim() || "NewAPI user/self 接口未返回有效额度数据");
   const quota = amount(body.data?.quota, true);
   if (quota !== undefined) return quota / 500000;
 }
 
 async function sub2apiBalance(base: string, headers: Headers, options: RequestInit) {
   const response = await fetch(new URL("usage", base), { ...options, headers, redirect: "error" });
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => {});
-    return;
-  }
+  if (!response.ok) throw new UpstreamBalanceError(await upstreamFailure(response));
   const body: JsonObject = await response.json();
-  if (!body || body.error || body.success === false || body.isValid === false) return;
+  if (!body || body.error || body.success === false || body.isValid === false) throw new UpstreamBalanceError(bodyError(body)?.trim() || "上游返回无效余额数据");
   const balance = amount(body.remaining, true);
   // Sub2API subscriptions use -1 for unlimited, not a monetary balance.
   if (body.subscription && balance !== undefined && balance < 0) return;
@@ -65,20 +76,20 @@ async function billingBalance(base: string, headers: Headers, options: RequestIn
   usageURL.searchParams.set("end_date", new Date(Date.now() + 86400000).toISOString().slice(0, 10));
   const read = async (url: URL): Promise<JsonObject> => {
     const response = await fetch(url, { ...options, headers, redirect: "error" });
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error("Billing request failed");
-    }
+    if (!response.ok) throw new UpstreamBalanceError(await upstreamFailure(response));
     return response.json();
   };
   // Settle both requests before releasing this worker's slot, even if one fails
   // early. Otherwise a slow sibling could accumulate across keys and roots.
   const [subscriptionResult, usageResult] = await Promise.allSettled([read(subscriptionURL), read(usageURL)]);
-  if (subscriptionResult.status === "rejected" || usageResult.status === "rejected") return;
+  if (subscriptionResult.status === "rejected") throw subscriptionResult.reason;
+  if (usageResult.status === "rejected") throw usageResult.reason;
   const subscription = subscriptionResult.value, usage = usageResult.value;
-  if (!subscription || !usage || subscription.error || usage.error || subscription.success === false || usage.success === false) return;
+  if (!subscription || !usage || subscription.error || usage.error || subscription.success === false || usage.success === false) {
+    throw new UpstreamBalanceError(bodyError(subscription)?.trim() || bodyError(usage)?.trim() || "上游返回无效 billing 数据");
+  }
   const limit = amount(subscription.hard_limit_usd), used = amount(usage.total_usage);
-  if (limit === undefined || used === undefined) return;
+  if (limit === undefined || used === undefined) throw new UpstreamBalanceError(bodyError(subscription)?.trim() || bodyError(usage)?.trim() || "上游返回无效 billing 数据");
   const balance = limit - used / 100;
   if (Number.isFinite(balance)) return balance;
 }
@@ -121,17 +132,23 @@ export async function providerUsage(config: ProviderConfig & { id: string }): Pr
           if (user_id !== undefined) headers.set("new-api-user", user_id);
           if (!headers.has("accept")) headers.set("accept", "application/json");
         }
+        let rootError: unknown;
         for (const root of roots) {
           if (signal.aborted) break;
-          const balance = await readBalance(root, headers, options);
-          if (balance !== undefined && !signal.aborted) {
-            balances.push(balance);
-            break;
-          }
+          try {
+            const balance = await readBalance(root, headers, options);
+            if (balance !== undefined && !signal.aborted) {
+              balances.push(balance);
+              break;
+            }
+          } catch (error) { rootError = error; }
         }
+        if (rootError) throw rootError;
       } catch (error) {
         if (error instanceof NewapiUserIdError) balanceError = error.message;
-        // HTTP bodies and transport errors can contain credentials; expose neither.
+        else if (error instanceof UpstreamBalanceError) {
+          balanceError = error.message.split(key).join("[redacted]") || "余额查询失败";
+        }
       }
     }
   };
