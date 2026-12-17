@@ -527,6 +527,16 @@ test("concurrent checkin calls share one execution; later calls run again", asyn
   const c = fn(); assert.notEqual(c, a); await c;
 });
 
+test("check-in scripts receive a frozen solver API bound to the check-in context", async () => {
+  const result = await createProviderCheckin({ ...base, checkin: code(`
+    if (!ctx.solver || !Object.isFrozen(ctx.solver)) throw new Error("missing solver");
+    if (Object.keys(ctx.solver).sort().join() !== "cfClearance,turnstile") throw new Error("bad solver API");
+    if (typeof ctx.solver.turnstile !== "function" || typeof ctx.solver.cfClearance !== "function") throw new Error("bad solver methods");
+    return { outcome: "done" };
+  `) })();
+  assert.deepEqual(result, { outcome: "done" });
+});
+
 test("templates and providers isolate scripts, credentials and mutable context", async () => {
   const script = code('ctx.keys.push("mutated"); return { outcome: "done", message: ctx.id + ":" + ctx.keys.length };');
   const options = { global: { checkin: script }, providers: { a: { ...base, id: "a" }, b: { ...base, id: "b", key: "b-secret" } } };

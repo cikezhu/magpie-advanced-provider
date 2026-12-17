@@ -1,4 +1,5 @@
 import type { FetchImpl, Protocol } from "../types.ts";
+import type { SolverApi } from "../solver/index.ts";
 
 export interface PresetMetadata {
   id: string;
@@ -33,6 +34,7 @@ export interface CheckinContext {
   signal: AbortSignal;
   fetch: FetchImpl;
   telegram?: TelegramActions;
+  solver: SolverApi;
 }
 
 export interface TelegramMessage {

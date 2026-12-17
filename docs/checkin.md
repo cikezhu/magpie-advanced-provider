@@ -167,6 +167,7 @@ Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号�
 | `fetch` | 发起请求，默认不带认证 |
 | `provider` | 供应商描述副本 |
 | `refreshToken` | 可选的 `checkin.refreshToken` |
+| `solver` | Cloudflare 求解 API，见[Cloudflare 求解器](#cloudflare-求解器) |
 
 `ctx.fetch` 的相对地址基于首个 API 根路径，`/` 开头基于站点根目录。
 
@@ -192,6 +193,47 @@ return reply.text === "今日签到成功" ? { outcome: "claimed" } : { outcome:
 | `credit` / `streak` | 非负数值：奖励额度与连续天数 |
 | `until` | 下次签到时间，RFC 3339 或 epoch 毫秒 |
 | `message` | 给用户的提示，不要包含上游正文或凭据 |
+
+### Cloudflare 求解器
+
+`ctx.solver` 通过 [cfsolve](https://github.com/originalFactor/cfsolve) 以纯 HTTP 请求与算法求解 Turnstile 和 `cf_clearance`，不启动浏览器也不需要独立 REST 服务。插件不内置二进制：首次求解时从 GitHub `releases/latest` 下载对应平台发布包，解压到缓存目录（默认 `~/.magpie-autocompact/cfsolve/releases/<tag>/`，包含 `challenge` 与 `profiles/safari-26-ios.json`）并复用，后续求解不再下载；每次求解使用独立临时目录并受并发数限制。
+
+```js
+const { token, method } = await ctx.solver.turnstile({
+  url: "https://example.com/login",
+  sitekey: "0x4AAAAAAA",
+  action: "login", // 可选
+  cdata: "optional", // 可选
+  proxy: "http://user:pass@ip:port", // 可选，覆盖代理配置
+  timeoutMs: 60000,
+});
+
+const bundle = await ctx.solver.cfClearance({
+  url: "https://protected.example/",
+  proxy: "http://user:pass@ip:port", // 可选；cf_clearance 绑定出口 IP
+  timeoutMs: 60000,
+});
+const cookie = bundle.cookie; // cf_clearance=...
+```
+
+- `turnstile({ url, sitekey, action?, cdata?, proxy?, timeoutMs?, signal? })`：以 `--blank-page --sitekey` 在页面地址上渲染组件并求解，返回 `{ token, method, elapsedTime }`，`method` 为 `"cfsolve"`。未取得 token 或超时时抛出错误。
+- `cfClearance({ url, proxy?, timeoutMs?, signal? })`：获取并清除挑战页，返回 `{ clearance, cookies, cookie, userAgent, headers, elapsed, warning, proxy? }`。`clearance` 为 `cf_clearance` Cookie 信息（`domain` 取自目标主机，`secure: true`），`cookies` 仅包含该 Cookie，`cookie` 为可直接发送的 `cf_clearance=...`；`userAgent` 与 `headers` 来自所用指纹配置。未取得 `cf_clearance` 或超时时抛出错误。
+- `timeoutMs` 默认 `60000`，范围 `100–600000`。求解借用 `ctx.signal`，签到超时会终止 cfsolve 进程；`checkin.timeoutMs` 须大于预期求解耗时，例如设为 `60000` 或更高（默认 `15000` 通常不足）。
+- `cf_clearance` 绑定出口 IP、TLS 指纹与 User-Agent；复用时须保持同一 IP，并匹配指纹配置的 TLS 特征与 `bundle.headers` / `bundle.userAgent`。
+- 自动下载支持 GitHub 发布包覆盖的平台：Windows x64（`cfsolve-windows-x86_64.zip`）与 Linux x64（`cfsolve-linux-x86_64.tar.gz`）。其他平台或架构请自行构建 cfsolve（`cargo build --release --bin challenge`），用 `CFSOLVE_BIN` 指定二进制，必要时用 `CFSOLVE_PROFILE` 指定指纹；两者同时指定时完全跳过下载。首次下载需要访问 GitHub，缓存目录可清理后重新下载。环境变量在服务进程首次求解时读取：
+
+| 环境变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `CFSOLVE_BIN` | 自动下载缓存 | 显式指定 `challenge` 可执行文件，跳过二进制下载 |
+| `CFSOLVE_PROFILE` | 自动下载缓存 | 显式指定浏览器指纹配置 |
+| `CFSOLVE_CACHE_DIR` | `~/.magpie-autocompact/cfsolve` | 下载与缓存目录 |
+| `CFSOLVE_TAG` | `latest` | 固定使用指定发布版本（如 `v1.0.0`） |
+| `CFSOLVE_THREADS` | `4` | 最大并发求解数（1–16） |
+| `CFSOLVE_PROXY` | 关闭 | 启用从代理文件随机选择代理 |
+| `CFSOLVE_PROXY_FILE` | 插件根目录 `proxies.txt` | 每行一个代理，支持 URL 或 `host:port:user:pass` |
+| `CFSOLVE_DEBUG` | 关闭 | 输出求解调试日志（含下载地址） |
+
+修改环境变量后重启服务。
 
 ## 相关
 

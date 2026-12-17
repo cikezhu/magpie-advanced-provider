@@ -5,6 +5,7 @@ import { executePreset } from "./checkin/executor.ts";
 import { presets } from "./checkin/registry.ts";
 import type { CheckinPreset } from "./checkin/sdk.ts";
 import type { CheckinContext, CheckinResult } from "./checkin/types.ts";
+import { solverFor } from "./solver/index.ts";
 import { telegramFailure, withTelegram } from "./telegram/actions.ts";
 import type { TelegramBinding } from "./telegram/client.ts";
 import type { JsonObject } from "./types.ts";
@@ -81,7 +82,7 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
         };
         const context: CheckinContext = { id: config.id, baseURL: baseURLs[0].replace(/\/$/, ""), baseURLs, protocol,
           key: keys[0], keys, credential, refreshToken, headers, provider: provider === undefined ? undefined : structuredClone(provider),
-          signal: controller.signal, fetch: request };
+          signal: controller.signal, fetch: request, solver: solverFor(controller.signal) };
         const invoke = async (telegram?: CheckinContext["telegram"]) => {
           if (telegram) context.telegram = telegram;
           return typeof action === "function" ? action(context) : executePreset(action, config, context, secrets);
