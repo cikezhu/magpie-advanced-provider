@@ -166,7 +166,7 @@
       }
     },
 
-    // Jarvis：面板网页令牌签到，首个 baseURL 须为 jarvisai.to。
+    // Jarvis：网页 refresh token 签到，首个 baseURL 须为 jarvisai.to。
     "jarvis": {
       "name": "Jarvis",
       "baseURL": "https://jarvisai.to/v1",
@@ -177,8 +177,8 @@
       },
       "key": {
         "key": "replace-with-jarvis-api-key",
-        // 浏览器 localStorage 的面板令牌，可用 {"auth_token":"…","refresh_token":"…"} 同时给出 refresh_token。
-        "cred": "replace-with-jarvis-auth-token"
+        // jarvisai.to 网页 refresh token。
+        "cred": "replace-with-jarvis-refresh-token"
       }
     },
 

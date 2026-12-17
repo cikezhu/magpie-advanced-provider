@@ -128,6 +128,10 @@ function internalHeaders(headers: IncomingMessage["headers"]) {
   return result;
 }
 
+// Magpie 替换插件宿主（如重载插件、变更 options）时旧宿主先退出，新宿主随后才租用服务。
+// 最后一个租约关闭后再等一小段时间没有新租约才停止，避免重载期间误停受管服务。
+export const managedIdleGraceMs = 10_000;
+
 interface ServerLifecycle {
   ready: boolean;
   closing: boolean;
@@ -135,8 +139,18 @@ interface ServerLifecycle {
   requests: Set<Promise<void>>;
   leases: Set<ServerResponse>;
   firstLeaseTimer?: NodeJS.Timeout;
+  idleTimer?: NodeJS.Timeout;
 }
 const lifecycles = new WeakMap<Server, ServerLifecycle>();
+
+function scheduleIdleStop(server: Server, lifecycle: ServerLifecycle) {
+  clearTimeout(lifecycle.idleTimer);
+  lifecycle.idleTimer = setTimeout(() => {
+    lifecycle.idleTimer = undefined;
+    if (!lifecycle.leases.size && !lifecycle.closing) server.emit("service-stop", false);
+  }, managedIdleGraceMs);
+  lifecycle.idleTimer.unref?.();
+}
 
 export function createPageServer(logins: TelegramLogins, state: ServiceState, serviceToken: string, managed = false): Server {
   let token: string, host: string, origin: string;
@@ -172,14 +186,15 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
         }
         if (path === "/internal/lease") {
           if (req.method !== "GET") return fail(res, 405);
-          if (!managed) { res.writeHead(204); return res.end(); }
           clearTimeout(lifecycle.firstLeaseTimer);
           lifecycle.firstLeaseTimer = undefined;
+          clearTimeout(lifecycle.idleTimer);
+          lifecycle.idleTimer = undefined;
           lifecycle.leases.add(res);
           // A lease ends with the response/socket, not the incoming GET body.
           res.once("close", () => {
             lifecycle.leases.delete(res);
-            if (!lifecycle.leases.size && !lifecycle.closing) server.emit("service-stop", false);
+            if (managed && !lifecycle.leases.size && !lifecycle.closing) scheduleIdleStop(server, lifecycle);
           });
           lifecycle.controllers.delete(controller);
           res.writeHead(200, { "Content-Type": "application/octet-stream" });
@@ -218,7 +233,8 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
       const isConfig = Object.hasOwn(configEndpoints, path);
       const isCheckin = path === "/api/checkin/run";
       const isTakeoverCatalog = path === "/api/takeover/catalog";
-      if (endpoint || isConfig || isCheckin || isTakeoverCatalog) {
+      const isRestart = path === "/api/service/restart";
+      if (endpoint || isConfig || isCheckin || isTakeoverCatalog || isRestart) {
         const sandbox = req.headers.origin === "null";
         if (!sandbox && req.headers.origin !== origin) return fail(res, 403, "来源无效");
         if (sandbox) res.setHeader("Access-Control-Allow-Origin", "null");
@@ -238,6 +254,14 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
           if (Object.keys(body).length) return fail(res, 400);
           const models = await state.current.runtime.takeoverCatalog?.() ?? {};
           return json(res, 200, { models });
+        }
+        if (isRestart) {
+          const body = await readJson(req, res, maxLoginBody);
+          if (!body) return;
+          if (Object.keys(body).length) return fail(res, 400);
+          json(res, 202, { accepted: true });
+          setImmediate(() => server.emit("service-restart"));
+          return;
         }
         return await loginRequest(req, res, logins, endpoint![1]);
       }
@@ -279,7 +303,7 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
 
 export interface StartedService { port: number; close(force?: boolean): Promise<void>; closed: Promise<void> }
 
-export async function startService(directory: string, port: number, managed = false, onStopping?: (force: boolean) => void): Promise<StartedService> {
+export async function startService(directory: string, port: number, managed = false, onStopping?: (force: boolean, restart: boolean) => void): Promise<StartedService> {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError("服务端口无效");
   await ensurePrivateDirectory(directory);
   const locks = new SessionLocks(directory);
@@ -296,6 +320,7 @@ export async function startService(directory: string, port: number, managed = fa
     let published = false;
     let closing: Promise<void> | undefined;
     let forced = false;
+    let restarting = false;
     const forceClose = () => {
       for (const controller of lifecycle.controllers) controller.abort();
       server.closeAllConnections();
@@ -304,14 +329,16 @@ export async function startService(directory: string, port: number, managed = fa
       const upgrade = force && !forced;
       forced ||= force;
       if (closing) {
-        if (upgrade) { onStopping?.(true); forceClose(); }
+        if (upgrade) { onStopping?.(true, restarting); forceClose(); }
         return closing;
       }
       lifecycle.closing = true;
       clearTimeout(lifecycle.firstLeaseTimer);
+      clearTimeout(lifecycle.idleTimer);
+      lifecycle.idleTimer = undefined;
       for (const lease of lifecycle.leases) lease.end();
       lifecycle.leases.clear();
-      onStopping?.(force);
+      onStopping?.(force, restarting);
       closing = (async () => {
         const stopped = Promise.withResolvers<void>();
         server.close((error) => error ? stopped.reject(error) : stopped.resolve());
@@ -336,6 +363,7 @@ export async function startService(directory: string, port: number, managed = fa
       return closing;
     };
     server.on("service-stop", (force = false) => { void close(force).catch(() => console.error("[advanced-provider] 服务关闭失败")); });
+    server.on("service-restart", () => { restarting = true; void close(true).catch(() => console.error("[advanced-provider] 服务关闭失败")); });
     const ready = once(server, "listening");
     server.listen(port, "127.0.0.1");
     try {

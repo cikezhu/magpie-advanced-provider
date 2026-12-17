@@ -199,6 +199,32 @@ test("independent service owns secrets, revision, streaming and restart identity
   await service.closed;
 });
 
+test("client re-leases and refreshes its token and manifest when the service restarts on the same port", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "provider-reconnect-"));
+  const previous = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = parent;
+  let service: StartedService | undefined;
+  t.after(async () => {
+    await service?.close();
+    if (previous === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previous;
+    await rm(parent, { recursive: true, force: true });
+  });
+  service = await startService(serviceDirectory(), 0);
+  const port = service.port;
+  const client = await connectService(port);
+  const previousRevision = client.manifest.registrationRevision;
+  await service.close();
+  service = await startService(serviceDirectory(), port);
+  const deadline = Date.now() + 5000;
+  while (client.manifest.registrationRevision === previousRevision && Date.now() < deadline) await delay(50);
+  assert.notEqual(client.manifest.registrationRevision, previousRevision);
+  const manifest = await client.request(new Request(client.origin + "/internal/manifest"));
+  assert.equal(manifest.status, 200);
+  assert.equal((await manifest.json()).registrationRevision, client.manifest.registrationRevision);
+  assert.equal((await client.request(new Request(client.origin + "/internal/stop", { method: "POST" }))).status, 202);
+  await service.closed;
+});
+
 async function closeListener(server: Server) {
   server.closeAllConnections();
   if (!server.listening) return;
@@ -276,10 +302,9 @@ test("connectService waits through 503 readiness before authenticating an indepe
   assert.equal(await readFile(fixture.file, "utf8"), before);
   assert.deepEqual(fixture.requests.map(({ path }) => path), [
     "/internal/health", "/internal/health", "/internal/health",
-    "/internal/restart", "/internal/lease", "/internal/manifest",
+    "/internal/lease", "/internal/manifest",
   ]);
   assert.deepEqual(fixture.requests.slice(3), [
-    { path: "/internal/restart", method: "POST", token: fixture.token },
     { path: "/internal/lease", method: "GET", token: fixture.token },
     { path: "/internal/manifest", method: "GET", token: fixture.token },
   ]);
@@ -302,16 +327,18 @@ test("connectService rechecks when discovery disappears after a ready response",
   assert.equal(client.manifest.registrationRevision, "fixture-revision");
   assert.equal(checks, 2);
   assert.deepEqual(fixture.requests.map(({ path }) => path), [
-    "/internal/health", "/internal/health", "/internal/restart", "/internal/lease", "/internal/manifest",
+    "/internal/health", "/internal/health", "/internal/lease", "/internal/manifest",
   ]);
   assert.ok(fixture.requests.slice(2).every(request => request.token === fixture.token), "no control request uses vanished discovery's token");
   assert.deepEqual(JSON.parse(await readFile(fixture.file, "utf8")), { port: fixture.port, token: fixture.token });
 });
 
-test("connectService rejects foreign identity and obsolete versions without touching discovery", async t => {
+test("connectService rejects foreign identity and retries independent mismatched versions without touching discovery", async t => {
   for (const scenario of [
-    { name: "foreign identity", body: { service: "foreign-service", version: 4 }, error: /端口被其他程序占用/ },
-    { name: "version two", body: { service: "advanced-provider", version: 2 }, error: /版本不匹配/ },
+    { name: "foreign identity", body: { service: "foreign-service", version: 4 }, error: /端口被其他程序占用/,
+      paths: ["/internal/health"] },
+    { name: "version two", body: { service: "advanced-provider", version: 2 }, error: /版本不匹配/,
+      paths: ["/internal/health", "/internal/restart"] },
   ]) await t.test(scenario.name, async t => {
     const fixture = await connectionFixture(t);
     fixture.handle((req, res) => {
@@ -323,7 +350,7 @@ test("connectService rejects foreign identity and obsolete versions without touc
     const before = await readFile(fixture.file, "utf8");
     await assert.rejects(connectService(fixture.port), scenario.error);
     assert.equal(await readFile(fixture.file, "utf8"), before);
-    assert.deepEqual(fixture.requests.map(({ path }) => path), ["/internal/health"]);
+    assert.deepEqual(fixture.requests.map(({ path }) => path), scenario.paths);
   });
 });
 
@@ -365,10 +392,15 @@ test("connectService rejects discovery at another live port without retiring eit
   assert.equal(fixture.server.listening, true);
 });
 
-test("connectService rejects unexpected restart status without leasing or changing discovery", async t => {
+test("connectService rejects unexpected version-restart status without leasing or changing discovery", async t => {
   for (const status of [200, 301, 403, 503]) await t.test(String(status), async t => {
     const fixture = await connectionFixture(t);
     fixture.handle((req, res) => {
+      if (req.url === "/internal/health") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ service: "advanced-provider", version: 2 }));
+        return true;
+      }
       if (req.url !== "/internal/restart") return false;
       res.writeHead(status, { location: "/internal/lease" }).end("not accepted");
       return true;
@@ -474,4 +506,32 @@ test("503 then refused starts a managed replacement whose lease outlives the tot
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), client.manifest);
   assert.equal(await readFile(fixture.file, "utf8"), before);
+});
+
+test("version mismatch requests a managed restart and then launches the matching service", async t => {
+  const fixture = await connectionFixture(t);
+  let restartRequests = 0;
+  fixture.handle((req, res) => {
+    if (req.url === "/internal/health") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ service: "advanced-provider", version: 2 }));
+      return true;
+    }
+    if (req.url !== "/internal/restart") return false;
+    restartRequests++;
+    assert.equal(req.headers["x-service-token"], fixture.token);
+    // 受管旧服务接受重启：应答 202 后关闭自身，新版本服务随后被启动。
+    res.once("finish", () => { fixture.server.close(); });
+    res.writeHead(202, { "content-type": "application/json" }).end('{"accepted":true}');
+    return true;
+  });
+  fixture.onCleanup(() => stopPublishedService(fixture.file, fixture.port));
+  const client = await connectService(fixture.port);
+  assert.equal(restartRequests, 1, "version mismatch requests exactly one restart");
+  assert.deepEqual(fixture.requests.map(({ path }) => path), ["/internal/health", "/internal/restart"]);
+  const published = JSON.parse(await readFile(fixture.file, "utf8")) as { port: number; token: string };
+  assert.equal(published.port, fixture.port);
+  assert.notEqual(published.token, fixture.token, "the launched service replaces the mismatched instance");
+  assert.equal((await directControl(fixture.port, "/internal/health")).status, 200);
+  assert.deepEqual(await (await fetch(client.origin + "/internal/manifest", { headers: { "x-service-token": published.token } })).json(), client.manifest);
 });

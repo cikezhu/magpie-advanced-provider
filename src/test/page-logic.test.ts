@@ -18,7 +18,7 @@ await import(new URL("../page/logic.ts", import.meta.url).href);
 function pageScript(name: string) {
   return stripTypeScriptTypes(readFileSync(new URL(`../page/${name}.ts`, import.meta.url), "utf8"));
 }
-const modelEditor = pageScript("model-editor"), app = pageScript("app");
+const scripts = ["kit", "shell", "fields", "credentials", "telegram", "model-editor", "json-source", "routes", "form", "save", "app"].map((name) => [name, pageScript(name)] as const);
 
 const L = globalThis.AutocompactLogic;
 const base = { baseURL: "https://example.test/v1", key: "k" };
@@ -398,7 +398,7 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
     get textContent(): string { return this.text + this.children.map((node) => node.textContent).join(""); }
     fire(name: string, value?: string) { if (value !== undefined) this.value = value; return this.events[name]?.({ target: this, currentTarget: this }); }
   }
-  const roots = Object.fromEntries(["sidebar", "main", "status", "save", "revert", "migrate"].map((id) => [id, new Element("div")]));
+  const roots = Object.fromEntries(["sidebar", "main", "status", "save", "revert", "migrate", "restart"].map((id) => [id, new Element("div")]));
   let saved: TestOptions | undefined;
   let version = 0, revision = "fixture-revision-0", staleNextSave = false;
   const requests: { action: string; body: PageObject }[] = [];
@@ -407,7 +407,8 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
       assert.equal(init.method, "POST");
       assert.equal(init.credentials, "omit");
       assert.equal(init.redirect, "error");
-      assert.equal(new Headers(init.headers).get("x-page-token"), "page-token-fixture");
+      assert.equal(new Headers(init.headers).get("x-page-token"), runtime?.token ?? "page-token-fixture");
+      if (runtime?.staleToken) return Response.json({ error: "配置页已失效，请刷新页面" }, { status: 403 });
       const body = JSON.parse(String(init.body));
       const action = url.slice("api/config/".length);
       requests.push({ action, body });
@@ -437,8 +438,7 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
   const sandbox = { URL, Node: Element, AutocompactLogic: L, AutocompactTelegramConfig: globalThis.AutocompactTelegramConfig,
     AutocompactHost: { reload: async () => false }, setTimeout, clearTimeout,
     addEventListener() {}, window: { scrollTo() {}, location: { protocol: "http:" } }, ...runtime, fetch, document };
-  await runInNewContext(modelEditor, sandbox);
-  await runInNewContext(app, sandbox);
+  for (const [, code] of scripts) await runInNewContext(code, sandbox);
   assert.doesNotMatch(roots.status.textContent, /初始化失败/);
   const all = (root = roots.main): Element[] => [root, ...root.children.flatMap((child) => all(child))];
   const byLabel = (label: string) => {
@@ -1131,6 +1131,42 @@ test("保存期间编辑保留新草稿，阻止重复提交并以已提交快�
   assert.equal(name().value, "saved name");
 });
 
+test("重启服务按钮等待新页面令牌、刷新 revision 并保留未保存草稿", async () => {
+  let restarted = false, restarts = 0;
+  const runtime: PageObject = {
+    token: undefined,
+    fetch: async (url: string, init: RequestInit = {}) => {
+      if (url === "api/service/restart") {
+        restarts++;
+        assert.equal(init.method, "POST");
+        assert.equal(init.credentials, "omit");
+        assert.equal(new Headers(init.headers).get("x-page-token"), "page-token-fixture");
+        assert.deepEqual(JSON.parse(String(init.body)), {});
+        restarted = true;
+        return Response.json({ accepted: true }, { status: 202 });
+      }
+      if (url === "index.html") {
+        if (restarted) runtime.token = "restarted-token";
+        return new Response(`<meta name="page-token" content="${restarted ? "restarted-token" : "page-token-fixture"}">`, { status: 200 });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    },
+  };
+  const page = await loadPage(wrap(base), runtime);
+  const name = () => page.field("显示名称").children.find(element => element.tag === "input");
+  name().fire("input", "draft");
+  const before = page.requests.length;
+  await page.roots.restart.fire("click");
+  assert.equal(restarts, 1);
+  assert.deepEqual(page.requests.slice(before).map(request => request.action), ["get"]);
+  assert.equal(runtime.token, "restarted-token");
+  assert.match(page.roots.status.textContent, /服务已重启/);
+  assert.equal(name().value, "draft");
+  assert.equal(page.roots.save.disabled, false);
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().providers.main.name, "draft");
+});
+
 test("Telegram 非法 JSON 结构可见且不重写，经明确重置后才可保存", async () => {
   const page = await loadPage({ providers: {} });
   const invalid = { providers: {}, global: { maxMessages: 5, telegramAccounts: { ...telegramAccounts, password: "sensitive" } } };
@@ -1577,7 +1613,7 @@ test("插件与配置页使用高级供应商名称，顶栏随页面滚动", ()
     assert.doesNotMatch(rule[1], /position\s*:\s*(sticky|fixed)|\btop\s*:|z-index\s*:/);
   }
   assert.match(css, /\.sidebar\s*\{[^}]*top:\s*0;[^}]*max-height:\s*100vh;/);
-  for (const id of ["status", "save", "revert", "migrate"]) assert.ok(html.includes(`id="${id}"`));
+  for (const id of ["status", "save", "revert", "migrate", "restart"]) assert.ok(html.includes(`id="${id}"`));
 });
 
 test("插件图标引用随包发布的 logo.svg", () => {
@@ -1787,4 +1823,19 @@ test("路由管理页始终显示，顶部开关启用接管并写回草稿", as
   off.byLabel("启用接管路由").fire("change", "true");
   const offDraft = off.json();
   assert.deepEqual(offDraft.global?.takeoverRouting, { enabled: true, order: ["b", "a"], metadata: { coder: { protocol: "chat", name: "Coder" } } });
+});
+
+test("页面令牌因服务重启轮换后自动读取新令牌并重试配置请求", async () => {
+  const runtime: PageObject = { token: "page-token-fixture", staleToken: true, fetch: async (url: string) => {
+    if (url === "index.html") {
+      runtime.token = "new-token";
+      runtime.staleToken = false;
+      return new Response('<meta name="page-token" content="new-token">', { status: 200, headers: { "content-type": "text/html" } });
+    }
+    throw new Error(`unexpected ${url}`);
+  } };
+  const page = await loadPage(wrap({ ...base }), runtime);
+  assert.doesNotMatch(page.roots.status.textContent, /失效/);
+  assert.deepEqual(page.requests.map((entry) => entry.action), ["get"]);
+  assert.equal(runtime.token, "new-token");
 });

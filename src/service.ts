@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { request } from "node:http";
+import { spawn } from "node:child_process";
 import { serviceDirectory, serviceVersion } from "./lib/service-contract.ts";
 import { startService } from "./lib/page-service.ts";
 
@@ -62,7 +63,9 @@ async function main() {
   const requestedPort = globalThis.AutocompactTelegramConfig.pagePort(port);
   let deadline: NodeJS.Timeout | undefined;
   let exitAt = Infinity;
-  const service = await startService(directory, requestedPort, managed, force => {
+  let restarting = false;
+  const service = await startService(directory, requestedPort, managed, (force, restart) => {
+    if (restart) { restarting = true; return; }
     if (!force && !managed) return;
     const next = Date.now() + (force ? 1000 : 10_000);
     if (next >= exitAt) return;
@@ -84,6 +87,13 @@ async function main() {
     clearTimeout(deadline);
     process.off("SIGINT", close);
     process.off("SIGTERM", close);
+  }
+  if (restarting) {
+    const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
+      cwd: process.cwd(), env: process.env, windowsHide: true,
+      detached: managed, stdio: managed ? "ignore" : "inherit",
+    });
+    if (managed) child.unref();
   }
 }
 

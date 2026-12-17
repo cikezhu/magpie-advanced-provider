@@ -56,7 +56,7 @@ flowchart LR
 | OpenMinds | `openminds` | 官网 refresh token（`https://openminds.one`） |
 | Zenshi | `zenshi` | `zenshi_session` 网页 Cookie |
 | 12ZX | `12zx` | 12zx.net 官网 Cookie |
-| Jarvis | `jarvis` | jarvisai.to 面板网页令牌（`auth_token`） |
+| Jarvis | `jarvis` | jarvisai.to 网页 refresh token |
 
 ```json
 "checkin": {
@@ -69,7 +69,7 @@ flowchart LR
 - 网页 refresh token 预设首次签到时换取 access token，轮换后的令牌保存在 `stateDir/checkin/`，不回写配置。该目录含明文令牌，请限制访问权限。
 - refresh token 失效后，重新登录站点并更新对应账号的 `cred`。
 - Zenshi 每次最多开启 20 次免费宝箱，不购买额外机会。
-- Jarvis 登录受 Turnstile 保护，只支持网页令牌。
+- Jarvis 登录接口受 Turnstile 保护，只使用网页 refresh token 换取 access token 并保存轮换令牌。
 - AgentRouter 与 AnyRouter 使用账号口令登录；AnyRouter 固定 `anyrouter.top`。口令明文保存在配置中，请勿提交到版本库。
 - OpenMinds、12ZX 与 Jarvis 对首个 Base URL 有域名要求，例如 Jarvis 须为 `https://jarvisai.to`，12ZX 须为 `https://www.12zx.net` 或 `https://api.12zx.net`。
 

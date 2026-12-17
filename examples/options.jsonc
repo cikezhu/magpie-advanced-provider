@@ -210,7 +210,7 @@
       // 12ZX 每日签到并兑换公益站额度：首个 baseURL 须为 12zx.net；对应 key 对象的 cred 填 12zx.net 官网 Cookie（不是 sk- 模型令牌）。
       // 先判断今日是否已签到，再提交一次 /api/users/me/checkin，随后调用 /api/user/exchange 兑换 public-ai；兑换带 requestId 并落盘，结果未知时不重复扣减。
       // "checkin": { "type": "preset", "preset": "12zx", "timeoutMs": 15000 },
-      // Jarvis 每日签到：首个 baseURL 须为 https://jarvisai.to；对应 key 对象的 cred 填面板网页令牌（localStorage 的 auth_token，可附 refresh_token）。
+      // Jarvis 每日签到：首个 baseURL 须为 https://jarvisai.to；对应 key 对象的 cred 填网页 refresh token（与 xingchi 等 Sub2API 预设相同）。
       // 先读 /perks/api/status，未签时提交 /perks/api/checkin；不可用时回退 /api/checkin/status 与 /api/checkin。access token 过期或 401 时用 /api/v1/auth/refresh 续期并保存轮换令牌对。
       // "checkin": { "type": "preset", "preset": "jarvis", "timeoutMs": 15000 },
       // 以下两种自定义形式均为可信管理员代码，拥有宿主进程权限，不是沙箱；切勿运行不可信来源代码。

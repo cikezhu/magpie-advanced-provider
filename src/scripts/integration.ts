@@ -102,20 +102,9 @@ const storedConversations = new Map<string, JsonObject[]>([["conv_integration", 
 let responseNumber = 0;
 const editBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0xff, 0x80]);
 let lifecycleStreamStarted = Promise.withResolvers<{ closed: Promise<void> }>();
-const lifecycleCheckinStarted = Promise.withResolvers<{ closed: Promise<void> }>();
-let lifecycleStreamClosed = false, lifecycleCheckinClosed = false, lifecycleCheckinCalls = 0;
+let lifecycleStreamClosed = false;
 const upstream = createServer(async (req, res) => {
   upstreamWire.push({ path: req.url!, headers: { ...req.headers } });
-  if (req.url === "/lifecycle-hold/checkin") {
-    if (++lifecycleCheckinCalls === 1) {
-      const closed = Promise.withResolvers<void>();
-      res.once("close", () => { lifecycleCheckinClosed = true; closed.resolve(); });
-      lifecycleCheckinStarted.resolve({ closed: closed.promise });
-      // No headers or completion: retiring a service with an active scheduler
-      // task must cross the real process-exit boundary, not await this fetch.
-    } else res.setHeader("content-type", "application/json").end(JSON.stringify({ ok: true }));
-    return;
-  }
   if (req.url === "/v1/images/edits") {
     // Node's fetch accepts an async iterable body, unlike the DOM BodyInit type.
     const form = await new Response(req as unknown as BodyInit, { headers: req.headers as HeadersInit }).formData();
@@ -672,13 +661,6 @@ async function waitGateway(signal?: AbortSignal, providers = expectedProviders) 
   assert.fail(`gateway did not become ready: ${logs}`);
 }
 
-async function within<T>(work: Promise<T>, milliseconds: number, description: string): Promise<T> {
-  const deadline = Promise.withResolvers<never>();
-  const timer = setTimeout(() => deadline.reject(new Error(description)), milliseconds);
-  try { return await Promise.race([work, deadline.promise]); }
-  finally { clearTimeout(timer); }
-}
-
 async function lifecycleSnapshot() {
   const connection = JSON.parse(await readFile(connectionPath, "utf8")) as { port: number; token: string };
   assert.equal(connection.port, pagePort);
@@ -713,7 +695,9 @@ async function lifecycleInference(signal?: AbortSignal) {
 }
 
 async function waitServiceGone() {
-  const deadline = Date.now() + 12000;
+  // 插件停用后网关可能先经过宿主切换退避才停止旧宿主；最后一个租约关闭后
+  // 受管服务还要经过空闲宽限期（10 秒）才停止。
+  const deadline = Date.now() + 45000;
   while (Date.now() < deadline) {
     let absent = false, refused = false;
     try { await readFile(connectionPath, "utf8"); }
@@ -728,43 +712,55 @@ async function waitServiceGone() {
     if (absent && refused) return;
     await delay(100);
   }
-  assert.fail("managed service must release its listener and remove discovery after the last host exits");
+  assert.fail("managed service must release its listener and remove discovery after the last host lease closes and the idle grace ends");
 }
 
-async function reloadLifecycle(previous: LifecycleSnapshot, closed: Promise<void>[] = []) {
+async function reloadLifecycle(previous: LifecycleSnapshot, stillOpen: () => void = () => {}) {
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(new Error("managed host reload timed out")), 18000);
-  // Arm the old-connection deadline before options can begin retiring a host.
-  const disconnected = closed.length ? within(Promise.all(closed), 5000, "reload did not abort the old stream/upstream within five seconds") : Promise.resolve();
+  const timer = setTimeout(() => abort.abort(new Error("managed host reload timed out")), 30000);
+  // plugin options 变化会让 Magpie 替换插件宿主。重载沿用正在运行的服务，
+  // 令牌和注册版本都不变；用真实推理确认新宿主已经接管。
   const replacement = (async () => {
     lifecyclePagePort = typeof lifecyclePagePort === "number" ? String(pagePort) : pagePort;
     await command(["plugin", "options", pluginDir, JSON.stringify({ pagePort: lifecyclePagePort })], "", 0, abort.signal);
-    // During Magpie's host-churn backoff the retiring host can still answer.
-    // Wait for actual publication rotation before probing the replacement.
-    for (;;) {
-      abort.signal.throwIfAborted();
-      let published: { token: string } | undefined;
-      try { published = JSON.parse(await readFile(connectionPath, "utf8")); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-      if (published && published.token !== previous.token) break;
-      await delay(100, undefined, { signal: abort.signal });
-    }
     await waitGateway(abort.signal);
     await lifecycleInference(abort.signal);
     await waitService(abort.signal);
     return await lifecycleSnapshot();
   })();
   try {
-    const [next] = await Promise.all([replacement, disconnected]);
-    assert.ok(next.token !== previous.token, "each new host replaces the managed service token");
-    assert.notEqual(next.registrationRevision, previous.registrationRevision, "replacement invalidates old host registration");
+    const next = await replacement;
+    assert.deepEqual(next, previous, "host reload adopts the running managed service: token and registration stay the same");
+    stillOpen();
     return next;
   } finally {
     clearTimeout(timer);
     abort.abort();
     await replacement.catch(() => {});
-    await disconnected.catch(() => {});
   }
+}
+
+async function pageRestartManaged(previous: LifecycleSnapshot) {
+  const editor = await pageToken();
+  const response = await fetch(serviceURL + "/api/service/restart", { method: "POST", redirect: "error", credentials: "omit",
+    headers: { origin: serviceURL, "content-type": "application/json", "x-page-token": editor }, body: "{}", signal: AbortSignal.timeout(5000) });
+  const text = await response.text();
+  assert.equal(response.status, 202, text);
+  assert.deepEqual(JSON.parse(text), { accepted: true });
+  const deadline = Date.now() + 20000;
+  let next: LifecycleSnapshot | undefined;
+  while (Date.now() < deadline) {
+    try {
+      const candidate = await lifecycleSnapshot();
+      if (candidate.token !== previous.token) { next = candidate; break; }
+    } catch { /* 服务重启期间连接文件与清单短暂不可用 */ }
+    await delay(100);
+  }
+  assert.ok(next, "page restart spawns a replacement service with a fresh token");
+  assert.notEqual(next.registrationRevision, previous.registrationRevision);
+  assert.notEqual(await pageToken(), editor, "page restart rotates the editor page token");
+  await lifecycleInference();
+  return next;
 }
 
 async function holdLifecycleStream() {
@@ -804,8 +800,8 @@ async function holdLifecycleStream() {
     })();
     return { closed: [upstreamHeld.closed, finished],
       assertOpen() {
-        assert.equal(lifecycleStreamClosed, false, "upstream remains active when replacement begins");
-        assert.equal(downstreamClosed, false, "old host remains busy when replacement begins");
+        assert.equal(lifecycleStreamClosed, false, "upstream remains active across host reload");
+        assert.equal(downstreamClosed, false, "old host stream remains open across host reload");
       }, close };
   } catch (error) {
     await close();
@@ -859,41 +855,20 @@ async function testLifecycle() {
     assert.deepEqual(await lifecycleSnapshot(), managed, "slot zero and the nonzero slot share one live managed instance");
     stream.assertOpen();
     console.log("PASS: slot zero inference and nonzero-slot SSE both use the same managed service.");
-    managed = await reloadLifecycle(managed, stream.closed);
-    console.log("PASS: overlapping real host reload force-replaces token/registration and closes old SSE plus upstream within five seconds.");
+    managed = await reloadLifecycle(managed, () => stream.assertOpen());
+    assert.deepEqual(await lifecycleSnapshot(), managed, "host reload keeps the adopted managed service");
+    console.log("PASS: overlapping real host reload adopts the running managed service and keeps its token, registration and live SSE open.");
   } finally { await stream.close(); }
 
   for (let reload = 0; reload < 2; reload++) {
     managed = await reloadLifecycle(managed);
-    assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { providers }, "consecutive replacements preserve private providers");
+    assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { providers }, "consecutive reloads preserve private providers");
   }
-  console.log("PASS: two consecutive real host reloads each rotate managed token/registration and retain both providers.");
+  console.log("PASS: two consecutive real host reloads adopt the same managed service and retain both providers.");
 
-  // The scheduler-exit case gets a fresh real gateway, independent of Magpie's
-  // increasing backoff for repeated young hosts in the preceding reload case.
-  await stopGateway();
-  await waitServiceGone();
-  await startGateway();
-  await waitService();
-  await lifecycleInference();
-  managed = await lifecycleSnapshot();
-  const token = await pageToken(), current = await configRequest("get", token, {});
-  const runtimeOptions = { providers: { ...providers, lifecycle_a: { ...providers.lifecycle_a, checkinCron: "* * * * *",
-    checkin: { type: "code", timeoutMs: 60000, source: 'await ctx.fetch("/lifecycle-hold/checkin"); return { outcome: "claimed" };' } } } };
-  const saved = await configRequest("set", token, { revision: current.revision, options: runtimeOptions });
-  assert.equal(saved.registrationChanged, false, "stable account credential makes checkin activation runtime-only");
-  assert.deepEqual(await lifecycleSnapshot(), managed, "activating a scheduled task does not reload the host");
-  const checkinHeld = await within(lifecycleCheckinStarted.promise, 10000, "runtime checkin did not begin");
-  assert.equal(lifecycleCheckinClosed, false, "old service has an active unfinished scheduler fetch");
-  // Keep the old real host leased so this exercises authenticated force
-  // replacement, rather than last-lease ordinary shutdown before restart.
-  const checkinStream = await holdLifecycleStream();
-  try {
-    checkinStream.assertOpen();
-    managed = await reloadLifecycle(managed, [checkinHeld.closed, ...checkinStream.closed]);
-  } finally { await checkinStream.close(); }
-  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, runtimeOptions);
-  console.log("PASS: forced replacement exits an old service with active scheduled checkin, closes its upstream within five seconds and restores inference.");
+  managed = await pageRestartManaged(managed);
+  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { providers }, "page restart preserves private providers");
+  console.log("PASS: page restart respawns the managed service, rotates tokens and host auto-reconnect keeps inference working.");
 
   await command(["plugin", "off", pluginDir]);
   await waitGateway(undefined, []);
@@ -906,7 +881,7 @@ async function testLifecycle() {
   const reenabled = await lifecycleSnapshot();
   assert.notEqual(reenabled.token, managed.token);
   assert.notEqual(reenabled.registrationRevision, managed.registrationRevision);
-  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, runtimeOptions);
+  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { providers });
   console.log("PASS: plugin on starts a fresh managed service and restores saved-provider inference.");
   await stopGateway();
   await waitServiceGone();

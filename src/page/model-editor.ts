@@ -1,76 +1,5 @@
-type PageEntryKind = "provider" | "template";
-type PageFormSelection = { kind: "global"; name?: never } | { kind: PageEntryKind; name: string } | { kind: "routes"; name?: never };
-type PageSelection = PageFormSelection | { kind: "telegram"; name?: never } | { kind: "json"; name?: never };
-interface PageOptions extends PageObject {
-  global?: PageObject;
-  templates?: Record<string, PageObject>;
-  providers?: Record<string, PageObject>;
-}
-interface PageState {
-  options: PageOptions;
-  saved: string;
-  sel: PageSelection;
-  errors: PageError[];
-  jsonText: string;
-  open: Map<string, boolean>;
-}
-interface PageContext {
-  kind: PageFormSelection["kind"];
-  name?: string;
-  layer: PageObject;
-  inherited: PageObject;
-  set(path: string[], value: unknown): void;
-}
-interface PageField {
-  path: string[];
-  label: string;
-  own?: boolean;
-  wide?: boolean;
-  disabled?: boolean;
-  noReset?: boolean;
-  hint?: string;
-}
-interface PageListField {
-  addLabel: string;
-  placeholder?: string;
-  label?: string;
-  ariaLabel?: string;
-  secret?: boolean;
-}
-interface PageDraft {
-  checkin?: PageObject;
-  checkinCustomType?: string;
-  list?: string[];
-  object?: Record<string, PageObject>;
-}
-type PageChild = Node | string | number | false | null | undefined | PageChild[];
-type PageListener<T> = (event: Event & { target: T; currentTarget: T }) => void;
-type PageAttrs<T> = {
-  [key: string]: string | boolean | number | PageListener<T> | undefined;
-  [key: `on${string}`]: PageListener<T> | undefined;
-};
-type PagePair = [string, unknown];
-interface ModelEditorDeps extends Pick<PageLogic, "clone" | "mergedFor" | "isObj" | "asList" | "getPath" | "setPath" | "renameKey"> {
-  L: PageLogic;
-  state: PageState;
-  stash: WeakMap<PageObject, PageDraft>;
-  h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: PageAttrs<HTMLElementTagNameMap[K]>, ...kids: PageChild[]): HTMLElementTagNameMap[K];
-  fill(el: HTMLElement, ...kids: PageChild[]): void;
-  touch(): void;
-  uniqueName(base: string, taken: object): string;
-  listEditor(ctx: PageContext, def: PageListField, data: { read(): string[]; write(items: string[]): void }): HTMLElement;
-  field(ctx: PageContext, def: PageField, control: HTMLElement | null): HTMLElement;
-  valueEditor(read: () => PageObject, write: (value: PageObject) => void, label: string): HTMLElement;
-  kvList(read: () => PagePair[], write: (entries: PagePair[]) => void, addLabel: string): HTMLElement;
-  textOf(input: HTMLInputElement | HTMLTextAreaElement): string | undefined;
-  numberOf(input: HTMLInputElement): number | undefined;
-  showStatus(message: string, kind?: string): void;
-}
-declare var AutocompactModelEditor: (deps: ModelEditorDeps) => {
-  modelsField(ctx: PageContext, def: PageField): HTMLElement;
-};
-
-globalThis.AutocompactModelEditor = function(deps) {
+// 模型字段：自动获取 / ID 列表 / 手动声明；依赖由 app.ts 注入。
+globalThis.AutocompactModelEditor = function (deps: ModelEditorDeps) {
   const { L, state, stash, clone, h, fill, touch, uniqueName, listEditor, field, valueEditor, kvList, mergedFor, isObj, asList, getPath, setPath, textOf, numberOf, renameKey, showStatus } = deps;
   // 模型：自动获取 / ID 列表 / 手动声明。
   function modelsField(ctx: PageContext, def: PageField) {
@@ -280,3 +209,4 @@ globalThis.AutocompactModelEditor = function(deps) {
   }
   return { modelsField };
 };
+

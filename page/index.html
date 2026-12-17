@@ -12,7 +12,16 @@
   <script src="telegram-config.js" defer></script>
   <script src="logic.js" defer></script>
   <script src="catalog.js" defer></script>
+  <script src="kit.js" defer></script>
+  <script src="fields.js" defer></script>
+  <script src="credentials.js" defer></script>
+  <script src="telegram.js" defer></script>
   <script src="model-editor.js" defer></script>
+  <script src="json-source.js" defer></script>
+  <script src="routes.js" defer></script>
+  <script src="form.js" defer></script>
+  <script src="save.js" defer></script>
+  <script src="shell.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -22,6 +31,7 @@
     </div>
     <div class="top-actions">
       <output id="status" role="status" aria-live="polite"></output>
+      <button id="restart" type="button" class="secondary" disabled>重启服务</button>
       <button id="migrate" type="button" class="secondary" hidden>迁移签到并保存</button>
       <button id="revert" type="button" class="secondary" disabled>还原</button>
       <button id="save" type="button" disabled>保存配置</button>

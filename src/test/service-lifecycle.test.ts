@@ -5,7 +5,8 @@ import { createServer, request, type ClientRequest, type IncomingMessage } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { startService, type StartedService } from "../lib/page-service.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import { managedIdleGraceMs, startService, type StartedService } from "../lib/page-service.ts";
 import { ensurePrivateDirectory } from "../lib/private-files.ts";
 import { writePrivateFile } from "../lib/session-store.ts";
 
@@ -70,20 +71,33 @@ async function gone(service: StartedService, directory: string, origin: string) 
   await assert.rejects(fetch(origin + "/internal/health"), error => (error as Error & { cause: NodeJS.ErrnoException }).cause?.code === "ECONNREFUSED");
 }
 
-test("managed service follows its last response lease and releases listener, discovery and lock", { timeout: 5000 }, async t => {
+test("managed service survives a lease gap within the idle grace and stops after it", { timeout: 5000 }, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = await fixture(t);
-  const first = await f.lease(), second = await f.lease();
+  const first = await f.lease();
   first.destroy();
+  await delay(50);
+  // 宿主重载时旧宿主先退出、新宿主稍后才租用；宽限期内服务保持可用。
+  t.mock.timers.tick(managedIdleGraceMs - 1);
+  await available(f.origin);
+  const second = await f.lease();
+  // 新租约取消待停；此前的宽限计时不会误停。
+  t.mock.timers.tick(managedIdleGraceMs * 2);
   await available(f.origin);
   second.destroy();
+  await delay(50);
+  // 最后一个租约关闭后，宽限期结束才真正停止并释放监听、发现文件和锁。
+  t.mock.timers.tick(managedIdleGraceMs - 1);
+  await available(f.origin);
+  t.mock.timers.tick(1);
+  await f.service.closed;
+  t.mock.timers.reset();
   await gone(f.service, f.directory, f.origin);
   await f.replace();
   assert.notEqual((await f.connection()).token, f.first.token);
   const replacement = await f.lease();
-  first.destroy(); second.destroy();
   await available(f.origin);
   replacement.destroy();
-  await f.service.closed;
 });
 
 test("managed first lease deadline closes an orphan after eight seconds", { timeout: 5000 }, async t => {
@@ -100,10 +114,13 @@ test("first valid lease cancels the startup deadline without idle expiry", { tim
   const f = await fixture(t);
   const held = await f.lease();
   t.mock.timers.tick(8000);
-  t.mock.timers.reset();
   await available(f.origin);
   held.destroy();
+  await delay(50);
+  t.mock.timers.tick(managedIdleGraceMs);
   await f.service.closed;
+  t.mock.timers.reset();
+  await gone(f.service, f.directory, f.origin);
 });
 
 test("lease and restart enforce service token, origin and method boundaries", { timeout: 5000 }, async t => {
@@ -121,12 +138,35 @@ test("lease and restart enforce service token, origin and method boundaries", { 
 test("independent lease and restart are no-ops, explicit stop remains effective", { timeout: 5000 }, async t => {
   const f = await fixture(t, false);
   const before = await (await fetch(f.origin)).text();
-  assert.equal((await f.control("/internal/lease")).status, 204);
+  const leaseResponse = await fetch(f.origin + "/internal/lease", { headers: { "x-service-token": f.first.token }, signal: AbortSignal.timeout(2000) });
+  assert.equal(leaseResponse.status, 200);
+  await leaseResponse.body?.cancel();
   assert.equal((await f.control("/internal/restart", "POST")).status, 204);
   assert.equal(await (await fetch(f.origin)).text(), before);
   assert.deepEqual(await f.connection(), f.first);
   await available(f.origin);
   assert.equal((await f.control("/internal/stop", "POST")).status, 202);
+  await gone(f.service, f.directory, f.origin);
+});
+
+test("page restart endpoint requires authorized JSON and closes the service for replacement", { timeout: 5000 }, async t => {
+  const f = await fixture(t, true);
+  const html = await (await fetch(f.origin)).text();
+  const token = /<meta name="page-token" content="([^"]*)"/.exec(html)![1];
+  const post = (headers: Record<string, string>, body: string) => fetch(f.origin + "/api/service/restart", {
+    method: "POST", headers: { "Content-Type": "application/json", Origin: f.origin, ...headers }, body, signal: AbortSignal.timeout(2000),
+  });
+  const status = async (headers: Record<string, string>, body: string) => {
+    const response = await post(headers, body);
+    await response.body?.cancel();
+    return response.status;
+  };
+  assert.equal(await status({}, "{}"), 403);
+  assert.equal(await status({ "X-Page-Token": token }, "{bad"), 400);
+  assert.equal(await status({ "X-Page-Token": token }, '{"extra":1}'), 400);
+  const response = await post({ "X-Page-Token": token }, "{}");
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { accepted: true });
   await gone(f.service, f.directory, f.origin);
 });
 

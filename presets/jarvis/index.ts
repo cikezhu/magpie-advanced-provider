@@ -21,21 +21,6 @@ const errText = (payload: unknown) => {
   return "";
 };
 
-function parseTokenInput(raw: unknown) {
-  const value = typeof raw === "string" ? raw.trim() : "";
-  if (!value) return {};
-  if (value.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(value) as JsonObject;
-      return {
-        accessToken: text(parsed.auth_token) || text(parsed.accessToken) || text(parsed.token),
-        refreshToken: text(parsed.refresh_token) || text(parsed.refreshToken),
-      };
-    } catch { /* Fall through to the raw bearer token path. */ }
-  }
-  return { accessToken: value.replace(/^Bearer\s+/i, "").trim(), refreshToken: "" };
-}
-
 function tokenPayload(token: string): JsonObject | undefined {
   try {
     const part = token.split(".")[1];
@@ -52,19 +37,16 @@ function isExpired(token: string) {
 
 const authFailure = /expired|过期|失效|401|unauthorized|invalid token|invalid refresh|请先登录|未登录|重新登录|refresh_token_invalid/i;
 
-// The panel login endpoint is protected by Cloudflare Turnstile, so only the browser
-// access token (auth_token) can be supplied. Sub2API rotates the refresh token on every
-// refresh, so the rotated pair is persisted before later requests use it.
+// Sub2API rotates the refresh token on every refresh, so the rotated pair is persisted
+// before later requests use it. The credential is always the web refresh token.
 export default definePanelPreset(async (ctx, session) => {
   const configured = new URL(ctx.baseURL);
   if (configured.protocol !== "https:" || configured.hostname !== "jarvisai.to")
     return { outcome: "failed", message: "Jarvis 预设仅支持 https://jarvisai.to 作为首个 Base URL" };
-  const initial = parseTokenInput(ctx.credential);
-  const seededRefresh = session.refreshToken ? parseTokenInput(session.refreshToken) : {};
-  let accessToken = session.accessToken || initial.accessToken;
-  let refreshToken = seededRefresh.refreshToken || seededRefresh.accessToken || initial.refreshToken;
-  if (!accessToken && !refreshToken)
-    return { outcome: "ineligible", message: "请在对应 API key 的 cred 字段填写 Jarvis 面板网页令牌（localStorage 的 auth_token）" };
+  let accessToken = session.accessToken;
+  let refreshToken = session.refreshToken;
+  if (!refreshToken)
+    return { outcome: "ineligible", message: "请在对应 API key 的 cred 字段填写 Jarvis 网页 refresh token" };
 
   const request = async (path: string, options: { method?: string; body?: JsonObject; token?: string } = {}) => {
     ctx.signal.throwIfAborted();
@@ -107,14 +89,14 @@ export default definePanelPreset(async (ctx, session) => {
 
   const checkinStatus = async () => {
     let perks = await request("/perks/api/status", { token: accessToken });
-    if (perks.status === 401 && refreshToken && await refresh()) perks = await request("/perks/api/status", { token: accessToken });
+    if (perks.status === 401 && await refresh()) perks = await request("/perks/api/status", { token: accessToken });
     if (perks.ok) {
       const data = unwrap(perks.payload);
       return { kind: "perks" as const, data: object(data) ? data : undefined };
     }
     if (perks.status !== 404) return { error: errText(perks.payload) || `HTTP ${perks.status}`, status: perks.status };
     let ext = await request("/api/checkin/status", { token: accessToken });
-    if (ext.status === 401 && refreshToken && await refresh()) ext = await request("/api/checkin/status", { token: accessToken });
+    if (ext.status === 401 && await refresh()) ext = await request("/api/checkin/status", { token: accessToken });
     if (ext.status === 404) return { unsupported: true as const };
     if (!ext.ok) return { error: errText(ext.payload) || `HTTP ${ext.status}`, status: ext.status };
     const data = unwrap(ext.payload);
