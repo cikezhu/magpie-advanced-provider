@@ -480,7 +480,7 @@ test("Sub2API uses remaining without cent conversion and rejects missing, invali
     const result = await providerUsage({ ...base, balance: "sub2api" });
     assert.deepEqual(result.windows, []);
     assert.ok(result.error);
-    if (body?.error === "private-body") assert.match(result.error, /private-body/);
+    if (body !== null && typeof body === "object" && "error" in body && body.error === "private-body") assert.match(result.error, /private-body/);
   }
 });
 

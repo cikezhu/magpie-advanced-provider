@@ -103,7 +103,7 @@
             return dot;
           });
           const checkin = isObj(account.checkin) ? account.checkin : {};
-          const lastCheckin = isObj(checkin.result) ? `${checkin.result.outcome}${checkin.result.message ? `：${checkin.result.message}` : ""}` : checkin.eligible ? "尚未签到" : checkin.enabled ? "未配置签到凭据" : "未启用签到";
+          const lastCheckin = isObj(checkin.result) ? `${["claimed", "done"].includes(checkin.result.outcome) ? "已签到" : checkin.result.outcome}${checkin.result.message ? `：${checkin.result.message}` : ""}` : checkin.eligible ? "尚未查询签到状态" : checkin.enabled ? "未配置签到凭据" : "未启用签到";
           const usage = isObj(account.usage) && Array.isArray(account.usage.windows) ? account.usage.windows : [];
           const button = h("button", { type: "button", class: "secondary small", disabled: !checkin.eligible, onclick: async (event: Event) => {
             const target = event.currentTarget as HTMLButtonElement;

@@ -427,6 +427,7 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
       revision = `fixture-revision-${++version}`;
       return Response.json({ options: saved, revision, registrationChanged: runtime?.registrationChanged ?? false });
     }
+    if (url === "api/overview" && !runtime?.overviewPage) return Response.json({ accounts: [] });
     if (runtime?.fetch) return runtime.fetch(url, init);
     if (url === "api/telegram/status") return Response.json({ state: "empty" });
     throw new Error(`unexpected request: ${url}`);
@@ -436,7 +437,7 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
     addEventListener(name: string, callback: () => void) { documentEvents[name] = callback; },
     getElementById: (id: string) => roots[id], createElement: (tag: string) => new Element(tag), createTextNode: (text: string) => { const el = new Element("#text"); el.textContent = text; return el; } };
   const sandbox = { URL, Node: Element, AutocompactLogic: L, AutocompactTelegramConfig: globalThis.AutocompactTelegramConfig,
-    AutocompactHost: { reload: async () => false }, setTimeout, clearTimeout,
+    AutocompactHost: { reload: async () => false }, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
     addEventListener() {}, window: { scrollTo() {}, location: { protocol: "http:" } }, ...runtime, fetch, document };
   for (const [, code] of scripts) await runInNewContext(code, sandbox);
   assert.doesNotMatch(roots.status.textContent, /初始化失败/);
@@ -451,6 +452,10 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
   const field = (label: string) => all().find((el) => el.children[0]?.className === "field-head" && el.children[0].children[0]?.textContent === label);
   const nav = (name: string) => all(roots.sidebar).find((el) => el.tag === "button" && el.children.some((child) => child.className === "nav-label" && child.textContent === name));
   const json = (): TestOptions => { nav("JSON 源码").fire("click"); return JSON.parse(all().find((el) => el.attrs.id === "json").value as string); };
+  if (!runtime?.overviewPage && Object.keys(options.providers).length) {
+    const [id, provider] = Object.entries(options.providers)[0];
+    nav(provider.name ?? id).fire("click");
+  }
   return { roots, all, byLabel, field, nav, json, requests, saved: () => saved,
     makeNextSaveStale() { staleNextSave = true; },
     visibility(hidden: boolean) { document.hidden = hidden; documentEvents.visibilitychange?.(); } };
@@ -986,6 +991,22 @@ test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON
   assert.equal(reloads, 2);
   assert.equal(page.requests.filter(request => request.action === "set").length, 1);
   assert.equal(page.roots.save.disabled, true);
+});
+
+ test("概览不把未查询误报为未签到", async () => {
+  const page = await loadPage(wrap(base), { overviewPage: true, fetch(url: string) {
+    if (url === "api/overview") return Response.json({ accounts: [{ providerId: "main", providerName: "Main", keyId: "key-1", accountName: "账号一", checkin: { enabled: true, eligible: true }, usage: { windows: [] } }] });
+    throw new Error(`unexpected request: ${url}`);
+  } });
+  await nextTurn();
+  assert.match(page.roots.main.textContent, /尚未查询签到状态/);
+  assert.doesNotMatch(page.roots.main.textContent, /尚未签到/);
+  const checkedPage = await loadPage(wrap(base), { overviewPage: true, fetch(url: string) {
+    if (url === "api/overview") return Response.json({ accounts: [{ providerId: "main", providerName: "Main", keyId: "key-1", accountName: "账号一", checkin: { enabled: true, eligible: true, result: { outcome: "done", message: "今天已签到" } }, usage: { windows: [] } }] });
+    throw new Error(`unexpected request: ${url}`);
+  } });
+  await nextTurn();
+  assert.match(checkedPage.roots.main.textContent, /已签到：今天已签到/);
 });
 
  test("立即签到只提交保存的 revision 和账号身份，显示全部安全结果且阻止草稿、保存中及重复执行", async () => {
