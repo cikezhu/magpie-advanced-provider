@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import {
-  CFSOLVE_BINARY_NAME, CFSOLVE_RELEASE_LATEST, CfsolveSolver, cfsolveAssetName, configFromEnv,
+  CFSOLVE_BINARY_NAME, CFSOLVE_RELEASE_DOWNLOAD, CFSOLVE_RELEASE_LATEST, CfsolveSolver, cfsolveAssetName, configFromEnv,
   normalizeConfig, normalizeProxyUrl, parseProfileInfo, readProfileInfo, resolveCfsolveRelease,
   resolveCfsolveRuntime, runCfsolveProcess, solverFor, SolverError,
   type CfsolveInvocation, type CfsolveRunOptions, type CfsolveRunner,
@@ -66,6 +67,30 @@ function storedZip(entries: { name: string; data: string }[]): Buffer {
   end.writeUInt32LE(centralSize, 12);
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...locals, ...centrals, end]);
+}
+
+function storedTarGz(entries: { name: string; data: string }[]): Buffer {
+  const blocks: Buffer[] = [];
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name);
+    const data = Buffer.from(entry.data);
+    const header = Buffer.alloc(512);
+    name.copy(header, 0, 0, Math.min(name.length, 100));
+    header.write("0000644\0", 100, 8, "ascii");
+    header.write("0000000\0", 108, 8, "ascii");
+    header.write("0000000\0", 116, 8, "ascii");
+    header.write(data.length.toString(8).padStart(11, "0") + "\0", 124, 12, "ascii");
+    header.write("00000000000\0", 136, 12, "ascii");
+    header[156] = 0x30;
+    header.write("ustar\0", 257, 6, "ascii");
+    header.write("00", 263, 2, "ascii");
+    header.fill(0x20, 148, 156);
+    const checksum = [...header].reduce((sum, byte) => sum + byte, 0);
+    header.write(checksum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+    blocks.push(header, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
 }
 
 function fakeRunner(stdout: string, seen?: { invocations: CfsolveInvocation[]; options: CfsolveRunOptions[] }): CfsolveRunner {
@@ -222,11 +247,17 @@ test("runtime reuses cached releases and skips downloads for explicit overrides"
 test("runtime downloads and extracts the release archive on first use", async (t) => {
   const cacheDir = await mkdtemp(join(tmpdir(), "solver-download-"));
   t.after(() => rm(cacheDir, { recursive: true, force: true }));
-  const zip = storedZip([
-    { name: CFSOLVE_BINARY_NAME, data: "binary" },
-    { name: "profiles/safari-26-ios.json", data: JSON.stringify(PROFILE) },
-    { name: "profiles/safari-26-ios/answers.json", data: "{}" },
-  ]);
+  const archive = process.platform === "win32"
+    ? storedZip([
+      { name: CFSOLVE_BINARY_NAME, data: "binary" },
+      { name: "profiles/safari-26-ios.json", data: JSON.stringify(PROFILE) },
+      { name: "profiles/safari-26-ios/answers.json", data: "{}" },
+    ])
+    : storedTarGz([
+      { name: CFSOLVE_BINARY_NAME, data: "binary" },
+      { name: "profiles/safari-26-ios.json", data: JSON.stringify(PROFILE) },
+      { name: "profiles/safari-26-ios/answers.json", data: "{}" },
+    ]);
   const calls: string[] = [];
   const fakeFetch = (async (input: string | URL | Request) => {
     const url = String(input);
@@ -234,14 +265,14 @@ test("runtime downloads and extracts the release archive on first use", async (t
     if (url === CFSOLVE_RELEASE_LATEST) {
       return new Response(null, { status: 302, headers: { location: "https://github.com/originalFactor/cfsolve/releases/tag/v9.9.9" } });
     }
-    return new Response(new Uint8Array(zip), { status: 200 });
+    return new Response(new Uint8Array(archive), { status: 200 });
   }) as typeof fetch;
   const runtime = await resolveCfsolveRuntime(normalizeConfig({ cacheDir }), fakeFetch);
   assert.equal(runtime.binary, join(cacheDir, "releases", "v9.9.9", CFSOLVE_BINARY_NAME));
   assert.equal(runtime.profile, join(cacheDir, "releases", "v9.9.9", "profiles", "safari-26-ios.json"));
   assert.equal(await readFile(runtime.binary, "utf8"), "binary");
   await access(join(cacheDir, "current.json"));
-  assert.deepEqual(calls, [CFSOLVE_RELEASE_LATEST, "https://github.com/originalFactor/cfsolve/releases/download/v9.9.9/cfsolve-windows-x86_64.zip"]);
+  assert.deepEqual(calls, [CFSOLVE_RELEASE_LATEST, `${CFSOLVE_RELEASE_DOWNLOAD}/v9.9.9/${cfsolveAssetName()}`]);
   const cached = await resolveCfsolveRuntime(normalizeConfig({ cacheDir }), (() => { throw new Error("cache should be reused"); }) as typeof fetch);
   assert.deepEqual(cached, runtime);
 });
