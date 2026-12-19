@@ -993,7 +993,7 @@ test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON
   assert.equal(page.roots.save.disabled, true);
 });
 
-test("概览将近30天请求按半小时聚合绘制成功与失败双折线", async () => {
+test("概览默认显示30天双折线并补齐零值桶和坐标刻度", async () => {
   const page = await loadPage(wrap(base), { overviewPage: true, fetch(url: string) {
     if (url === "api/overview") {
       const bucketMs = 30 * 60 * 1000, current = Math.floor(Date.now() / bucketMs) * bucketMs;
@@ -1006,25 +1006,55 @@ test("概览将近30天请求按半小时聚合绘制成功与失败双折线", 
   await nextTurn();
   const chart = page.all().find(el => el.className === "health-chart");
   assert.equal(chart?.attrs["aria-label"], "近30天（每点30分钟）：成功 5 次，失败 3 次");
-  assert.match(chart?.innerHTML ?? "", /viewBox="0 0 1439 64"/);
-  assert.match(chart?.innerHTML ?? "", /class="health-line success" points="0,58 1,58/);
-  assert.match(chart?.innerHTML ?? "", /1437,24\.666/);
-  assert.match(chart?.innerHTML ?? "", /1439,8"/);
+  assert.match(chart?.innerHTML ?? "", /viewBox="0 0 300 112"/);
+  assert.match(chart?.innerHTML ?? "", /class="health-grid"/);
+  assert.match(chart?.innerHTML ?? "", /class="health-axis"/);
+  const successPoints = chart?.innerHTML.match(/class="health-line success" points="([^"]*)"/)?.[1].split(" ") ?? [];
+  assert.equal(successPoints.length, 1440, "30天曲线包含完整的1440个半小时区间");
+  assert.equal(successPoints[0].split(",")[1], "78.00", "空桶按零值绘制");
   assert.ok(page.all().some(el => el.className === "health-legend" && el.textContent === "成功 5失败 3"));
+  const ranges = page.all().find(el => el.attrs["aria-label"] === "请求统计时间范围");
+  assert.deepEqual(ranges?.children.map(el => [el.textContent, el.attrs["aria-pressed"]]), [["当天", "false"], ["7天", "false"], ["30天", "true"]]);
 });
- test("概览刷新入口重新读取余额数据", async () => {
-  let calls = 0;
+
+test("概览可切换当天和7天并完整显示无记录的区间", async () => {
   const page = await loadPage(wrap(base), { overviewPage: true, fetch(url: string) {
-    if (url === "api/overview") return Response.json({ accounts: [{ providerId: "main", providerName: "Main", keyId: "key-1", accountName: "账号一", checkin: { enabled: false, eligible: false }, usage: { windows: [{ name: "额度", balance: String(++calls) }] } }] });
+    if (url === "api/overview") return Response.json({ accounts: [{ providerId: "main", providerName: "Main", keyId: "key-1", accountName: "账号一", history: [], checkin: { enabled: false, eligible: false }, usage: { windows: [] } }] });
     throw new Error(`unexpected request: ${url}`);
   } });
   await nextTurn();
-  assert.equal(calls, 1);
-  assert.match(page.roots.main.textContent, /额度: 1/);
-  await page.byLabel("刷新概览与余额").fire("click");
+  const ranges = () => page.all().find(el => el.attrs["aria-label"] === "请求统计时间范围");
+  await ranges()?.children[0].fire("click");
   await nextTurn();
-  assert.equal(calls, 2);
+  let chart = page.all().find(el => el.className === "health-chart");
+  assert.equal(chart?.attrs["aria-label"], "当天（每点30分钟）：成功 0 次，失败 0 次");
+  assert.equal(chart?.innerHTML.match(/class="health-line success" points="([^"]*)"/)?.[1].split(" ").length, 48);
+  assert.equal(ranges()?.children[0].attrs["aria-pressed"], "true");
+  await ranges()?.children[1].fire("click");
+  await nextTurn();
+  chart = page.all().find(el => el.className === "health-chart");
+  assert.equal(chart?.attrs["aria-label"], "近7天（每点30分钟）：成功 0 次，失败 0 次");
+  assert.equal(chart?.innerHTML.match(/class="health-line failure" points="([^"]*)"/)?.[1].split(" ").length, 336);
+});
+test("余额小标题旁的刷新图标仅刷新所选账号", async () => {
+  const requests: { url: string; body: unknown }[] = [];
+  const page = await loadPage(wrap(base), { overviewPage: true, fetch(url: string, init: RequestInit = {}) {
+    requests.push({ url, body: init.body ? JSON.parse(String(init.body)) : undefined });
+    if (url === "api/overview") return Response.json({ accounts: [
+      { providerId: "main", providerName: "Main", keyId: "key-1", accountName: "账号一", checkin: { enabled: false, eligible: false }, usage: { windows: [{ name: "额度", balance: "1" }] } },
+      { providerId: "main", providerName: "Main", keyId: "key-2", accountName: "账号二", checkin: { enabled: false, eligible: false }, usage: { windows: [{ name: "额度", balance: "保持" }] } },
+    ] });
+    if (url === "api/usage/refresh") return Response.json({ windows: [{ name: "额度", balance: "2" }] });
+    throw new Error(`unexpected request: ${url}`);
+  } });
+  await nextTurn();
+  assert.match(page.roots.main.textContent, /额度: 1/);
+  const refresh = page.byLabel("刷新 账号一 余额");
+  assert.equal(refresh?.textContent, "↻");
+  await refresh?.fire("click");
+  assert.deepEqual(requests.at(-1), { url: "api/usage/refresh", body: { revision: "fixture-revision-0", providerId: "main", keyId: "key-1" } });
   assert.match(page.roots.main.textContent, /额度: 2/);
+  assert.match(page.roots.main.textContent, /额度: 保持/);
 });
 
  test("概览不把未查询误报为未签到", async () => {

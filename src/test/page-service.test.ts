@@ -240,6 +240,30 @@ test("manual checkin uses page authorization and current saved account credentia
   assert.deepEqual(await failed.json(), { outcome: "failed", message: "签到执行失败，请检查签到代码或上游服务" });
 });
 
+test("single-account usage refresh enforces page authorization and saved account identity", async t => {
+  const { base, config, headers } = await fixture(t);
+  const initial = await (await config("get")).json();
+  const saved = await (await config("set", { revision: initial.revision, options: { providers: {
+    manual: { baseURL: "https://manual.example/v1", models: { m: {} }, balance: "none", key: [{ id: "one", key: "private-key" }, { id: "two", key: "private-key-two" }] },
+    disabled: { baseURL: "https://disabled.example/v1", models: { m: {} }, enabled: false, balance: "none", key: "disabled-key" },
+  } } })).json();
+  const body = { revision: saved.revision, providerId: "manual", keyId: "one" };
+  const run = (value: unknown = body, overrides = {}) => fetch(base + "api/usage/refresh", { method: "POST", headers: { ...headers, ...overrides }, body: JSON.stringify(value) });
+  assert.equal((await run(body, { "X-Page-Token": "service-token-fixture" })).status, 403);
+  assert.equal((await run(body, { Origin: "https://hostile.example" })).status, 403);
+  assert.equal((await run(body, { "Content-Type": "text/plain" })).status, 415);
+  assert.equal((await fetch(base + "api/usage/refresh", { headers })).status, 405);
+  for (const value of [{ ...body, extra: true }, { ...body, keyId: "" }, { ...body, providerId: " " }, []]) assert.equal((await run(value)).status, 400);
+  assert.equal((await run({ ...body, revision: initial.revision })).status, 409);
+  assert.equal((await run({ ...body, providerId: "missing" })).status, 404);
+  assert.equal((await run({ ...body, keyId: "missing" })).status, 404);
+  assert.equal((await run({ ...body, providerId: "disabled" })).status, 404);
+  const response = await run();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), { windows: [] });
+});
+
 test("private config endpoints enforce page authorization, revision conflicts and saved Telegram bindings", async t => {
   const { base, api, config, headers } = await fixture(t);
   const initialResponse = await config("get");

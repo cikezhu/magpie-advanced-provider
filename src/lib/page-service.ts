@@ -105,6 +105,21 @@ async function checkinRequest(req: IncomingMessage, res: ServerResponse, state: 
   catch { fail(res, 502, "签到执行失败，请检查签到代码或上游服务"); }
 }
 
+async function usageRequest(req: IncomingMessage, res: ServerResponse, state: ServiceState) {
+  const body = await readJson(req, res, maxLoginBody);
+  if (!body) return;
+  const { revision, providerId, keyId } = body;
+  if (Object.keys(body).length !== 3 || typeof revision !== "string" || typeof providerId !== "string" || !providerId.trim()
+    || typeof keyId !== "string" || !keyId.trim()) return fail(res, 400);
+  const current = state.current;
+  if (revision !== current.revision) return fail(res, 409, "配置已被修改，请刷新页面后刷新余额");
+  const provider = configurations(current.options).find((entry) => entry.id === providerId);
+  if (!provider || provider.enabled === false) return fail(res, 404, "供应商不存在或未启用");
+  if (!providerAccounts(provider, providerId).some((entry) => entry.keyId === keyId)) return fail(res, 404, "账号不存在");
+  try { json(res, 200, await current.runtime.usage(providerId, keyId)); }
+  catch { fail(res, 502, "余额查询失败，请检查上游服务"); }
+}
+
 // The boot page is static. The editor's classic scripts are served directly from TS sources.
 const scripts = new Map<string, string>();
 async function editorScript(path: string) {
@@ -232,10 +247,11 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
       const endpoint = endpoints.exec(path);
       const isConfig = Object.hasOwn(configEndpoints, path);
       const isCheckin = path === "/api/checkin/run";
+      const isUsage = path === "/api/usage/refresh";
       const isTakeoverCatalog = path === "/api/takeover/catalog";
       const isOverview = path === "/api/overview";
       const isRestart = path === "/api/service/restart";
-      if (endpoint || isConfig || isCheckin || isTakeoverCatalog || isOverview || isRestart) {
+      if (endpoint || isConfig || isCheckin || isUsage || isTakeoverCatalog || isOverview || isRestart) {
         const sandbox = req.headers.origin === "null";
         if (!sandbox && req.headers.origin !== origin) return fail(res, 403, "来源无效");
         if (sandbox) res.setHeader("Access-Control-Allow-Origin", "null");
@@ -249,6 +265,7 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
         if (req.headers["x-page-token"] !== token) return fail(res, 403, "配置页已失效，请刷新页面");
         if (isConfig) return await configRequest(req, res, state, path.endsWith("/get") ? "get" : "set");
         if (isCheckin) return await checkinRequest(req, res, state);
+        if (isUsage) return await usageRequest(req, res, state);
         if (isOverview) {
           const body = await readJson(req, res, maxLoginBody);
           if (!body) return;

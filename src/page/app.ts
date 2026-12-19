@@ -84,17 +84,14 @@
   const setSlots = (slots: Map<string, HTMLSpanElement>) => { shell.errorSlots = slots; };
   const getSlots = () => shell.errorSlots;
   let overviewTimer: ReturnType<typeof setInterval> | undefined;
+  let overviewRange: "today" | "7d" | "30d" = "30d";
   function renderOverview() {
     const version = shell.renderVersion;
     const content = h("div", { class: "overview-content", role: "status", "aria-live": "polite" }, "正在读取账号状态…");
     let refreshing = false;
-    const refreshButton = h("button", { type: "button", class: "secondary small", onclick: () => { void refresh(); } }, "刷新余额");
-    refreshButton.setAttribute("aria-label", "刷新概览与余额");
     const refresh = async () => {
       if (refreshing) return;
       refreshing = true;
-      refreshButton.disabled = true;
-      refreshButton.textContent = "刷新中…";
       try {
         const response = await pageFetch("api/overview", {});
         const reply = await response.json();
@@ -102,11 +99,13 @@
         if (shell.state.sel.kind !== "overview" || shell.renderVersion !== version) return;
         const accounts = reply.accounts.filter((item: unknown) => isObj(item) && typeof item.providerId === "string" && typeof item.keyId === "string");
         const cards = accounts.map((account: PageObject) => {
-          const bucketMs = 30 * 60 * 1000, bucketCount = 30 * 24 * 60 / 30;
-          const currentBucket = Math.floor(Date.now() / bucketMs) * bucketMs;
-          const firstBucket = currentBucket - (bucketCount - 1) * bucketMs;
-          const history = Array.isArray(account.history) ? account.history.filter((sample: unknown) => isObj(sample) && typeof sample.at === "number" && typeof sample.successCount === "number" && typeof sample.failureCount === "number" && sample.at >= firstBucket && sample.at <= currentBucket).slice(-bucketCount) : [];
+          const bucketMs = 30 * 60 * 1000;
+          const dayCount = overviewRange === "today" ? 1 : overviewRange === "7d" ? 7 : 30;
+          const bucketCount = dayCount * 48;
+          const now = new Date();
+          const firstBucket = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayCount + 1).getTime();
           const byBucket = new Map<number, { success: number; failure: number }>();
+          const history = Array.isArray(account.history) ? account.history.filter((sample: unknown) => isObj(sample) && typeof sample.at === "number" && typeof sample.successCount === "number" && typeof sample.failureCount === "number" && sample.at >= firstBucket && sample.at < firstBucket + bucketCount * bucketMs) : [];
           for (const sample of history) {
             const start = Math.floor(sample.at / bucketMs) * bucketMs;
             const counts = byBucket.get(start) ?? { success: 0, failure: 0 };
@@ -120,11 +119,31 @@
           const successes = successSeries.reduce((sum, count) => sum + count, 0);
           const failures = failureSeries.reduce((sum, count) => sum + count, 0);
           const maxCount = Math.max(...successSeries, ...failureSeries, 1);
-          const points = (series: number[]) => series.map((count, index) => `${index},${58 - count * 50 / maxCount}`).join(" ");
-          const chartLabel = `近30天（每点30分钟）：成功 ${successes} 次，失败 ${failures} 次`;
+          const scaleMax = Math.max(4, Math.ceil(maxCount / 4) * 4);
+          const plotX = (index: number) => 36 + index * 260 / (bucketCount - 1);
+          const plotY = (count: number) => 78 - count * 68 / scaleMax;
+          const points = (series: number[]) => series.map((count, index) => `${plotX(index).toFixed(2)},${plotY(count).toFixed(2)}`).join(" ");
+          const dates = [0, Math.floor((bucketCount - 1) / 2), bucketCount - 1].map(index => firstBucket + index * bucketMs);
+          const dateLabel = (at: number) => overviewRange === "today" ? new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }) : new Date(at).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+          const chartPeriod = overviewRange === "today" ? "当天" : overviewRange === "7d" ? "近7天" : "近30天";
+          const chartLabel = `${chartPeriod}（每点30分钟）：成功 ${successes} 次，失败 ${failures} 次`;
           const checkin = isObj(account.checkin) ? account.checkin : {};
           const lastCheckin = isObj(checkin.result) ? `${["claimed", "done"].includes(checkin.result.outcome) ? "已签到" : checkin.result.outcome}${checkin.result.message ? `：${checkin.result.message}` : ""}` : checkin.eligible ? "尚未查询签到状态" : checkin.enabled ? "未配置签到凭据" : "未启用签到";
           const usage = isObj(account.usage) && Array.isArray(account.usage.windows) ? account.usage.windows : [];
+          const balanceValues = h("div", { class: "overview-balance-values" }, usage.length ? usage.map((window: PageObject) => h("p", { class: "hint" }, `${window.name}: ${window.balance}`)) : h("p", { class: "hint" }, isObj(account.usage) && account.usage.error ? account.usage.error : "暂无余额数据"));
+          const refreshBalance = h("button", { type: "button", class: "icon-button", title: `刷新 ${account.accountName} 余额`, "aria-label": `刷新 ${account.accountName} 余额`, onclick: async (event: Event) => {
+            const target = event.currentTarget as HTMLButtonElement;
+            if (target.disabled) return;
+            target.disabled = true; target.className = "icon-button spinning";
+            try {
+              const response = await pageFetch("api/usage/refresh", { revision: shell.revision, providerId: account.providerId, keyId: account.keyId });
+              const result = await response.json();
+              if (!response.ok || !isObj(result)) throw new Error(isObj(result) && typeof result.error === "string" ? result.error : "余额刷新失败");
+              const windows = Array.isArray(result.windows) ? result.windows : [];
+              fill(balanceValues, windows.length ? windows.map((window: PageObject) => h("p", { class: "hint" }, `${window.name}: ${window.balance}`)) : h("p", { class: "hint" }, isObj(result) && result.error ? result.error : "暂无余额数据"));
+            } catch (error) { shell.showStatus(`余额刷新失败：${(error as Error).message}`, "error"); }
+            finally { target.disabled = false; target.className = "icon-button"; }
+          } }, "↻");
           const button = h("button", { type: "button", class: "secondary small", disabled: !checkin.eligible, onclick: async (event: Event) => {
             const target = event.currentTarget as HTMLButtonElement;
             target.disabled = true; target.textContent = "正在签到…";
@@ -137,27 +156,45 @@
           } }, "立即签到");
           button.setAttribute("aria-label", `${account.accountName} 立即签到`);
           const graph = h("div", { class: "health-chart", role: "img", "aria-label": chartLabel });
-          if (history.length) {
-            graph.innerHTML = `<svg viewBox="0 0 1439 64" preserveAspectRatio="none" aria-hidden="true"><polyline class="health-line success" points="${points(successSeries)}"/><polyline class="health-line failure" points="${points(failureSeries)}"/><circle class="health-point success" cx="1439" cy="${58 - successSeries.at(-1)! * 50 / maxCount}" r="2.2"/><circle class="health-point failure" cx="1439" cy="${58 - failureSeries.at(-1)! * 50 / maxCount}" r="2.2"/></svg>`;
-          } else { graph.className += " empty"; graph.textContent = "暂无请求记录"; }
+          const grid = [0, 1, 2, 3].map(index => {
+            const y = 10 + index * 68 / 3;
+            const label = Math.round(scaleMax * (3 - index) / 3);
+            return `<line class="health-grid" x1="36" y1="${y.toFixed(2)}" x2="296" y2="${y.toFixed(2)}"/><text class="health-axis-label" x="31" y="${(y + 3).toFixed(2)}" text-anchor="end">${label}</text>`;
+          }).join("");
+          const xLabels = dates.map((at, index) => `<text class="health-axis-label" x="${plotX(index * (bucketCount - 1) / 2).toFixed(2)}" y="104" text-anchor="${index === 0 ? "start" : index === 2 ? "end" : "middle"}">${dateLabel(at)}</text>`).join("");
+          graph.innerHTML = `<svg viewBox="0 0 300 112" preserveAspectRatio="none" aria-hidden="true">${grid}<line class="health-axis" x1="36" y1="10" x2="36" y2="78"/><line class="health-axis" x1="36" y1="78" x2="296" y2="78"/>${xLabels}<polyline class="health-line success" points="${points(successSeries)}"/><polyline class="health-line failure" points="${points(failureSeries)}"/><circle class="health-point success" cx="${plotX(bucketCount - 1).toFixed(2)}" cy="${plotY(successSeries.at(-1)!)}" r="2.2"/><circle class="health-point failure" cx="${plotX(bucketCount - 1).toFixed(2)}" cy="${plotY(failureSeries.at(-1)!)}" r="2.2"/></svg>`;
           const legend = h("div", { class: "health-legend" },
             h("span", { class: "success" }, `成功 ${successes}`), h("span", { class: "failure" }, `失败 ${failures}`));
           return h("article", { class: "overview-account" },
-            h("div", { class: "overview-account-head" }, h("div", {}, h("h3", {}, account.accountName ?? account.keyId), h("p", { class: "hint" }, `${account.providerName ?? account.providerId} · ${account.keyId}`)), h("span", { class: "account-state" }, successes + failures ? "近30天有请求" : "近30天无请求")),
+            h("div", { class: "overview-account-head" }, h("div", {}, h("h3", {}, account.accountName ?? account.keyId), h("p", { class: "hint" }, `${account.providerName ?? account.providerId} · ${account.keyId}`)), h("span", { class: "account-state" }, successes + failures ? `${chartPeriod}有请求` : `${chartPeriod}无请求`)),
             graph, legend,
             h("div", { class: "overview-meta" }, h("div", { class: "overview-checkin" }, h("strong", {}, "签到状态"), h("p", { class: "hint" }, lastCheckin), button),
-              h("div", { class: "overview-balance" }, h("strong", {}, "余额"), usage.length ? usage.map((window: PageObject) => h("p", { class: "hint" }, `${window.name}: ${window.balance}`)) : h("p", { class: "hint" }, isObj(account.usage) && account.usage.error ? account.usage.error : "暂无余额数据"))));
+              h("div", { class: "overview-balance" }, h("div", { class: "overview-balance-head" }, h("strong", {}, "余额"), refreshBalance), balanceValues)));
         });
         fill(content, cards.length ? h("div", { class: "overview-grid" }, cards) : h("div", { class: "card overview-empty" }, h("h3", {}, "还没有可监控的账号"), h("p", { class: "hint" }, "先添加并启用供应商账号；状态会在请求经过插件后自动记录。")));
       } catch (error) {
         if (shell.state.sel.kind === "overview" && shell.renderVersion === version) fill(content, h("p", { class: "error-text" }, `概览读取失败：${(error as Error).message}`));
       } finally {
         refreshing = false;
-        refreshButton.disabled = false;
-        refreshButton.textContent = "刷新余额";
       }
     };
-    fill(main, h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "概览"), h("p", { class: "intro" }, "按账号查看近30天请求数（每30分钟聚合）、余额与签到状态。请求状态被动采集并存储在服务本机 SQLite 数据库。")), refreshButton), content);
+    const rangeButtons: HTMLButtonElement[] = [];
+    const ranges = h("div", { class: "overview-ranges", role: "group", "aria-label": "请求统计时间范围" },
+      ([ ["today", "当天"], ["7d", "7天"], ["30d", "30天"] ] as const).map(([value, label]) => {
+        const button = h("button", { type: "button", class: `overview-range${overviewRange === value ? " active" : ""}`, "aria-pressed": String(overviewRange === value), onclick: () => {
+          if (overviewRange === value) return;
+          overviewRange = value;
+          for (let index = 0; index < rangeButtons.length; index++) {
+            const active = ["today", "7d", "30d"][index] === value;
+            rangeButtons[index].className = "overview-range" + (active ? " active" : "");
+            rangeButtons[index].setAttribute("aria-pressed", String(active));
+          }
+          void refresh();
+        } }, label);
+        rangeButtons.push(button);
+        return button;
+      }));
+    fill(main, h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "概览"), h("p", { class: "intro" }, "按账号查看请求数、余额与签到状态。请求统计按30分钟聚合并保存在本机 SQLite。")), ranges), content);
     void refresh();
     overviewTimer = setInterval(() => { void refresh(); }, 30_000);
   }
