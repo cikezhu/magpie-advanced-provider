@@ -14,6 +14,7 @@ import type { TelegramBinding } from "./telegram/client.ts";
 import { presets } from "./checkin/registry.ts";
 import { CheckinScheduler, type ScheduledCheckin } from "./checkin/scheduler.ts";
 import { failureCode } from "./diagnostics.ts";
+import { RequestHistoryStore, type RequestHistoryBucket } from "./request-history.ts";
 import type { CheckinResult } from "./checkin/types.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, parseTakeoverRouting, effectiveRouteOrder, takeoverStateDir } from "./takeover-config.ts";
@@ -171,7 +172,7 @@ export interface ProviderRuntime {
   models(id: string, keyId: string, signal: AbortSignal): Promise<ModelMap>;
   usage(id: string, keyId: string): Promise<ProviderUsage>;
   checkin(id: string, keyId: string, provider?: unknown): Promise<CheckinResult>;
-  overview(): Promise<{ providerId: string; providerName: string; keyId: string; accountName: string; history: { at: number; ok: boolean; status?: number }[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult } ; usage: ProviderUsage }[]>;
+  overview(): Promise<{ providerId: string; providerName: string; keyId: string; accountName: string; history: RequestHistoryBucket[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult } ; usage: ProviderUsage }[]>;
   forward(id: string, keyId: string, request: Request): Promise<Response>;
   takeoverCatalog?(): Promise<Record<string, { providers: string[]; protocols: string[]; protocol: Protocol }>>;
 }
@@ -183,7 +184,7 @@ interface RuntimeProvider {
   rawModels(keyId: string, signal?: AbortSignal): Promise<ModelMap>;
   usage(keyId: string): Promise<ProviderUsage>;
   checkin(keyId: string, provider?: unknown): Promise<CheckinResult>;
-  overview(): Promise<{ keyId: string; accountName: string; history: { at: number; ok: boolean; status?: number }[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult }; usage: ProviderUsage }[]>;
+  overview(): Promise<{ keyId: string; accountName: string; history: RequestHistoryBucket[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult }; usage: ProviderUsage }[]>;
   forward(keyId: string, request: Request): Promise<Response>;
   forwardWithKey(keyId: string, key: string, request: Request): Promise<Response>;
 }
@@ -199,7 +200,8 @@ function publicModels(models: ModelMap): ModelMap {
     headers && Object.keys(headers).length ? { ...model, headers: { [modelHeader]: encodeURIComponent(alias) } } : model]));
 }
 
-export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
+export function prepareRuntime(options: ProviderOptions, runtimeOptions: { requestHistoryFile?: string } = {}): ProviderRuntime {
+  const requestHistory = runtimeOptions.requestHistoryFile ? new RequestHistoryStore(runtimeOptions.requestHistoryFile) : undefined;
   const expanded = new Map<string, ProviderAccount[]>();
   const configs = mergeProviders(options, expanded);
   const takeoverConfig = parseTakeoverRouting(options.global?.takeoverRouting);
@@ -337,7 +339,27 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
       return enrichModels(models, config, catalog);
     }
     const checkinHandlers = new Map<string, ProviderCheckin>();
-    const history = new Map<string, { at: number; ok: boolean; status?: number }[]>();
+    const history = new Map<string, Map<number, RequestHistoryBucket>>();
+    let historyWarningShown = false;
+    const recordHistory = async (keyId: string, ok: boolean, at = Date.now()) => {
+      const bucketStart = Math.floor(at / (30 * 60 * 1000)) * (30 * 60 * 1000);
+      if (requestHistory) { await requestHistory.record(id, keyId, ok, at); return; }
+      const buckets = history.get(keyId) ?? new Map<number, RequestHistoryBucket>();
+      const bucket = buckets.get(bucketStart) ?? { at: bucketStart, successCount: 0, failureCount: 0 };
+      if (ok) bucket.successCount++; else bucket.failureCount++;
+      buckets.set(bucketStart, bucket);
+      const cutoff = at - 30 * 24 * 60 * 60 * 1000;
+      for (const start of buckets.keys()) if (start < cutoff) buckets.delete(start);
+      history.set(keyId, buckets);
+    };
+    const readHistory = async (keyId: string): Promise<RequestHistoryBucket[]> => {
+      try { return requestHistory ? await requestHistory.read(id, keyId) : [...(history.get(keyId)?.values() ?? [])].sort((a, b) => a.at - b.at); }
+      catch { if (!historyWarningShown) { historyWarningShown = true; console.warn("[advanced-provider] 请求历史读取失败"); } return []; }
+    };
+    const recordSafely = async (keyId: string, ok: boolean) => {
+      try { await recordHistory(keyId, ok); }
+      catch { if (!historyWarningShown) { historyWarningShown = true; console.warn("[advanced-provider] 请求历史写入失败"); } }
+    };
     const checkinResults = scheduledCheckinResults;
     const checkinFor = (account: ProviderAccount) => {
       let handler = checkinHandlers.get(account.authKey);
@@ -433,7 +455,7 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
       async overview() {
         return Promise.all(accounts.map(async ({ account }) => ({
           keyId: account.keyId, accountName: account.config.name ?? account.keyId,
-          history: history.get(account.keyId) ?? [],
+          history: await readHistory(account.keyId),
           checkin: { enabled: !!account.config.checkin, eligible: !!account.config.checkin && hasCheckinCredential(account.config), ...(checkinResults.has(account.keyId) ? { result: checkinResults.get(account.keyId)! } : {}) },
           usage: await providerUsage(account.config),
         })));
@@ -443,23 +465,24 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
         return availableModels(await registeredModels(held, signal), held.account);
       },
       async forward(keyId: string, request: Request) {
-        const record = (ok: boolean, status?: number) => {
-          const samples = history.get(keyId) ?? [];
-          samples.push({ at: Date.now(), ok, ...(status === undefined ? {} : { status }) });
-          if (samples.length > 48) samples.splice(0, samples.length - 48);
-          history.set(keyId, samples);
-        };
         try {
           const response = await forwardRequest(byKeyId.get(keyId)!, keyId, request);
-          record(response.ok, response.status);
+          await recordSafely(keyId, response.ok);
           return response;
         } catch (error) {
-          record(false);
+          await recordSafely(keyId, false);
           throw error;
         }
       },
       async forwardWithKey(keyId: string, key: string, request: Request) {
-        return forwardRequest(byKeyId.get(keyId)!, keyId, request, key);
+        try {
+          const response = await forwardRequest(byKeyId.get(keyId)!, keyId, request, key);
+          await recordSafely(keyId, response.ok);
+          return response;
+        } catch (error) {
+          await recordSafely(keyId, false);
+          throw error;
+        }
       },
     };
   }
@@ -554,6 +577,7 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
           }
         }
         await takeoverRouter?.retire();
+        await requestHistory?.close();
       })();
     },
     registration: (id, signal) => run(id, p => p.registration(signal)),

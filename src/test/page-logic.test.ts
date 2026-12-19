@@ -993,19 +993,24 @@ test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON
   assert.equal(page.roots.save.disabled, true);
 });
 
-test("概览按请求顺序累计绘制成功与失败双折线", async () => {
+test("概览将近30天请求按半小时聚合绘制成功与失败双折线", async () => {
   const page = await loadPage(wrap(base), { overviewPage: true, fetch(url: string) {
-    if (url === "api/overview") return Response.json({ accounts: [{ providerId: "main", providerName: "Main", keyId: "key-1", accountName: "账号一",
-      history: [{ at: 1, ok: true }, { at: 2, ok: false }, { at: 3, ok: true }],
+    if (url === "api/overview") {
+      const bucketMs = 30 * 60 * 1000, current = Math.floor(Date.now() / bucketMs) * bucketMs;
+      return Response.json({ accounts: [{ providerId: "main", providerName: "Main", keyId: "key-1", accountName: "账号一",
+      history: [{ at: current - 2 * bucketMs, successCount: 2, failureCount: 0 }, { at: current - bucketMs, successCount: 0, failureCount: 1 }, { at: current, successCount: 3, failureCount: 2 }],
       checkin: { enabled: false, eligible: false }, usage: { windows: [] } }] });
+    }
     throw new Error(`unexpected request: ${url}`);
   } });
   await nextTurn();
   const chart = page.all().find(el => el.className === "health-chart");
-  assert.equal(chart?.attrs["aria-label"], "最近 3 次请求：成功 2 次，失败 1 次");
-  assert.match(chart?.innerHTML ?? "", /class="health-line success" points="0,33 50,33 100,8"/);
-  assert.match(chart?.innerHTML ?? "", /class="health-line failure" points="0,58 50,33 100,33"/);
-  assert.ok(page.all().some(el => el.className === "health-legend" && el.textContent === "成功 2失败 1"));
+  assert.equal(chart?.attrs["aria-label"], "近30天（每点30分钟）：成功 5 次，失败 3 次");
+  assert.match(chart?.innerHTML ?? "", /viewBox="0 0 1439 64"/);
+  assert.match(chart?.innerHTML ?? "", /class="health-line success" points="0,58 1,58/);
+  assert.match(chart?.innerHTML ?? "", /1437,24\.666/);
+  assert.match(chart?.innerHTML ?? "", /1439,8"/);
+  assert.ok(page.all().some(el => el.className === "health-legend" && el.textContent === "成功 5失败 3"));
 });
  test("概览刷新入口重新读取余额数据", async () => {
   let calls = 0;

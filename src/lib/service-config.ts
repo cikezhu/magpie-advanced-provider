@@ -61,7 +61,8 @@ export interface ServiceState {
 
 export async function createServiceState(directory: string, logins: TelegramLogins): Promise<ServiceState> {
   const options = await readOptions(directory);
-  let current: ServiceSnapshot = { options, revision: randomUUID(), registrationRevision: randomUUID(), runtime: prepareRuntime(options) };
+  const makeRuntime = (value: ProviderOptions) => prepareRuntime(value, { requestHistoryFile: join(directory, "request-history", "requests.sqlite") });
+  let current: ServiceSnapshot = { options, revision: randomUUID(), registrationRevision: randomUUID(), runtime: makeRuntime(options) };
   let pending = Promise.resolve();
   let closing = false, activated = false;
   const retired = new Set<Promise<void>>();
@@ -74,7 +75,7 @@ export async function createServiceState(directory: string, logins: TelegramLogi
         if (closing) throw new ConfigurationError(503, "服务正在停止");
         if (revision !== current.revision) throw new ConfigurationError(409, "配置已被修改，请复制草稿后刷新页面");
         let options: ProviderOptions, runtime: ProviderRuntime;
-        try { options = importedOptions(input); runtime = prepareRuntime(options); }
+        try { options = importedOptions(input); runtime = makeRuntime(options); }
         catch { throw new ConfigurationError(422, "配置校验失败，请检查配置"); }
         try {
           await writePrivateFile(join(directory, "options.json"), JSON.stringify(options, null, 2) + "\n");

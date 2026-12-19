@@ -102,16 +102,26 @@
         if (shell.state.sel.kind !== "overview" || shell.renderVersion !== version) return;
         const accounts = reply.accounts.filter((item: unknown) => isObj(item) && typeof item.providerId === "string" && typeof item.keyId === "string");
         const cards = accounts.map((account: PageObject) => {
-          const history = Array.isArray(account.history) ? account.history.filter((sample: unknown) => isObj(sample) && typeof sample.at === "number" && typeof sample.ok === "boolean").slice(-48) : [];
-          let successes = 0, failures = 0;
-          const successSeries: number[] = [], failureSeries: number[] = [];
+          const bucketMs = 30 * 60 * 1000, bucketCount = 30 * 24 * 60 / 30;
+          const currentBucket = Math.floor(Date.now() / bucketMs) * bucketMs;
+          const firstBucket = currentBucket - (bucketCount - 1) * bucketMs;
+          const history = Array.isArray(account.history) ? account.history.filter((sample: unknown) => isObj(sample) && typeof sample.at === "number" && typeof sample.successCount === "number" && typeof sample.failureCount === "number" && sample.at >= firstBucket && sample.at <= currentBucket).slice(-bucketCount) : [];
+          const byBucket = new Map<number, { success: number; failure: number }>();
           for (const sample of history) {
-            if (sample.ok) successes++; else failures++;
-            successSeries.push(successes); failureSeries.push(failures);
+            const start = Math.floor(sample.at / bucketMs) * bucketMs;
+            const counts = byBucket.get(start) ?? { success: 0, failure: 0 };
+            counts.success += sample.successCount; counts.failure += sample.failureCount; byBucket.set(start, counts);
           }
-          const maxCount = Math.max(successes, failures, 1);
-          const points = (series: number[]) => series.map((count, index) => `${history.length < 2 ? 50 : index * 100 / (history.length - 1)},${58 - count * 50 / maxCount}`).join(" ");
-          const chartLabel = history.length ? `最近 ${history.length} 次请求：成功 ${successes} 次，失败 ${failures} 次` : "暂无请求记录";
+          const successSeries: number[] = [], failureSeries: number[] = [];
+          for (let index = 0; index < bucketCount; index++) {
+            const counts = byBucket.get(firstBucket + index * bucketMs);
+            successSeries.push(counts?.success ?? 0); failureSeries.push(counts?.failure ?? 0);
+          }
+          const successes = successSeries.reduce((sum, count) => sum + count, 0);
+          const failures = failureSeries.reduce((sum, count) => sum + count, 0);
+          const maxCount = Math.max(...successSeries, ...failureSeries, 1);
+          const points = (series: number[]) => series.map((count, index) => `${index},${58 - count * 50 / maxCount}`).join(" ");
+          const chartLabel = `近30天（每点30分钟）：成功 ${successes} 次，失败 ${failures} 次`;
           const checkin = isObj(account.checkin) ? account.checkin : {};
           const lastCheckin = isObj(checkin.result) ? `${["claimed", "done"].includes(checkin.result.outcome) ? "已签到" : checkin.result.outcome}${checkin.result.message ? `：${checkin.result.message}` : ""}` : checkin.eligible ? "尚未查询签到状态" : checkin.enabled ? "未配置签到凭据" : "未启用签到";
           const usage = isObj(account.usage) && Array.isArray(account.usage.windows) ? account.usage.windows : [];
@@ -128,12 +138,12 @@
           button.setAttribute("aria-label", `${account.accountName} 立即签到`);
           const graph = h("div", { class: "health-chart", role: "img", "aria-label": chartLabel });
           if (history.length) {
-            graph.innerHTML = `<svg viewBox="0 0 100 64" preserveAspectRatio="none" aria-hidden="true"><polyline class="health-line success" points="${points(successSeries)}"/><polyline class="health-line failure" points="${points(failureSeries)}"/><circle class="health-point success" cx="${history.length < 2 ? 50 : 100}" cy="${58 - successes * 50 / maxCount}" r="2.2"/><circle class="health-point failure" cx="${history.length < 2 ? 50 : 100}" cy="${58 - failures * 50 / maxCount}" r="2.2"/></svg>`;
+            graph.innerHTML = `<svg viewBox="0 0 1439 64" preserveAspectRatio="none" aria-hidden="true"><polyline class="health-line success" points="${points(successSeries)}"/><polyline class="health-line failure" points="${points(failureSeries)}"/><circle class="health-point success" cx="1439" cy="${58 - successSeries.at(-1)! * 50 / maxCount}" r="2.2"/><circle class="health-point failure" cx="1439" cy="${58 - failureSeries.at(-1)! * 50 / maxCount}" r="2.2"/></svg>`;
           } else { graph.className += " empty"; graph.textContent = "暂无请求记录"; }
           const legend = h("div", { class: "health-legend" },
             h("span", { class: "success" }, `成功 ${successes}`), h("span", { class: "failure" }, `失败 ${failures}`));
           return h("article", { class: "overview-account" },
-            h("div", { class: "overview-account-head" }, h("div", {}, h("h3", {}, account.accountName ?? account.keyId), h("p", { class: "hint" }, `${account.providerName ?? account.providerId} · ${account.keyId}`)), h("span", { class: `account-state${history.length ? history.at(-1).ok ? " good" : " failed" : " idle"}` }, history.length ? history.at(-1).ok ? "最近请求成功" : "最近请求失败" : "等待请求")),
+            h("div", { class: "overview-account-head" }, h("div", {}, h("h3", {}, account.accountName ?? account.keyId), h("p", { class: "hint" }, `${account.providerName ?? account.providerId} · ${account.keyId}`)), h("span", { class: "account-state" }, successes + failures ? "近30天有请求" : "近30天无请求")),
             graph, legend,
             h("div", { class: "overview-meta" }, h("div", { class: "overview-checkin" }, h("strong", {}, "签到状态"), h("p", { class: "hint" }, lastCheckin), button),
               h("div", { class: "overview-balance" }, h("strong", {}, "余额"), usage.length ? usage.map((window: PageObject) => h("p", { class: "hint" }, `${window.name}: ${window.balance}`)) : h("p", { class: "hint" }, isObj(account.usage) && account.usage.error ? account.usage.error : "暂无余额数据"))));
@@ -147,7 +157,7 @@
         refreshButton.textContent = "刷新余额";
       }
     };
-    fill(main, h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "概览"), h("p", { class: "intro" }, "按账号查看最近请求结果、余额与签到状态。请求状态被动采集，仅保留服务运行期间最近 48 次记录。")), refreshButton), content);
+    fill(main, h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "概览"), h("p", { class: "intro" }, "按账号查看近30天请求数（每30分钟聚合）、余额与签到状态。请求状态被动采集并存储在服务本机 SQLite 数据库。")), refreshButton), content);
     void refresh();
     overviewTimer = setInterval(() => { void refresh(); }, 30_000);
   }
