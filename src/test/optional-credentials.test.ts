@@ -35,14 +35,18 @@ test("accounts without cred or balance_key fall back to the API key for balance"
   assert.equal(typeof first.auth.usage, "function");
   const bare = async () => ({ type: "api", key: "advanced-provider:partial:key-2" });
   assert.deepEqual(await prepareRuntime(options()).checkin("partial", "key-2"), { outcome: "ineligible", message: "此账号未配置签到凭据" });
-  assert.deepEqual(await first.auth.usage(bare), { windows: [{ name: "余额", balance: 9, aside: true }] });
+  const bareUsage = await first.auth.usage(bare);
+  assert.deepEqual(bareUsage.windows, [{ name: "余额", balance: 9, aside: true }]);
+  assert.deepEqual(bareUsage.results, [{ id: "key-1", balance: 9 }]);
   assert.deepEqual(requests, [
     ["/v1/dashboard/billing/subscription", "Bearer without-credentials"],
     ["/v1/dashboard/billing/usage", "Bearer without-credentials"],
   ]);
   requests.length = 0;
   const withCredentials = async () => ({ type: "api", key: "advanced-provider:partial:key-1" });
-  assert.deepEqual(await first.auth.usage(withCredentials), { windows: [{ name: "余额", balance: 9, aside: true }] });
+  const boundUsage = await first.auth.usage(withCredentials);
+  assert.deepEqual(boundUsage.windows, [{ name: "余额", balance: 9, aside: true }]);
+  assert.deepEqual(boundUsage.results, [{ id: "key-1", balance: 9 }]);
   assert.deepEqual(requests, [
     ["/v1/dashboard/billing/subscription", "Bearer balance-credential"],
     ["/v1/dashboard/billing/usage", "Bearer balance-credential"],

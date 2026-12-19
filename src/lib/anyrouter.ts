@@ -5,7 +5,7 @@ const ACW_ORDER = [
   15, 35, 29, 24, 33, 16, 1, 38, 10, 9, 19, 31, 40, 27, 22, 23, 25, 13, 6, 11,
   39, 18, 20, 8, 14, 21, 32, 26, 2, 30, 7, 4, 17, 5, 3, 28, 34, 37, 12, 36,
 ];
-type Failure = { outcome: "failed" | "captcha" | "inactive" | "ineligible"; message: string };
+type Failure = { outcome: "failed" | "captcha" | "inactive" | "ineligible"; message: string; responseContent?: string };
 const fail = (message: string, outcome: Failure["outcome"] = "failed"): Failure => ({ outcome, message: `AnyRouter：${message}` });
 
 function signedCookie(html: string) {
@@ -16,7 +16,7 @@ function signedCookie(html: string) {
   return `acw_sc__v2=${value}`;
 }
 
-export async function anyRouterHeaders(options: RequestInit): Promise<Headers | Failure> {
+export async function anyRouterHeaders(options: RequestInit, includeResponse = false): Promise<Headers | Failure> {
   options.signal?.throwIfAborted();
   const home = await fetch(new URL("/", ORIGIN), {
     ...options, method: "GET", redirect: "error", cache: "no-store", headers: new Headers({
@@ -25,7 +25,11 @@ export async function anyRouterHeaders(options: RequestInit): Promise<Headers | 
       "accept-language": "en-US,en;q=0.9",
     }),
   });
-  const cookie = signedCookie(await home.text());
-  if (!cookie) return home.ok || home.status === 403 ? fail("站点要求额外验证", "captcha") : fail("读取站点首页失败");
+  const content = await home.text();
+  const cookie = signedCookie(content);
+  if (!cookie) {
+    const result = home.ok || home.status === 403 ? fail("站点要求额外验证", "captcha") : fail(`读取站点首页失败（HTTP ${home.status}）`);
+    return includeResponse ? { ...result, responseContent: content } : result;
+  }
   return new Headers({ accept: "application/json", "user-agent": USER_AGENT, origin: ORIGIN, referer: `${ORIGIN}/`, cookie });
 }

@@ -65,8 +65,9 @@ test("AnyRouter pairs each system token with a fresh cookie and only reads user/
   const { auth } = await plugin({}, config);
   assert.equal(calls.length, 0);
   assert.ok(!Object.hasOwn(auth, "checkin"));
-  assert.deepEqual(await Promise.all([auth.usage(), auth.usage(async () => ({ key: "advanced-provider:anyrouter:key-2" }))]),
-    [1.25, -0.5].map((balance) => ({ windows: [{ name: "余额", balance, aside: true }] })));
+  const usages = await Promise.all([auth.usage(), auth.usage(async () => ({ key: "advanced-provider:anyrouter:key-2" }))]);
+  assert.deepEqual(usages.map(({ windows }) => windows), [1.25, -0.5].map((balance) => [{ name: "余额", balance, aside: true }]));
+  assert.deepEqual(usages.map(({ results }) => results?.[0]?.balance), [1.25, -0.5]);
   assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/", "/api/user/self", "/api/user/self"]);
   for (const { url, headers, method, redirect, body } of calls) {
     assert.equal(url.origin, "https://anyrouter.top");
@@ -163,7 +164,9 @@ test("AnyRouter never falls back to login or model billing on additional verific
   assert.equal((await hooks.checkin("anyrouter", "key-1")).outcome, "captcha");
   const unavailable = await hooks.usage("anyrouter", "key-1");
   assert.deepEqual(unavailable.windows, []);
-  assert.doesNotMatch(unavailable.error, /private|fixture|system-a|model-key/);
+  assert.match(unavailable.error, /JSON 解析失败/);
+  assert.equal(unavailable.results?.[0].error?.responseContent, "private");
+  assert.doesNotMatch(JSON.stringify(unavailable), /fixture|system-a|model-key/);
   assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/api/status", "/", "/api/user/self"]);
 });
 
@@ -172,9 +175,11 @@ test("AnyRouter pools only query distinct explicit system credentials", async (t
     : Response.json({ message: "无权进行此操作，未提供 New-Api-User" }, { status: 401 }));
   const hooks = prepareRuntime(options({ key: { keys: [provider.key, { key: "duplicate", balance_key: provider.key.balance_key },
     "no-token", { key: "other", balance_key: "system-b" }] } }));
-  assert.deepEqual(await hooks.usage("anyrouter", "key-1"), {
-    windows: [{ name: "余额（部分）", balance: 1, aside: true }], error: "余额查询部分成功（1/2）",
-  });
+  const usage = await hooks.usage("anyrouter", "key-1");
+  assert.deepEqual(usage.windows, [{ name: "余额（部分）", balance: 1, aside: true }]);
+  assert.equal(usage.error, "余额查询部分成功（1/2）");
+  assert.equal(usage.results?.[0].balance, 1);
+  assert.match(usage.results?.[1].error?.message, /user_id/);
   assert.deepEqual(calls.filter(({ url }) => url.pathname !== "/").map(({ headers }) => headers.get("authorization")).sort(), ["system-a", "system-b"]);
 });
 

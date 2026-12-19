@@ -388,6 +388,8 @@ async function loadPage(options: TestOptions, runtime?: PageObject) {
 
     tag: string;
     constructor(tag: string) { this.tag = tag; }
+    showModal() { this.open = true; }
+    close() { this.open = false; }
     set innerHTML(value: string) { this.html = String(value); this.children = []; }
     get innerHTML() { return this.html ?? ""; }
     append(...nodes: Element[]) { for (const node of nodes) { node.parentElement = this; this.children.push(node); } }
@@ -1036,6 +1038,23 @@ test("概览可切换当天和7天并完整显示无记录的区间", async () =
   assert.equal(chart?.attrs["aria-label"], "近7天（每点30分钟）：成功 0 次，失败 0 次");
   assert.equal(chart?.innerHTML.match(/class="health-line failure" points="([^"]*)"/)?.[1].split(" ").length, 336);
 });
+test("概览对余额错误提供脱敏完整响应的展开模态窗", async () => {
+  const content = "{\"error\":\"余额不足\"}";
+  const page = await loadPage(wrap(base), { overviewPage: true, fetch(url: string) {
+    if (url === "api/overview") return Response.json({ accounts: [{ providerId: "main", providerName: "Main", keyId: "pool~0", accountName: "子 key 1", checkin: { enabled: false, eligible: false }, usage: { windows: [{ name: "余额（部分）", balance: 3 }], results: [{ id: "key-1", error: { message: "HTTP 403: 权限不足", responseContent: content } }] } }] });
+    throw new Error(`unexpected request: ${url}`);
+  } });
+  await nextTurn();
+  assert.match(page.roots.main.textContent, /HTTP 403: 权限不足/);
+  assert.match(page.roots.main.textContent, /展开详情/);
+  const expand = page.all().find(el => el.className.includes("overview-error-expand"));
+  assert.ok(expand);
+  expand.fire("click");
+  const dialog = page.all().find(el => el.tag === "dialog");
+  assert.equal(dialog?.open, true);
+  assert.equal(dialog?.children[1]?.textContent, content);
+});
+
 test("余额小标题旁的刷新图标仅刷新所选账号", async () => {
   const requests: { url: string; body: unknown }[] = [];
   const page = await loadPage(wrap(base), { overviewPage: true, fetch(url: string, init: RequestInit = {}) {

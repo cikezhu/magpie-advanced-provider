@@ -20,12 +20,14 @@ export interface Affinity {
   onSuccess?(binding: AffinityBinding): unknown;
 }
 
+export type UpstreamAttribution = (key: string) => void;
+
 export interface UpstreamFallback {
   scope: string;
   affinityEnabled: boolean;
   identityScope?: string;
   redact(text: string): string;
-  fetch(url: string | URL, init: UpstreamInit, fetchImpl?: UpstreamFetch, affinity?: Affinity): Promise<Response>;
+  fetch(url: string | URL, init: UpstreamInit, fetchImpl?: UpstreamFetch, affinity?: Affinity, attribution?: UpstreamAttribution): Promise<Response>;
 }
 
 function moveToEnd(queue: string[], value: string) {
@@ -82,7 +84,7 @@ export function createUpstreamFallback(config: ProviderConfig, id: string): Upst
     affinityEnabled: keys.length > 1,
     identityScope: multiple ? scope : undefined,
     redact(text: string) { return keys.reduce((result, key) => result.split(key).join("[REDACTED]"), text); },
-    async fetch(url: string | URL, init: UpstreamInit, fetchImpl: UpstreamFetch = fetch, affinity?: Affinity) {
+    async fetch(url: string | URL, init: UpstreamInit, fetchImpl: UpstreamFetch = fetch, affinity?: Affinity, attribution?: UpstreamAttribution) {
       const source = new URL(url);
       if (source.origin !== base.origin || !source.pathname.startsWith(base.pathname)) throw new Error("Request must target the configured upstream");
       const route = source.pathname.slice(base.pathname.length);
@@ -122,6 +124,7 @@ export function createUpstreamFallback(config: ProviderConfig, id: string): Upst
             target.pathname += route; target.search = source.search;
             let response: Response;
             try {
+              attribution?.(key);
               response = await fetchImpl(target, { ...outgoing, headers: accountHeaders(outgoing.headers, key, protocol) });
             } catch (error) {
               init.signal?.throwIfAborted();

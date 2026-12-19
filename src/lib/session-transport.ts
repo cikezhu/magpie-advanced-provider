@@ -3,7 +3,7 @@ import type { JsonObject } from "./types.ts";
 import type { PolicyOptions, StatefulPolicy } from "./core.ts";
 import type { CompactedBody, CompactionCallbacks, SummaryPayload } from "./session-compaction.ts";
 import type { ModelMap, ProviderConfig, SummaryTarget } from "./provider-config.ts";
-import type { Affinity, AffinityBinding, UpstreamFallback, UpstreamInit } from "./upstream-fallback.ts";
+import type { Affinity, AffinityBinding, UpstreamAttribution, UpstreamFallback, UpstreamInit } from "./upstream-fallback.ts";
 import type { StreamOutput } from "./session-http.ts";
 import type { IdleTimeout, Progress, TransportFetch } from "./session-request.ts";
 import type { ProgressPrefix, StreamPrefix } from "./session-stream-prefix.ts";
@@ -28,7 +28,7 @@ const ROTATION_VERSION = 1;
 
 export interface SessionTransport {
   store: SessionStore;
-  fetch(provider: string, input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+  fetch(provider: string, input: RequestInfo | URL, init?: RequestInit, onUpstreamAttribution?: UpstreamAttribution): Promise<Response>;
   close(): Promise<void>;
 }
 
@@ -94,7 +94,7 @@ export async function createSessionTransport(options: PolicyOptions,
   await store.start();
 
   async function handle(req: Request, provider: string, context: Route, client: Client, controller: AbortController,
-    requestTimeout: IdleTimeout, diagnostic?: (event: JsonObject) => void) {
+    requestTimeout: IdleTimeout, diagnostic?: (event: JsonObject) => void, onUpstreamAttribution?: UpstreamAttribution) {
     const { deliver } = client;
     const { policy } = context;
     const protocol = protocolOf(policy), endpoint = PROTOCOLS[protocol].path;
@@ -184,7 +184,9 @@ export async function createSessionTransport(options: PolicyOptions,
       }
       const attempt = (target: string | URL, outgoing: RequestInit) => fetchProgress(fetchImpl, target, outgoing, requestTimeout, timeoutMs, onProgress);
       const upstream = upstreams.get(upstreamPolicy === policy ? provider : upstreamPolicy.id!);
-      return upstream ? upstream.fetch(url, fetchInit, attempt, upstreamPolicy === policy ? affinity : undefined) : attempt(url, fetchInit);
+      if (!upstream) return attempt(url, fetchInit);
+      const report = upstreamPolicy === policy ? onUpstreamAttribution : undefined;
+      return upstream.fetch(url, fetchInit, attempt, upstreamPolicy === policy ? affinity : undefined, report);
     };
     let progress: ProgressPrefix | undefined;
     const openStream = () => stream(new Response(null, { headers: { "content-type": "text/event-stream" } }));
@@ -725,7 +727,7 @@ export async function createSessionTransport(options: PolicyOptions,
   const active = new Set<Promise<unknown>>();
   return {
     store,
-    fetch(provider, input, init) {
+    fetch(provider, input, init, onUpstreamAttribution) {
       const req = new Request(input, init), controller = new AbortController();
       const context = configured.get(provider)!;
       const { policy } = context, protocol = protocolOf(policy);
@@ -733,7 +735,7 @@ export async function createSessionTransport(options: PolicyOptions,
       const diagnostic = policy.diagnostics ? createDiagnosticLog(provider, protocol) : undefined;
       const { promise: response, resolve } = Promise.withResolvers<Response>();
       const client: Client = { deliver: resolve };
-      const task = handle(req, provider, context, client, controller, requestTimeout, diagnostic).catch((error) => {
+      const task = handle(req, provider, context, client, controller, requestTimeout, diagnostic, onUpstreamAttribution).catch((error) => {
         const { output, prefix } = client;
         if (!(error instanceof CompactionError)) diagnostic?.({ event: "request_failed", ...failureDetails(error, requestTimeout.signal) });
         if (output && (!prefix || requestTimeout.signal.aborted)) return output.abort(error).catch(() => {});

@@ -264,6 +264,48 @@ test("single-account usage refresh enforces page authorization and saved account
   assert.deepEqual(await response.json(), { windows: [] });
 });
 
+test("pool member overview refresh and checkin use independent saved credentials", async t => {
+  const { base, config, headers } = await fixture(t);
+  const seen: string[] = [];
+  const upstream = createServer((req, res) => {
+    const token = String(req.headers.authorization);
+    seen.push(token);
+    res.setHeader("content-type", "application/json");
+    if (token === "wallet-second") {
+      res.statusCode = 401;
+      return res.end(JSON.stringify({ message: "token expired", echoed: token }));
+    }
+    res.end(JSON.stringify({ data: { quota: 500000 } }));
+  });
+  const port = await listen(upstream);
+  t.after(() => close(upstream));
+  const initial = await (await config("get")).json();
+  const saved = await (await config("set", { revision: initial.revision, options: { providers: { manual: {
+    baseURL: "http://127.0.0.1:" + port + "/v1", models: { m: {} }, balance: "newapi", checkinCron: "0 0 31 2 *",
+    checkin: { type: "code", source: 'return { outcome: "done", credit: ctx.credential === "cred-first" ? 1 : 2 };' },
+    key: { id: "pool", keys: [{ key: "model-first", cred: "cred-first", balance_key: "wallet-first" },
+      { key: "model-second", cred: "cred-second", balance_key: "wallet-second" }] },
+  } } } })).json();
+  const post = (action: string, body: unknown) => fetch(base + "api/" + action, { method: "POST", headers, body: JSON.stringify(body) });
+  const body = { revision: saved.revision, providerId: "manual" };
+  const refresh = async (keyId: string) => (await post("usage/refresh", { ...body, keyId })).json();
+  assert.equal((await refresh("pool~0")).windows[0].balance, 1);
+  const failure = await refresh("pool~1");
+  assert.equal(failure.results[0].error.message, "token expired");
+  assert.equal(failure.results[0].error.responseContent, '{"message":"token expired","echoed":"[redacted]"}');
+  assert.equal((await post("usage/refresh", { ...body, keyId: "pool~2" })).status, 404);
+  for (const [keyId, credit] of [["pool~0", 1], ["pool~1", 2]]) {
+    const response = await post("checkin/run", { ...body, keyId });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { outcome: "done", credit });
+  }
+  const overview = await (await post("overview", {})).json();
+  assert.deepEqual(overview.accounts.map((account: any) => [account.keyId, account.checkin.result.credit, account.usage.windows[0]?.balance]),
+    [["pool~0", 1, 1], ["pool~1", 2, undefined]]);
+  assert.doesNotMatch(JSON.stringify(overview), /wallet-first|wallet-second|model-first|model-second|cred-first|cred-second/);
+  assert.deepEqual(seen.slice(0, 2), ["wallet-first", "wallet-second"]);
+});
+
 test("private config endpoints enforce page authorization, revision conflicts and saved Telegram bindings", async t => {
   const { base, api, config, headers } = await fixture(t);
   const initialResponse = await config("get");

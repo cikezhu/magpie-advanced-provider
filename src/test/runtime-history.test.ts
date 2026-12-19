@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { prepareRuntime } from "../lib/provider-runtime.ts";
+import { prepareRuntime, virtualPoolKeyId } from "../lib/provider-runtime.ts";
 
 test("provider runtime records successful and failed requests in SQLite across runtime restart", async t => {
   const directory = await mkdtemp(join(tmpdir(), "provider-runtime-history-"));
@@ -32,4 +32,41 @@ t.after(async () => { globalThis.fetch = previous; await rm(directory, { recursi
   const reopened = start();
   assert.deepEqual((await reopened.overview())[0].history, history);
   await reopened.retire();
+});
+
+test("pool fallback records one final attribution under the selected virtual key without storing secrets", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "provider-pool-history-"));
+  const previous = globalThis.fetch;
+  const seen: string[] = [];
+  globalThis.fetch = async (_url, init) => {
+    const key = new Headers(init?.headers).get("authorization")?.replace("Bearer ", "") ?? "";
+    seen.push(key);
+    return key === "secret-b" ? Response.json({ id: "ok", status: "completed", output: [] }) : new Response("no", { status: 401 });
+  };
+  const provider = { baseURL: "https://example.test/v1", stateDir: join(directory, "sessions"), balance: false, retry: { initialDelayMs: 0 },
+    key: { id: "team", keys: [{ key: "secret-a", cred: "cred-a" }, { key: "secret-b", cred: "cred-b" }] }, models: ["m"] };
+  const historyFile = join(directory, "history", "requests.sqlite");
+  const runtime = prepareRuntime({ providers: { pool: provider } }, { requestHistoryFile: historyFile });
+  t.after(async () => { globalThis.fetch = previous; await runtime.retire(); await rm(directory, { recursive: true, force: true }); });
+  const parentId = runtime.slots[0]!.accounts[0].keyId;
+  const response = await runtime.forward("pool", parentId, new Request(`http://127.0.0.1/internal/providers/pool/accounts/${parentId}/v1/responses`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "m", input: "test" }),
+  }));
+  assert.equal(response.status, 200);
+  await response.text();
+  const overview = await runtime.overview();
+  const first = overview.find((item) => item.keyId === virtualPoolKeyId(parentId, 0))!;
+  const second = overview.find((item) => item.keyId === virtualPoolKeyId(parentId, 1))!;
+  assert.equal(first.history.length, 0);
+  assert.equal(second.history[0].successCount, 1);
+  assert.equal(second.history[0].failureCount, 0);
+  assert.deepEqual(seen, ["secret-a", "secret-b"]);
+  assert.doesNotMatch(JSON.stringify(overview), /secret-a|secret-b|cred-a|cred-b/);
+  await runtime.retire();
+  const reordered = prepareRuntime({ providers: { pool: { ...provider, key: { ...provider.key, keys: [...provider.key.keys].reverse() } } } }, { requestHistoryFile: historyFile });
+  t.after(() => reordered.retire());
+  const after = await reordered.overview();
+  assert.deepEqual(after[0].history, second.history);
+  assert.deepEqual(after[1].history, []);
+  await reordered.retire();
 });

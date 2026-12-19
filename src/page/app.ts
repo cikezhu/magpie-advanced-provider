@@ -88,6 +88,16 @@
   function renderOverview() {
     const version = shell.renderVersion;
     const content = h("div", { class: "overview-content", role: "status", "aria-live": "polite" }, "正在读取账号状态…");
+    const detailDialog = h("dialog", { class: "overview-error-dialog", "aria-labelledby": "overview-error-title" });
+    const showErrorDetail = (error: PageObject) => {
+      const title = typeof error.message === "string" ? error.message : "余额查询失败";
+      const rawContent = error.responseContent;
+      const body = typeof rawContent === "string" && rawContent ? rawContent : "（上游没有返回响应内容）";
+      fill(detailDialog, h("div", { class: "overview-error-dialog-head" }, h("h3", { id: "overview-error-title" }, title),
+        h("button", { type: "button", class: "secondary small", onclick: () => detailDialog.close() }, "关闭")),
+        h("pre", { class: "overview-error-content" }, body));
+      if (!detailDialog.open) detailDialog.showModal();
+    };
     let refreshing = false;
     const refresh = async () => {
       if (refreshing) return;
@@ -129,8 +139,17 @@
           const chartLabel = `${chartPeriod}（每点30分钟）：成功 ${successes} 次，失败 ${failures} 次`;
           const checkin = isObj(account.checkin) ? account.checkin : {};
           const lastCheckin = isObj(checkin.result) ? `${["claimed", "done"].includes(checkin.result.outcome) ? "已签到" : checkin.result.outcome}${checkin.result.message ? `：${checkin.result.message}` : ""}` : checkin.eligible ? "尚未查询签到状态" : checkin.enabled ? "未配置签到凭据" : "未启用签到";
-          const usage = isObj(account.usage) && Array.isArray(account.usage.windows) ? account.usage.windows : [];
-          const balanceValues = h("div", { class: "overview-balance-values" }, usage.length ? usage.map((window: PageObject) => h("p", { class: "hint" }, `${window.name}: ${window.balance}`)) : h("p", { class: "hint" }, isObj(account.usage) && account.usage.error ? account.usage.error : "暂无余额数据"));
+          const renderBalance = (result: PageObject) => {
+            const windows = Array.isArray(result.windows) ? result.windows : [];
+            const errors = Array.isArray(result.results) ? result.results.filter((entry: unknown) => isObj(entry) && isObj(entry.error)).map((entry: PageObject) => entry.error) : [];
+            return [...windows.map((window: PageObject) => h("p", { class: "hint" }, `${window.name}: ${window.balance}`)),
+              ...errors.map((error: PageObject) => h("div", { class: "overview-balance-error" },
+                h("p", { class: "error-text" }, typeof error.message === "string" ? error.message : "余额查询失败"),
+                h("button", { type: "button", class: "link overview-error-expand", onclick: () => showErrorDetail(error) }, "展开详情"))),
+              !windows.length && !errors.length && result.error ? [h("p", { class: "error-text" }, result.error)] : [],
+              !windows.length && !errors.length && !result.error ? [h("p", { class: "hint" }, "暂无余额数据")] : []];
+          };
+          const balanceValues = h("div", { class: "overview-balance-values" }, renderBalance(isObj(account.usage) ? account.usage : {}));
           const refreshBalance = h("button", { type: "button", class: "icon-button", title: `刷新 ${account.accountName} 余额`, "aria-label": `刷新 ${account.accountName} 余额`, onclick: async (event: Event) => {
             const target = event.currentTarget as HTMLButtonElement;
             if (target.disabled) return;
@@ -139,8 +158,7 @@
               const response = await pageFetch("api/usage/refresh", { revision: shell.revision, providerId: account.providerId, keyId: account.keyId });
               const result = await response.json();
               if (!response.ok || !isObj(result)) throw new Error(isObj(result) && typeof result.error === "string" ? result.error : "余额刷新失败");
-              const windows = Array.isArray(result.windows) ? result.windows : [];
-              fill(balanceValues, windows.length ? windows.map((window: PageObject) => h("p", { class: "hint" }, `${window.name}: ${window.balance}`)) : h("p", { class: "hint" }, isObj(result) && result.error ? result.error : "暂无余额数据"));
+              fill(balanceValues, renderBalance(isObj(result) ? result : {}));
             } catch (error) { shell.showStatus(`余额刷新失败：${(error as Error).message}`, "error"); }
             finally { target.disabled = false; target.className = "icon-button"; }
           } }, "↻");
@@ -194,7 +212,7 @@
         rangeButtons.push(button);
         return button;
       }));
-    fill(main, h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "概览"), h("p", { class: "intro" }, "按账号查看请求数、余额与签到状态。请求统计按30分钟聚合并保存在本机 SQLite。")), ranges), content);
+    fill(main, h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "概览"), h("p", { class: "intro" }, "按账号查看请求数、余额与签到状态。请求统计按30分钟聚合并保存在本机 SQLite。")), ranges), content, detailDialog);
     void refresh();
     overviewTimer = setInterval(() => { void refresh(); }, 30_000);
   }

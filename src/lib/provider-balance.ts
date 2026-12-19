@@ -1,17 +1,23 @@
-import { accountHeaders, balanceStyle, providerBaseURLs, providerBalanceCredentials, type ProviderConfig } from "./provider-config.ts";
+import { accountHeaders, balanceStyle, providerBaseURLs, providerBalanceCredentials, providerCredentials, type ProviderConfig } from "./provider-config.ts";
 import { anyRouterHeaders } from "./anyrouter.ts";
 import type { JsonObject } from "./types.ts";
 
 export interface ProviderUsage {
   windows: { name: string; balance: number; aside: true }[];
   error?: string;
+  results?: { id: string; balance?: number; error?: { message: string; responseContent?: string } }[];
 }
 
 const TIMEOUT_MS = 8000;
 const KEY_CONCURRENCY = 4;
 
-class NewapiUserIdError extends Error {}
-class UpstreamBalanceError extends Error {}
+class UpstreamBalanceError extends Error {
+  readonly responseContent?: string;
+  constructor(message: string, responseContent?: string) {
+    super(message);
+    this.responseContent = responseContent;
+  }
+}
 
 function bodyError(body: unknown) {
   const value = body && typeof body === "object" ? body as JsonObject : undefined;
@@ -22,10 +28,25 @@ function bodyError(body: unknown) {
         : typeof value?.detail === "string" ? value.detail : undefined;
 }
 
-async function upstreamFailure(response: Response) {
+async function responseBody(response: Response) {
+  const content = await response.text();
   let body: unknown;
-  try { body = await response.json(); } catch {}
-  return bodyError(body)?.trim() || `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`;
+  try { body = JSON.parse(content); }
+  catch (error) {
+    const status = response.ok ? "" : `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""} · `;
+    throw new UpstreamBalanceError(`${status}响应 JSON 解析失败：${errorMessage(error)}`, content);
+  }
+  return { body: body as JsonObject, content };
+}
+
+function errorMessage(error: unknown) {
+  if (!(error instanceof Error)) return String(error);
+  const cause = error.cause as (Error & { code?: string }) | undefined;
+  return [error.message || error.name, cause?.code, cause?.message].filter(Boolean).join(" · ");
+}
+
+function httpFailure(response: Response, body: unknown, content: string) {
+  return new UpstreamBalanceError(bodyError(body)?.trim() || `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`, content);
 }
 
 function amount(value: unknown, allowNegative = false) {
@@ -36,8 +57,8 @@ function amount(value: unknown, allowNegative = false) {
 
 async function newapiBalance(base: string, headers: Headers, options: RequestInit) {
   const response = await fetch(new URL("api/user/self", base), { ...options, headers, redirect: "error" });
-  const body: JsonObject = await response.json().catch(() => ({}));
-  if (!response.ok && response.status !== 401) throw new UpstreamBalanceError(bodyError(body)?.trim() || `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`);
+  const { body, content } = await responseBody(response);
+  if (!response.ok && response.status !== 401) throw httpFailure(response, body, content);
   const userId = headers.get("new-api-user");
   const mismatchedUser = response.ok && userId && body?.data?.id !== undefined && String(body.data.id) !== userId;
   const rejectedUser = response.status === 401 && [
@@ -46,22 +67,25 @@ async function newapiBalance(base: string, headers: Headers, options: RequestIni
     "无权进行此操作，New-Api-User 与登录用户不匹配",
   ].includes(body?.message);
   if (mismatchedUser || rejectedUser) {
-    throw new NewapiUserIdError("余额暂不可用：请在 API key 的 balance_key JSON 字符串中的 user_id 配置与系统访问令牌所属账号一致的数字用户 ID");
+    const reason = rejectedUser ? body.message : "返回的用户 ID 与 New-Api-User 不匹配";
+    throw new UpstreamBalanceError(`${reason}。请在 API key 的 balance_key JSON 字符串中的 user_id 配置与系统访问令牌所属账号一致的数字用户 ID`, content);
   }
-  if (!response.ok) throw new UpstreamBalanceError(bodyError(body)?.trim() || `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`);
-  if (!body || body.error || body.success === false) throw new UpstreamBalanceError(bodyError(body)?.trim() || "NewAPI user/self 接口未返回有效额度数据");
+  if (!response.ok) throw httpFailure(response, body, content);
+  if (!body || body.error || body.success === false) throw new UpstreamBalanceError(bodyError(body)?.trim() || "NewAPI user/self 接口未返回有效额度数据", content);
   const quota = amount(body.data?.quota, true);
   if (quota !== undefined) return quota / 500000;
+  throw new UpstreamBalanceError("NewAPI 返回无效额度数据：quota 缺失或不是有限数值", content);
 }
 
 async function sub2apiBalance(base: string, headers: Headers, options: RequestInit) {
   const response = await fetch(new URL("usage", base), { ...options, headers, redirect: "error" });
-  if (!response.ok) throw new UpstreamBalanceError(await upstreamFailure(response));
-  const body: JsonObject = await response.json();
-  if (!body || body.error || body.success === false || body.isValid === false) throw new UpstreamBalanceError(bodyError(body)?.trim() || "上游返回无效余额数据");
+  const { body, content } = await responseBody(response);
+  if (!response.ok) throw httpFailure(response, body, content);
+  if (!body || body.error || body.success === false || body.isValid === false) throw new UpstreamBalanceError(bodyError(body)?.trim() || "上游返回无效余额数据", content);
   const balance = amount(body.remaining, true);
   // Sub2API subscriptions use -1 for unlimited, not a monetary balance.
-  if (body.subscription && balance !== undefined && balance < 0) return;
+  if (body.subscription && balance !== undefined && balance < 0) throw new UpstreamBalanceError("Sub2API 订阅为无限额度", content);
+  if (balance === undefined) throw new UpstreamBalanceError("上游返回无效额度数据：remaining 缺失或不是有限数值", content);
   return balance;
 }
 
@@ -74,24 +98,28 @@ async function billingBalance(base: string, headers: Headers, options: RequestIn
   const usageURL = new URL("dashboard/billing/usage", base);
   usageURL.searchParams.set("start_date", "1970-01-01");
   usageURL.searchParams.set("end_date", new Date(Date.now() + 86400000).toISOString().slice(0, 10));
-  const read = async (url: URL): Promise<JsonObject> => {
+  const read = async (url: URL) => {
     const response = await fetch(url, { ...options, headers, redirect: "error" });
-    if (!response.ok) throw new UpstreamBalanceError(await upstreamFailure(response));
-    return response.json();
+    const { body, content } = await responseBody(response);
+    if (!response.ok) throw httpFailure(response, body, content);
+    return { body, content };
   };
   // Settle both requests before releasing this worker's slot, even if one fails
   // early. Otherwise a slow sibling could accumulate across keys and roots.
   const [subscriptionResult, usageResult] = await Promise.allSettled([read(subscriptionURL), read(usageURL)]);
   if (subscriptionResult.status === "rejected") throw subscriptionResult.reason;
   if (usageResult.status === "rejected") throw usageResult.reason;
-  const subscription = subscriptionResult.value, usage = usageResult.value;
+  const { body: subscription, content: subscriptionContent } = subscriptionResult.value;
+  const { body: usage, content: usageContent } = usageResult.value;
+  const content = `Subscription:\n${subscriptionContent}\n\nUsage:\n${usageContent}`;
   if (!subscription || !usage || subscription.error || usage.error || subscription.success === false || usage.success === false) {
-    throw new UpstreamBalanceError(bodyError(subscription)?.trim() || bodyError(usage)?.trim() || "上游返回无效 billing 数据");
+    throw new UpstreamBalanceError(bodyError(subscription)?.trim() || bodyError(usage)?.trim() || "上游返回无效 billing 数据", content);
   }
   const limit = amount(subscription.hard_limit_usd), used = amount(usage.total_usage);
-  if (limit === undefined || used === undefined) throw new UpstreamBalanceError(bodyError(subscription)?.trim() || bodyError(usage)?.trim() || "上游返回无效 billing 数据");
+  if (limit === undefined || used === undefined) throw new UpstreamBalanceError(bodyError(subscription)?.trim() || bodyError(usage)?.trim() || "上游返回无效 billing 数据：额度字段缺失或不是有限数值", content);
   const balance = limit - used / 100;
   if (Number.isFinite(balance)) return balance;
+  throw new UpstreamBalanceError("billing 余额计算结果不是有限数值", content);
 }
 
 // Deliberately independent from the inference fallback queue. Query every
@@ -114,18 +142,23 @@ export async function providerUsage(config: ProviderConfig & { id: string }): Pr
   if (newapi) base.pathname = base.pathname.replace(/\/v1\/$/, "/");
   const roots = style === "openai" ? [...new Set([base.href, new URL("/", base).href])] : [base.href];
   const readBalance = newapi ? newapiBalance : style === "sub2api" ? sub2apiBalance : billingBalance;
-  const balances: number[] = [];
-  let next = 0, balanceError: string | undefined;
+  const results: NonNullable<ProviderUsage["results"]> = keys.map((_, index) => ({ id: `key-${index + 1}` }));
+  const inferenceCredentials = providerCredentials(config, config.id);
+  const secrets = [...new Set([...keys.flatMap(({ key, user_id }) => [key, user_id].filter((value): value is string => Boolean(value))),
+    ...inferenceCredentials, ...Object.values(config.headers ?? {})])].filter(Boolean).sort((a, b) => b.length - a.length);
+  const variants = [...new Set(secrets.flatMap(secret => [secret, JSON.stringify(secret).slice(1, -1)]))].sort((a, b) => b.length - a.length);
+  const pattern = new RegExp(variants.map(secret => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  const redact = (value: string) => value.replace(pattern, "[redacted]");
+  let next = 0;
   const worker = async () => {
-    while (next < keys.length && !signal.aborted) {
-      const { key, user_id } = keys[next++];
+    while (next < keys.length) {
+      const index = next++;
+      const { key, user_id } = keys[index];
       try {
-        const headers = style === "anyrouter" ? await anyRouterHeaders(options)
+        if (signal.aborted) throw signal.reason ?? new Error("余额查询超时：共享请求时限已到");
+        const headers = style === "anyrouter" ? await anyRouterHeaders(options, true)
           : newapi ? new Headers(config.headers) : accountHeaders(config.headers ?? {}, key, "chat");
-        if ("outcome" in headers) {
-          balanceError = headers.message;
-          continue;
-        }
+        if ("outcome" in headers) throw new UpstreamBalanceError(headers.message, headers.responseContent);
         if (newapi) {
           headers.delete("x-api-key"); headers.delete("api-key"); headers.delete("new-api-user");
           headers.set("authorization", key);
@@ -137,31 +170,34 @@ export async function providerUsage(config: ProviderConfig & { id: string }): Pr
           if (signal.aborted) break;
           try {
             const balance = await readBalance(root, headers, options);
-            if (balance !== undefined && !signal.aborted) {
-              balances.push(balance);
-              break;
-            }
+            if (balance !== undefined && !signal.aborted) { results[index] = { id: results[index].id, balance }; break; }
           } catch (error) { rootError = error; }
         }
-        if (rootError) throw rootError;
+        if (results[index].balance === undefined) throw rootError ?? new UpstreamBalanceError("查询未完成或上游没有提供有效额度数据");
       } catch (error) {
-        if (error instanceof NewapiUserIdError) balanceError = error.message;
-        else if (error instanceof UpstreamBalanceError) {
-          balanceError = error.message.split(key).join("[redacted]") || "余额查询失败";
-        }
+        const message = redact(errorMessage(error).replace(/https?:\/\/\S+/gi, "[redacted URL]")) || "余额查询失败";
+        const responseContent = error instanceof UpstreamBalanceError && error.responseContent !== undefined
+          ? redact(error.responseContent) : undefined;
+        results[index] = { id: results[index].id, error: { message, ...(responseContent === undefined ? {} : { responseContent }) } };
       }
     }
   };
   // One shared deadline covers running keys, queued keys and root fallback.
   await Promise.all(Array.from({ length: Math.min(KEY_CONCURRENCY, keys.length) }, worker));
+  const balances = results.flatMap(({ balance }) => balance === undefined ? [] : [balance]);
   const balance = balances.reduce((sum, value) => sum + value, 0);
-  if (!balances.length || !Number.isFinite(balance)) {
-    const reason = newapi ? `${style === "anyrouter" ? "AnyRouter" : "NewAPI"} user/self 接口未返回有效额度或查询失败`
-      : style === "sub2api" ? "Sub2API usage 接口未返回有限余额或查询失败" : "上游未提供兼容的 billing 接口或查询失败";
-    return { error: balanceError ?? `余额暂不可用：${reason}`, windows: [] };
+  const failures = results.filter((result) => result.error);
+  const partial = failures.length > 0;
+  if (!Number.isFinite(balance)) {
+    for (const result of results) if (result.balance !== undefined) {
+      result.error = { message: "额度汇总超出有限数值范围" }; delete result.balance;
+    }
+    return { error: "余额暂不可用：额度汇总超出有限数值范围", windows: [], results };
   }
-  const partial = balances.length < keys.length;
-  return { windows: [{ name: partial ? "余额（部分）" : "余额", balance, aside: true }],
-    ...(partial ? { error: `余额查询部分成功（${balances.length}/${keys.length}）` } : {}),
-  };
+  const reason = newapi ? `${style === "anyrouter" ? "AnyRouter" : "NewAPI"} user/self 接口未返回有效额度或查询失败`
+    : style === "sub2api" ? "Sub2API usage 接口未返回有限余额或查询失败" : "上游未提供兼容的 billing 接口或查询失败";
+  const error = partial ? balances.length ? `余额查询部分成功（${balances.length}/${keys.length}）`
+    : failures[0]?.error?.message ?? `余额暂不可用：${reason}` : undefined;
+  return { windows: balances.length ? [{ name: partial ? "余额（部分）" : "余额", balance, aside: true }] : [],
+    ...(error ? { error } : {}), results };
 }

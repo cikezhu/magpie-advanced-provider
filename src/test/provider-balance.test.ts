@@ -45,7 +45,7 @@ test("native usage is lazy and sums every normalized key with its own Bearer cre
     headers: { "x-custom": "billing-header", authorization: "Bearer stale-header", "x-api-key": "stale-header", "api-key": "stale-header" } };
   const hooks = await plugin(client, { providers: { billing: config } });
   assert.equal(requests, 0, "registration must not fetch balance");
-  assert.deepEqual(await hooks.auth.usage(authFor("pool")), windowFor(28.03));
+  assert.deepEqual((await hooks.auth.usage(authFor("pool"))).windows, windowFor(28.03).windows);
   assert.equal(requests, 4);
   assert.deepEqual(credentials.sort(), ["Bearer configured-key", "Bearer configured-key", "Bearer second-key", "Bearer second-key"]);
 });
@@ -62,8 +62,8 @@ test("separate API key accounts receive isolated balance windows", async (t) => 
   ] } } };
   const hooks = await plugin(client, options);
   assert.equal(hooks.auth.provider, "billing");
-  assert.deepEqual(await hooks.auth.usage(authFor("key-1")), windowFor(8));
-  assert.deepEqual(await hooks.auth.usage(authFor("key-2")), windowFor(15));
+  assert.deepEqual((await hooks.auth.usage(authFor("key-1"))).windows, windowFor(8).windows);
+  assert.deepEqual((await hooks.auth.usage(authFor("key-2"))).windows, windowFor(15).windows);
 });
 
 test("balance modes accept legacy booleans and return empty usage when disabled", async (t) => {
@@ -98,7 +98,7 @@ test("Sub2API mode lazily queries only usage on the first API base with each nor
     headers: { "x-custom": "retained", "x-api-key": "stale", "api-key": "stale" } };
   const hooks = await plugin(client, { providers: { billing: config } });
   assert.equal(requests.length, 0);
-  assert.deepEqual(await hooks.auth.usage(), windowFor(16.25));
+  assert.deepEqual((await hooks.auth.usage()).windows, windowFor(16.25).windows);
   assert.equal(requests.length, 2);
 });
 
@@ -127,7 +127,7 @@ test("NewAPI native usage reads system balance tokens without exposing inference
     headers: { "New-Api-User": "stale-user", "x-custom": "kept", Authorization: "stale", "x-api-key": "stale", "api-key": "stale" } };
   const hooks = await plugin(client, { providers: { billing: config } });
   assert.equal(calls.length, 0);
-  assert.deepEqual(await hooks.auth.usage(), windowFor(3.25));
+  assert.deepEqual((await hooks.auth.usage()).windows, windowFor(3.25).windows);
   assert.equal(calls.length, 2);
   assert.equal(config.key.keys[0].key, "model-a");
 });
@@ -144,8 +144,8 @@ test("NewAPI isolates API key alias account identities and preserves JSON string
     { key: "model-b", cred: "checkin-b", balance_key: JSON.stringify({ key: "shared-token", user_id: "073" }) }];
   const options = { providers: { billing: { ...config, balance: "newapi", apiKey } } };
   const first = await plugin(client, options);
-  assert.deepEqual(await first.auth.usage(authFor("key-1")), windowFor(1));
-  assert.deepEqual(await first.auth.usage(authFor("key-2")), windowFor(2));
+  assert.deepEqual((await first.auth.usage(authFor("key-1"))).windows, windowFor(1).windows);
+  assert.deepEqual((await first.auth.usage(authFor("key-2"))).windows, windowFor(2).windows);
   assert.deepEqual(calls, [["shared-token", "42"], ["shared-token", "73"]]);
   const accounts = providerAccounts(options.providers.billing, base.id);
   assert.deepEqual(accounts.map(({ config: account }) => account.accountBalanceKey), apiKey.map(({ balance_key }) => balance_key));
@@ -248,8 +248,8 @@ test("NewAPI pool account balance strings override binding identities in native 
     { id: "pool-b", balance_key: JSON.stringify({ key: "shared-token", user_id: 73 }), keys: ["model-c"] },
   ] } } };
   const first = await plugin(client, options);
-  assert.deepEqual(await first.auth.usage(authFor("pool-a")), windowFor(1));
-  assert.deepEqual(await first.auth.usage(authFor("pool-b")), windowFor(1));
+  assert.deepEqual((await first.auth.usage(authFor("pool-a"))).windows, windowFor(1).windows);
+  assert.deepEqual((await first.auth.usage(authFor("pool-b"))).windows, windowFor(1).windows);
   assert.deepEqual(calls, [["shared-token", "42"], ["shared-token", "73"]]);
 });
 
@@ -265,7 +265,7 @@ test("NewAPI keeps same-token pool identities isolated and deletes shared header
   const config = { ...base, balance: "newapi", headers: { "nEw-ApI-uSeR": "inherited-user" },
     key: { keys: values.map((balance_key, index) => ({ key: `model-${index}`, balance_key })) } };
   const hooks = await plugin(client, { providers: { billing: config } });
-  assert.deepEqual(await hooks.auth.usage(), windowFor(3));
+  assert.deepEqual((await hooks.auth.usage()).windows, windowFor(3).windows);
   assert.deepEqual(calls, [["shared-token", null], ["shared-token", "42"], ["shared-token", "73"]]);
   assert.equal(config.headers["nEw-ApI-uSeR"], "inherited-user");
 });
@@ -296,7 +296,7 @@ test("NewAPI preserves site deployment paths and converts only finite account qu
     expectedPath = path;
     for (const quota of [0, "0", 625000, "625000", -500000]) {
       body = { success: true, data: { quota, used_quota: 0 } };
-      assert.deepEqual(await providerUsage({ ...base, baseURL, balance: "newapi", key: { key: base.key, balance_key: "system-token" } }), windowFor(Number(quota) / 500000));
+      assert.deepEqual((await providerUsage({ ...base, baseURL, balance: "newapi", key: { key: base.key, balance_key: "system-token" } })).windows, windowFor(Number(quota) / 500000).windows);
     }
   }
   for (body of [null, {}, { quota: 500000 }, { data: { used_quota: 500000 } }, { data: { remain_quota: 500000 } },
@@ -304,7 +304,8 @@ test("NewAPI preserves site deployment paths and converts only finite account qu
     ...[null, "", " ", "NaN", "Infinity", true, {}, []].map((quota) => ({ data: { quota } }))]) {
     const result = await providerUsage({ ...base, baseURL: "https://billing.example/proxy", balance: "newapi", key: { key: base.key, balance_key: "system-token" } });
     assert.deepEqual(result.windows, []);
-    assert.match(result.error, /private-token|NewAPI/);
+    assert.doesNotMatch(JSON.stringify(result), /system-token/);
+    assert.ok(result.results[0].error.message);
     assert.doesNotMatch(JSON.stringify(result), /system-token/);
   }
 });
@@ -321,15 +322,19 @@ test("NewAPI HTTP, WAF and network errors yield partial balances without login o
   });
   for (mode of ["http", "waf", "network"]) {
     calls = 0;
-    assert.deepEqual(await providerUsage({ ...base, balance: "newapi", key: { keys: [
+    const partial = await providerUsage({ ...base, balance: "newapi", key: { keys: [
       { key: "model-a", balance_key: "good-token" }, { key: "model-b", balance_key: "private-token" },
-    ] } }), {
-      windows: [{ name: "余额（部分）", balance: 0, aside: true }], error: "余额查询部分成功（1/2）",
-    });
+    ] } });
+    assert.deepEqual(partial.windows, [{ name: "余额（部分）", balance: 0, aside: true }]);
+    assert.ok(partial.results[1].error.message);
+    assert.doesNotMatch(partial.results[1].error.message, /private-token/);
+    if (mode === "waf") assert.match(partial.results[1].error.responseContent, /redacted/);
+    assert.doesNotMatch(partial.results[1].error.responseContent ?? "", /private-token/);
     assert.equal(calls, 2);
     const result = await providerUsage({ ...base, balance: "newapi", key: { key: base.key, balance_key: "private-token" } });
     assert.deepEqual(result.windows, []);
-    assert.doesNotMatch(JSON.stringify(result), /private-token|html/);
+    assert.doesNotMatch(JSON.stringify(result), /private-token/);
+    if (mode === "waf") assert.match(result.results[0].error.responseContent, /redacted/);
   }
 });
 
@@ -347,9 +352,9 @@ test("NewAPI user ID rejections guide bound configuration without exposing upstr
   const hooks = await plugin(client, { providers: { billing: config } });
   for (message of ["无权进行此操作，未提供 New-Api-User", "无权进行此操作，New-Api-User 格式错误", "无权进行此操作，New-Api-User 与登录用户不匹配"]) {
     calls = 0;
-    assert.deepEqual(await hooks.auth.usage(), {
-      error: "余额暂不可用：请在 API key 的 balance_key JSON 字符串中的 user_id 配置与系统访问令牌所属账号一致的数字用户 ID", windows: [],
-    });
+    const rejection = await hooks.auth.usage();
+    assert.deepEqual(rejection.windows, []);
+    assert.match(rejection.results[0].error.message, /user_id/);
     assert.equal(calls, 1, "do not guess user IDs or probe other endpoints");
   }
   message = "private-token New-Api-User private-account";
@@ -358,16 +363,16 @@ test("NewAPI user ID rejections guide bound configuration without exposing upstr
   assert.match(result.error, /private-token/);
   assert.doesNotMatch(JSON.stringify(result), /system-token/);
   message = "无权进行此操作，未提供 New-Api-User";
-  assert.deepEqual(await providerUsage({ ...config, key: { keys: [
+  const partial = await providerUsage({ ...config, key: { keys: [
     { key: "model-a", balance_key: "system-token" }, { key: "model-b", balance_key: "good-token" },
-  ] } }), {
-    windows: [{ name: "余额（部分）", balance: 1.25, aside: true }], error: "余额查询部分成功（1/2）",
-  });
+  ] } });
+  assert.deepEqual(partial.windows, [{ name: "余额（部分）", balance: 1.25, aside: true }]);
+  assert.match(partial.results[0].error.message, /user_id/);
   const stale = await plugin(client, { providers: { billing: { ...config, headers: { "New-Api-User": "42" } } } });
   assert.match((await stale.auth.usage()).error, /API key 的 balance_key JSON 字符串中的 user_id/);
   const configured = await plugin(client, { providers: { billing: { ...config,
     key: { key: base.key, balance_key: JSON.stringify({ key: "system-token", user_id: 42 }) }, headers: { "New-Api-User": "wrong-user" } } } });
-  assert.deepEqual(await configured.auth.usage(), windowFor(1.25));
+  assert.deepEqual((await configured.auth.usage()).windows, windowFor(1.25).windows);
 });
 
 test("NewAPI token workers share the deadline and preserve completed balances", async (t) => {
@@ -387,9 +392,11 @@ test("NewAPI token workers share the deadline and preserve completed balances", 
     });
   });
   const balanceTokens = ["fast-token", ...Array.from({ length: 8 }, (_, i) => `stalled-${i}`)];
-  assert.deepEqual(await providerUsage({ ...base, balance: "newapi", key: { keys: balanceTokens.map((balance_key, index) => ({ key: `model-${index}`, balance_key })) } }), {
-    windows: [{ name: "余额（部分）", balance: 1, aside: true }], error: "余额查询部分成功（1/9）",
-  });
+  const result = await providerUsage({ ...base, balance: "newapi", key: { keys: balanceTokens.map((balance_key, index) => ({ key: `model-${index}`, balance_key })) } });
+  assert.deepEqual(result.windows, [{ name: "余额（部分）", balance: 1, aside: true }]);
+  assert.equal(result.error, "余额查询部分成功（1/9）");
+  assert.equal(result.results[0].balance, 1);
+  assert.ok(result.results.slice(1).every(({ error }) => /aborted|timeout/i.test(error?.message ?? "")));
   assert.equal(signals.size, 1);
   assert.equal(maximum, 4);
   assert.equal(active, 0);
@@ -399,7 +406,10 @@ test("NewAPI token workers share the deadline and preserve completed balances", 
  test("balance failures expose upstream messages without exposing credentials", async (t) => {
   mockFetch(t, async () => Response.json({ error: { message: "subscription expired" } }, { status: 403 }));
   const result = await providerUsage({ ...base, balance: "sub2api", key: { key: base.key, balance_key: "secret-token" } });
-  assert.deepEqual(result, { windows: [], error: "subscription expired" });
+  assert.deepEqual(result.windows, []);
+  assert.equal(result.results[0].id, "key-1");
+  assert.equal(result.results[0].error.message, "subscription expired");
+  assert.equal(result.results[0].error.responseContent, "{\"error\":{\"message\":\"subscription expired\"}}");
   assert.doesNotMatch(JSON.stringify(result), /secret-token/);
 });
 
@@ -408,7 +418,7 @@ test("NewAPI token workers share the deadline and preserve completed balances", 
     assert.match(url.pathname, /^\/v1\/dashboard\/billing\/(subscription|usage)$/);
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 20 } : { total_usage: 125 });
   });
-  assert.deepEqual(await providerUsage({ ...base, balance: "openai" }), windowFor(18.75));
+  assert.deepEqual((await providerUsage({ ...base, balance: "openai" })).windows, windowFor(18.75).windows);
 });
 
 test("balance_key takes precedence for balance queries without changing inference keys", async (t) => {
@@ -418,7 +428,7 @@ test("balance_key takes precedence for balance queries without changing inferenc
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 100 });
   });
   const config = { ...base, key: { key: base.key, balance_key: "balance-only-key" } };
-  assert.deepEqual(await providerUsage(config), windowFor(9));
+  assert.deepEqual((await providerUsage(config)).windows, windowFor(9).windows);
   assert.deepEqual(credentials, ["Bearer balance-only-key", "Bearer balance-only-key"]);
   assert.deepEqual(config.key, { key: "configured-key", balance_key: "balance-only-key" }, "balance queries must not mutate inference credentials");
 });
@@ -432,7 +442,7 @@ test("OpenAI and Sub2API read JSON credential keys without applying their user I
       : url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 100 });
   });
   for (const balance of ["openai", "sub2api"]) {
-    assert.deepEqual(await providerUsage({ ...base, balance, key: { key: base.key, balance_key: JSON.stringify({ key: " balance-only-key ", user_id: 42 }) } }), windowFor(9));
+    assert.deepEqual((await providerUsage({ ...base, balance, key: { key: base.key, balance_key: JSON.stringify({ key: " balance-only-key ", user_id: 42 }) } })).windows, windowFor(9).windows);
   }
   assert.deepEqual(calls, [["/v1/dashboard/billing/subscription", "Bearer balance-only-key"],
     ["/v1/dashboard/billing/usage", "Bearer balance-only-key"], ["/v1/usage", "Bearer balance-only-key"]]);
@@ -457,8 +467,8 @@ test("OpenAI and Sub2API fall back to API keys when balance_key is absent or bla
     { key: "plain" }, { key: "blank" }, { key: "pool-a" }, { key: "pool-override" }, { key: "pool-c" },
     { key: "pool-level" }, { key: "empty-pool-a" }, { key: "empty-pool-b" },
   ]);
-  assert.deepEqual(await providerUsage({ ...base, key: ["plain-a", "plain-b"] }), windowFor(20));
-  assert.deepEqual(await providerUsage({ ...base, balance: "sub2api", key: ["plain-a", "plain-b"] }), windowFor(10));
+  assert.deepEqual((await providerUsage({ ...base, key: ["plain-a", "plain-b"] })).windows, windowFor(20).windows);
+  assert.deepEqual((await providerUsage({ ...base, balance: "sub2api", key: ["plain-a", "plain-b"] })).windows, windowFor(10).windows);
   assert.deepEqual(credentials.map(([path, key]) => `${path} ${key}`).sort(), [
     "/v1/dashboard/billing/subscription Bearer plain-a", "/v1/dashboard/billing/subscription Bearer plain-b",
     "/v1/dashboard/billing/usage Bearer plain-a", "/v1/dashboard/billing/usage Bearer plain-b",
@@ -471,7 +481,7 @@ test("Sub2API uses remaining without cent conversion and rejects missing, invali
   mockFetch(t, async () => Response.json(body));
   for (const remaining of [0, "0", 12.5, "12.5", -2]) {
     body = { isValid: true, remaining };
-    assert.deepEqual(await providerUsage({ ...base, balance: "sub2api" }), windowFor(Number(remaining)));
+    assert.deepEqual((await providerUsage({ ...base, balance: "sub2api" })).windows, windowFor(Number(remaining)).windows);
   }
   for (body of [null, {}, { balance: 50 }, { quota: { remaining: 50 } }, { isValid: false, remaining: 50 },
     { error: "private-body", remaining: 50 }, { success: false, remaining: 50 },
@@ -496,9 +506,9 @@ test("Sub2API partial failures are safe and never probe billing or other roots",
   });
   for (mode of ["http", "json", "network"]) {
     requests = 0;
-    assert.deepEqual(await providerUsage({ ...base, balance: "sub2api", key: [base.key, "second-key"] }), {
-      windows: [{ name: "余额（部分）", balance: 0, aside: true }], error: "余额查询部分成功（1/2）",
-    });
+    const result = await providerUsage({ ...base, balance: "sub2api", key: [base.key, "second-key"] });
+    assert.deepEqual(result.windows, [{ name: "余额（部分）", balance: 0, aside: true }]);
+    assert.equal(result.results[1].error.responseContent, mode === "http" ? "[redacted] private" : mode === "json" ? "<html>[redacted] private</html>" : undefined);
     assert.equal(requests, 2);
   }
 });
@@ -520,9 +530,10 @@ test("Sub2API key workers share a bounded deadline and retain completed balances
       init.signal.addEventListener("abort", () => { clearTimeout(timer); active--; reject(init.signal.reason); }, { once: true });
     });
   });
-  assert.deepEqual(await providerUsage({ ...base, balance: "sub2api", key: [base.key, ...Array.from({ length: 8 }, (_, i) => `stalled-${i}`)] }), {
-    windows: [{ name: "余额（部分）", balance: 5, aside: true }], error: "余额查询部分成功（1/9）",
-  });
+  const result = await providerUsage({ ...base, balance: "sub2api", key: [base.key, ...Array.from({ length: 8 }, (_, i) => `stalled-${i}`)] });
+  assert.deepEqual(result.windows, [{ name: "余额（部分）", balance: 5, aside: true }]);
+  assert.equal(result.results[0].balance, 5);
+  assert.ok(result.results.slice(1).every(({ error }) => error?.message));
   assert.equal(signals.size, 1);
   assert.equal(maximum, 4);
   assert.equal(active, 0);
@@ -539,7 +550,7 @@ test("every key falls back independently to the same-origin root without backup 
     if (url.pathname.startsWith("/v1/") && key === "Bearer configured-key") return new Response("not supported", { status: 404 });
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 30 } : { total_usage: 1050 });
   });
-  assert.deepEqual(await providerUsage({ ...base, baseURL: [base.baseURL, "https://backup.example/v1"], key: [base.key, "second-key"] }), windowFor(39));
+  assert.deepEqual((await providerUsage({ ...base, baseURL: [base.baseURL, "https://backup.example/v1"], key: [base.key, "second-key"] })).windows, windowFor(39).windows);
   assert.equal(urls.length, 6);
   assert.equal(urls.filter(([url]) => new URL(url).pathname.startsWith("/dashboard/")).length, 2);
   assert.ok(urls.filter(([url]) => new URL(url).pathname.startsWith("/dashboard/")).every(([, key]) => key === "Bearer configured-key"));
@@ -548,9 +559,9 @@ test("every key falls back independently to the same-origin root without backup 
 test("zero and negative remaining balances are displayed rather than treated as unknown", async (t) => {
   let used = 100;
   mockFetch(t, async (url) => Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 1 } : { total_usage: used }));
-  assert.deepEqual(await providerUsage(base), windowFor(0));
+  assert.deepEqual((await providerUsage(base)).windows, windowFor(0).windows);
   used = 200;
-  assert.deepEqual(await providerUsage(base), windowFor(-1));
+  assert.deepEqual((await providerUsage(base)).windows, windowFor(-1).windows);
 });
 
 test("malformed amounts and error payloads never become a zero or NaN balance", async (t) => {
@@ -582,10 +593,11 @@ test("network, HTTP and non-JSON failures stay isolated and never expose secrets
     return new Response("<html>secret-key</html>");
   });
   for (mode of ["network", "http", "json"]) {
-    const result = await providerUsage(base);
+    const result = await providerUsage({ ...base, key: "secret-key" });
     assert.deepEqual(result.windows, []);
-    assert.doesNotMatch(JSON.stringify(result), /secret-key|secret\.example|<html>/);
-    assert.ok(result.error);
+    assert.doesNotMatch(JSON.stringify(result), /secret-key|secret\.example/);
+    assert.equal(!!result.results[0].error.responseContent?.includes("<html>"), mode === "json");
+    assert.ok(result.results[0].error.message);
   }
 });
 
@@ -610,7 +622,7 @@ test("one shared timeout aborts active keys and skips queued keys and roots with
   assert.equal(signals.size, 1, "all active keys share one deadline");
   assert.equal(seenKeys.size, 4, "queued keys must not start after the shared deadline");
   recovered = true;
-  assert.deepEqual(await providerUsage(config), windowFor(228));
+  assert.deepEqual((await providerUsage(config)).windows, windowFor(228).windows);
   assert.equal(signals.size, 2, "retry gets a fresh deadline");
   assert.equal(requests, 32);
 });
@@ -631,7 +643,7 @@ test("subscription and usage must come from the same billing root, and failed qu
   });
   assert.deepEqual((await providerUsage(base)).windows, [], "must not mix a limit from /v1 with usage from /");
   recovered = true;
-  assert.deepEqual(await providerUsage(base), windowFor(19));
+  assert.deepEqual((await providerUsage(base)).windows, windowFor(19).windows);
 });
 
 test("apiKey pools are normalized and deduplicated without guessing shared wallets", async (t) => {
@@ -641,7 +653,7 @@ test("apiKey pools are normalized and deduplicated without guessing shared walle
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 0 });
   });
   const { key: _key, ...config } = base;
-  assert.deepEqual(await providerUsage({ ...config, apiKey: [" wallet-a ", "wallet-b", "wallet-a"] }), windowFor(20));
+  assert.deepEqual((await providerUsage({ ...config, apiKey: [" wallet-a ", "wallet-b", "wallet-a"] })).windows, windowFor(20).windows);
   assert.deepEqual(seen.sort(), ["Bearer wallet-a", "Bearer wallet-a", "Bearer wallet-b", "Bearer wallet-b"]);
 });
 
@@ -654,28 +666,39 @@ test("partial pools include zero and negative balances and report only successfu
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 1 } : { total_usage: key === "Bearer negative-key" ? 200 : 100 });
   });
   const result = await providerUsage(config);
-  assert.deepEqual(result, { windows: [{ name: "余额（部分）", balance: -1, aside: true }], error: "余额查询部分成功（2/3）" });
+  assert.deepEqual(result.windows, [{ name: "余额（部分）", balance: -1, aside: true }]);
+  assert.equal(result.error, "余额查询部分成功（2/3）");
+  assert.deepEqual(result.results.map(({ id, balance }) => ({ id, balance })), [
+    { id: "key-1", balance: 0 }, { id: "key-2", balance: -1 }, { id: "key-3", balance: undefined },
+  ]);
+  assert.equal(result.results[2].error.message, "[redacted] [redacted URL]");
   assert.doesNotMatch(JSON.stringify(result), /zero-key|negative-key|failed-key|private\.example/);
   recovered = true;
-  assert.deepEqual(await providerUsage(config), windowFor(-1));
+  assert.deepEqual((await providerUsage(config)).windows, windowFor(-1).windows);
 });
 
-test("all failed keys return no balance window and no upstream error details", async (t) => {
+test("all failed keys retain sanitized per-key reasons and raw HTTP content", async (t) => {
   const keys = ["network-key", "http-key", "json-key", "invalid-key"];
   const seen = new Set();
   mockFetch(t, async (url, init) => {
     const key = init.headers.get("authorization").slice(7);
     seen.add(key);
-    if (key === "network-key") throw new Error("network-key https://private.example");
-    if (key === "http-key") return new Response("http-key secret", { status: 401 });
+    if (key === "network-key") throw new Error("network-key https://private.example connection reset");
+    if (key === "http-key") return new Response("{\"message\":\"http-key denied\"}", { status: 401 });
     if (key === "json-key") return new Response("<html>json-key secret</html>");
     return Response.json({ hard_limit_usd: "invalid-key secret", total_usage: Infinity });
   });
-  const result = await providerUsage({ ...base, key: keys });
+  const result = await providerUsage({ ...base, key: keys, headers: { "x-secret": "header-secret" } });
   assert.deepEqual(result.windows, []);
-  assert.ok(result.error);
+  assert.equal(result.results.length, 4);
+  assert.deepEqual(result.results.map(({ id }) => id), ["key-1", "key-2", "key-3", "key-4"]);
+  assert.match(result.results[0].error.message, /connection reset/);
+  assert.match(result.results[1].error.responseContent, /denied/);
+  assert.match(result.results[2].error.message, /JSON 解析失败/);
+  assert.match(result.results[3].error.message, /无效 billing 数据/);
   assert.deepEqual([...seen].sort(), [...keys].sort());
-  assert.doesNotMatch(JSON.stringify(result), /network-key|http-key|json-key|invalid-key|private\.example|secret|html/);
+  assert.doesNotMatch(JSON.stringify(result), /network-key|http-key|json-key|invalid-key|private\.example|header-secret/);
+  assert.match(result.results[2].error.responseContent, /html/);
 });
 
 test("a nonfinite aggregate never exposes an invalid balance or pretends to be partial", async (t) => {
@@ -704,7 +727,7 @@ test("large key pools run at most four keys concurrently and share one timeout s
     if (!active.get(key)) active.delete(key);
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 2 } : { total_usage: 100 });
   });
-  assert.deepEqual(await providerUsage({ ...base, key: keys }), windowFor(17));
+  assert.deepEqual((await providerUsage({ ...base, key: keys })).windows, windowFor(17).windows);
   assert.equal(maxKeys, 4);
   assert.equal(maxRequests, 8, "two billing requests per worker, with no unbounded fan-out");
   assert.equal(signals.size, 1);
@@ -746,9 +769,9 @@ test("a shared timeout preserves completed keys as an explicit partial aggregate
       init.signal.addEventListener("abort", () => { clearTimeout(timer); reject(init.signal.reason); }, { once: true });
     });
   });
-  assert.deepEqual(await providerUsage({ ...base, key: keys }), {
-    windows: [{ name: "余额（部分）", balance: 4, aside: true }], error: "余额查询部分成功（1/9）",
-  });
+  const result = await providerUsage({ ...base, key: keys });
+  assert.deepEqual(result.windows, [{ name: "余额（部分）", balance: 4, aside: true }]);
+  assert.ok(result.results.slice(1).every(({ error }) => error?.message));
   assert.equal(signals.size, 1);
   assert.equal(requests, 10, "queued keys share the same deadline instead of each waiting eight seconds");
 });
@@ -773,13 +796,19 @@ test("balance aggregation neither consults nor mutates the inference fallback qu
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 100 });
   });
   const expected = { windows: [{ name: "余额（部分）", balance: 9, aside: true }], error: "余额查询部分成功（1/2）" };
-  assert.deepEqual(await providerUsage(config), expected);
+  const first = await providerUsage(config);
+  assert.deepEqual(first.windows, expected.windows);
+  assert.equal(first.error, expected.error);
   assert.equal(billing.filter(([, key]) => key === "Bearer configured-key").length, 4);
   assert.equal(billing.filter(([, key]) => key === "Bearer second-key").length, 2);
   inference.length = 0;
   await router.fetch(`${base.baseURL}/chat/completions`, {}, infer);
   assert.deepEqual(inference, [["https://backup.example", "Bearer second-key"]]);
-  assert.deepEqual(await providerUsage(config), expected);
+  const secondUsage = await providerUsage(config);
+  assert.deepEqual(secondUsage.windows, expected.windows);
+  assert.equal(secondUsage.error, expected.error);
+  assert.equal(secondUsage.results[0].id, "key-1");
+  assert.equal(secondUsage.results[1].balance, 9);
   assert.deepEqual(config.key, [base.key, "second-key"]);
   assert.deepEqual(config.baseURL, [base.baseURL, "https://backup.example/v1"]);
 });
@@ -798,8 +827,8 @@ test("balance selection follows global, template and provider precedence in nati
   } };
   const first = await plugin(client, options), second = await Provider02(client, options), third = await Provider03(client, options);
   assert.deepEqual(await third.auth.usage(), { windows: [] });
-  assert.deepEqual(await first.auth.usage(), windowFor(7));
-  assert.deepEqual(await second.auth.usage(), windowFor(9));
+  assert.deepEqual((await first.auth.usage()).windows, windowFor(7).windows);
+  assert.deepEqual((await second.auth.usage()).windows, windowFor(9).windows);
   assert.deepEqual(requests, [["/v1/usage", "Bearer configured-key"],
     ["/v1/dashboard/billing/subscription", "Bearer second-key"], ["/v1/dashboard/billing/usage", "Bearer second-key"]]);
 });
@@ -814,7 +843,7 @@ test("balance queries send the merged global-template-provider headers", async (
     templates: { shared: { headers: { "x-layer": "template", "x-template": "template" } } },
     providers: { billing: { ...base, templates: ["shared"], headers: { "x-layer": "provider", "x-provider": "provider" } } } };
   const hooks = await plugin(client, options);
-  assert.deepEqual(await hooks.auth.usage(), windowFor(9));
+  assert.deepEqual((await hooks.auth.usage()).windows, windowFor(9).windows);
   assert.deepEqual(requests.map(([path]) => path), ["/v1/dashboard/billing/subscription", "/v1/dashboard/billing/usage"]);
   for (const [path, headers] of requests) {
     assert.equal(headers.get("x-global"), "global", path);
@@ -833,6 +862,6 @@ test("native usage remains isolated across provider slots", async (t) => {
   });
   const options = { providers: { first: { ...base, id: "first", key: { key: "configured-key", balance_key: "configured-key" } }, second: { ...base, id: "second", baseURL: "https://second.example/v1", key: { key: "second-key", balance_key: "second-key" } } } };
   const first = await plugin(client, options), second = await Provider02(client, options);
-  assert.deepEqual(await first.auth.usage(), windowFor(19));
-  assert.deepEqual(await second.auth.usage(), windowFor(49));
+  assert.deepEqual((await first.auth.usage()).windows, windowFor(19).windows);
+  assert.deepEqual((await second.auth.usage()).windows, windowFor(49).windows);
 });

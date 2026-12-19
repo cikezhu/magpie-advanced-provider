@@ -15,7 +15,7 @@ import { pageAssets as assets } from "./service-contract.ts";
 import { ensurePrivateDirectory } from "./private-files.ts";
 import { PrivateWriteError, SessionLocks, writePrivateFile } from "./session-store.ts";
 import { BODY_LIMIT, headersFrom } from "./session-http.ts";
-import { configurations, type ProviderOptions } from "./provider-runtime.ts";
+import { configurations, resolveVirtualPoolAccount, type ProviderOptions } from "./provider-runtime.ts";
 import { LoginError, TelegramLogins } from "./telegram/login.ts";
 import { hasCheckinCredential, providerAccounts } from "./provider-config.ts";
 
@@ -99,8 +99,9 @@ async function checkinRequest(req: IncomingMessage, res: ServerResponse, state: 
   if (!provider) return fail(res, 404, "供应商不存在");
   if (provider.enabled === false || !provider.checkin) return fail(res, 422, "供应商未启用签到");
   const account = providerAccounts(provider, providerId).find((entry) => entry.keyId === keyId);
-  if (!account) return fail(res, 404, "账号不存在");
-  if (!hasCheckinCredential(account.config)) return fail(res, 422, "此账号未配置签到凭据");
+  const checkinAccount = account ?? resolveVirtualPoolAccount(provider, providerId, keyId);
+  if (!checkinAccount) return fail(res, 404, "账号不存在");
+  if (!hasCheckinCredential(checkinAccount.config)) return fail(res, 422, "此账号未配置签到凭据");
   try { json(res, 200, await current.runtime.checkin(providerId, keyId)); }
   catch { fail(res, 502, "签到执行失败，请检查签到代码或上游服务"); }
 }
@@ -115,7 +116,7 @@ async function usageRequest(req: IncomingMessage, res: ServerResponse, state: Se
   if (revision !== current.revision) return fail(res, 409, "配置已被修改，请刷新页面后刷新余额");
   const provider = configurations(current.options).find((entry) => entry.id === providerId);
   if (!provider || provider.enabled === false) return fail(res, 404, "供应商不存在或未启用");
-  if (!providerAccounts(provider, providerId).some((entry) => entry.keyId === keyId)) return fail(res, 404, "账号不存在");
+  if (!providerAccounts(provider, providerId).some((entry) => entry.keyId === keyId) && !resolveVirtualPoolAccount(provider, providerId, keyId)) return fail(res, 404, "账号不存在");
   try { json(res, 200, await current.runtime.usage(providerId, keyId)); }
   catch { fail(res, 502, "余额查询失败，请检查上游服务"); }
 }

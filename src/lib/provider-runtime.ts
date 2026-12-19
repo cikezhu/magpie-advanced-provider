@@ -160,6 +160,29 @@ function telegramFor(config: ProviderConfig, registry?: TelegramAccounts): Teleg
   if (id && registry.accounts.includes(id)) return { id, apiId: registry.apiId, apiHash: registry.apiHash };
 }
 
+export const virtualPoolKeyId = (keyId: string, slot: number) => `${keyId}~${slot}`;
+export function parseVirtualPoolKeyId(value: string) {
+  const match = /^([a-z0-9][a-z0-9_-]*)~(0|[1-9][0-9]*)$/.exec(value);
+  return match ? { keyId: match[1], slot: Number(match[2]) } : undefined;
+}
+
+function poolMembers(account: ProviderAccount): ProviderAccount[] {
+  if (!Array.isArray(account.config.key)) return [];
+  return providerCredentials(account.config, account.config.id).map((key, slot) => {
+    const binding = account.config.credentialBindings.find(entry => entry.key === key)!;
+    const keyId = virtualPoolKeyId(account.keyId, slot);
+    return { ...account, keyId, config: { ...account.config, keyId, key, apiKey: undefined, credentialBindings: [binding],
+      name: `${account.config.name ?? account.keyId} · Key ${slot + 1}`, cred: binding.cred, accountBalanceKey: binding.balance_key } };
+  });
+}
+
+export function resolveVirtualPoolAccount(config: ProviderConfig, id: string, virtualId: string) {
+  const parsed = parseVirtualPoolKeyId(virtualId);
+  if (!parsed) return undefined;
+  const account = providerAccounts(config, id).find(entry => entry.keyId === parsed.keyId);
+  return account && poolMembers(account)[parsed.slot];
+}
+
 export class DiscoveryError extends Error {}
 
 export interface ProviderRuntime {
@@ -237,15 +260,20 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
     const expression = provider.config.checkinCron ?? checkinCron.defaultExpression;
     const providerResults = scheduledCheckinResults.get(provider.id) ?? new Map<string, CheckinResult>();
     scheduledCheckinResults.set(provider.id, providerResults);
-    for (const { account, settings } of provider.accounts) {
-      if (!hasCheckinCredential(account.config)) continue;
-      let matches = schedules.get(expression);
-      if (!matches) {
-        matches = checkinCron.compile(expression)!;
-        schedules.set(expression, matches);
+    for (const { account: parent, settings } of provider.accounts) {
+      // Existing explicit pool credentials retain their scheduled binding. Pools
+      // without one schedule each eligible member independently.
+      const scheduledAccounts = Array.isArray(parent.config.key) && !hasCheckinCredential(parent.config) ? poolMembers(parent) : [parent];
+      for (const account of scheduledAccounts) {
+        if (!hasCheckinCredential(account.config)) continue;
+        let matches = schedules.get(expression);
+        if (!matches) {
+          matches = checkinCron.compile(expression)!;
+          schedules.set(expression, matches);
+        }
+        jobs.push({ account, baseURL: settings.baseURL, matches, telegram: telegramFor(account.config, registry),
+          onResult: (result) => providerResults.set(account.keyId, result) });
       }
-      jobs.push({ account, baseURL: settings.baseURL, matches, telegram: telegramFor(account.config, registry),
-        onResult: (result) => providerResults.set(account.keyId, result) });
     }
   }
   const upstreams = new Map<string, UpstreamFallback>();
@@ -361,11 +389,17 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
       catch { if (!historyWarningShown) { historyWarningShown = true; console.warn("[advanced-provider] 请求历史写入失败"); } }
     };
     const checkinResults = scheduledCheckinResults;
+    const overviewAccounts = accounts.flatMap(({ account }) => Array.isArray(account.config.key) ? poolMembers(account) : [account]);
+    const overviewById = new Map(overviewAccounts.map(account => [account.keyId, account]));
+    const historyId = (account: ProviderAccount) => {
+      const pool = parseVirtualPoolKeyId(account.keyId);
+      return pool ? `${pool.keyId}~${createHash("sha256").update(String(account.config.key)).digest("hex")}` : account.keyId;
+    };
     const checkinFor = (account: ProviderAccount) => {
-      let handler = checkinHandlers.get(account.authKey);
+      let handler = checkinHandlers.get(account.keyId);
       if (!handler) {
         handler = createProviderCheckin(account.config, telegramFor(account.config, registry));
-        checkinHandlers.set(account.authKey, handler);
+        checkinHandlers.set(account.keyId, handler);
       }
       return handler;
     };
@@ -392,7 +426,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
       return pending;
     };
     function settingsFor(held: typeof first) { return held.settings; }
-    async function forwardRequest(held: typeof first, keyId: string, request: Request, forcedKey?: string) {
+    async function forwardRequest(held: typeof first, keyId: string, request: Request, forcedKey?: string, onKey?: (key: string) => void) {
         const { settings, account } = held;
         const url = new URL(request.url), target = new URL(settings.baseURL + "/");
         const prefix = "/internal/providers/" + id + "/accounts/" + keyId + "/v1/";
@@ -432,7 +466,45 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
         for (const name of [modelHeader, "x-service-token", "x-service-registration"]) headers.delete(name);
         const authenticated = accountHeaders(headers, forcedKey ?? providerCredentials(account.config, id)[0], settings.protocol);
         const init = { method: request.method, headers: authenticated, body: request.body, signal: request.signal, duplex: "half" };
-        return (await transportFor(held, forcedKey)).fetch(id, new Request(target, init));
+        return (await transportFor(held, forcedKey)).fetch(id, new Request(target, init), undefined, onKey);
+    }
+    async function forwardTracked(keyId: string, request: Request, forcedKey?: string) {
+      const held = byKeyId.get(keyId)!;
+      const account = held.account;
+      const pool = Array.isArray(account.config.key);
+      let selectedKey = forcedKey, recorded = false;
+      const record = async (ok: boolean) => {
+        if (recorded) return;
+        recorded = true;
+        const member = pool ? poolMembers(account).find(item => item.config.key === selectedKey) : account;
+        if (member) await recordSafely(historyId(member), ok);
+      };
+      try {
+        const response = await forwardRequest(held, keyId, request, forcedKey, pool ? key => { selectedKey = key; } : undefined);
+        if (!pool || !response.body) {
+          await record(response.ok);
+          return response;
+        }
+        // A compaction notice can send headers before the final inference has
+        // selected its key. Attribute the request when the body terminates.
+        const reader = response.body.getReader();
+        const body = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            try {
+              const chunk = await reader.read();
+              if (chunk.done) { await record(response.ok); controller.close(); }
+              else controller.enqueue(chunk.value);
+            } catch (error) { await record(false); controller.error(error); }
+          },
+          async cancel(reason) {
+            try { await reader.cancel(reason); } finally { await record(false); }
+          },
+        });
+        return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+      } catch (error) {
+        await record(false);
+        throw error;
+      }
     }
     return {
       descriptor,
@@ -443,9 +515,12 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
         const held = byKeyId.get(keyId)!;
         return publicModels(availableModels(await registeredModels(held, signal), held.account));
       },
-      usage(keyId: string) { return providerUsage(byKeyId.get(keyId)!.account.config); },
+      async usage(keyId: string) {
+        const account = overviewById.get(keyId) ?? byKeyId.get(keyId)!.account;
+        return providerUsage(account.config);
+      },
       async checkin(keyId: string, provider?: unknown): Promise<CheckinResult> {
-        const { account } = byKeyId.get(keyId)!;
+        const account = overviewById.get(keyId) ?? byKeyId.get(keyId)!.account;
         if (!account.config.checkin) return { outcome: "inactive", message: "此账号未启用签到" };
         if (!hasCheckinCredential(account.config)) return { outcome: "ineligible", message: "此账号未配置签到凭据" };
         const result = await checkinFor(account)(undefined, provider);
@@ -453,37 +528,19 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
         return result;
       },
       async overview() {
-        return Promise.all(accounts.map(async ({ account }) => ({
-          keyId: account.keyId, accountName: account.config.name ?? account.keyId,
-          history: await readHistory(account.keyId),
-          checkin: { enabled: !!account.config.checkin, eligible: !!account.config.checkin && hasCheckinCredential(account.config), ...(checkinResults.has(account.keyId) ? { result: checkinResults.get(account.keyId)! } : {}) },
-          usage: await providerUsage(account.config),
+        return Promise.all(overviewAccounts.map(async item => ({
+          keyId: item.keyId, accountName: item.config.name ?? item.keyId,
+          history: await readHistory(historyId(item)),
+          checkin: { enabled: !!item.config.checkin, eligible: !!item.config.checkin && hasCheckinCredential(item.config), ...(checkinResults.has(item.keyId) ? { result: checkinResults.get(item.keyId)! } : {}) },
+          usage: await providerUsage(item.config),
         })));
       },
       async rawModels(keyId: string, signal?: AbortSignal) {
         const held = byKeyId.get(keyId)!;
         return availableModels(await registeredModels(held, signal), held.account);
       },
-      async forward(keyId: string, request: Request) {
-        try {
-          const response = await forwardRequest(byKeyId.get(keyId)!, keyId, request);
-          await recordSafely(keyId, response.ok);
-          return response;
-        } catch (error) {
-          await recordSafely(keyId, false);
-          throw error;
-        }
-      },
-      async forwardWithKey(keyId: string, key: string, request: Request) {
-        try {
-          const response = await forwardRequest(byKeyId.get(keyId)!, keyId, request, key);
-          await recordSafely(keyId, response.ok);
-          return response;
-        } catch (error) {
-          await recordSafely(keyId, false);
-          throw error;
-        }
-      },
+      forward: (keyId, request) => forwardTracked(keyId, request),
+      forwardWithKey: (keyId, key, request) => forwardTracked(keyId, request, key),
     };
   }
 
