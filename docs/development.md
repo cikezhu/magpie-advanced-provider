@@ -95,11 +95,13 @@ npm run service -- --stop           # 停止当前用户服务
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true` |
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭 |
 | `retry` | 上游瞬时失败重试 |
+| `headers` | 固定上游请求头；全局 < 模板 < 供应商按名称覆盖 |
 | `diagnostics` | 默认关闭；输出请求结构与耗时，不记录正文或凭据 |
 
 - `responses` 与 `chat` 供应商可提供生图模型：将 `modalities.output` 设为 `["image"]`，再在 Magpie「设置 → 模型 → 生图模型」选择。
 - `enableWebSocket` 仅保留并校验旧字段；本机服务桥只提供 HTTP/SSE。
 - `retry` 字段：`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
+- `headers` 随推理、同供应商摘要、原生压缩、alpha 搜索、模型发现（`GET /models`）和余额查询发送；`global` < 模板 < 供应商按名称逐项覆盖，认证仍由 `key` 提供。
 
 ## 余额查询
 
@@ -114,6 +116,7 @@ npm run service -- --stop           # 停止当前用户服务
 - 旧配置 `true` 等同 `"openai"`，`false` 等同 `"none"`。
 - NewAPI / AnyRouter 必须填写 `balance_key`，不回退到模型 API key。
 - `balance_key` 中的 `user_id` 可省略；原先写在 `headers.New-Api-User` 的 ID 请移入 `user_id`。
+- 余额查询沿用该供应商合并后的固定请求头；`New-Api-User` 由 `balance_key.user_id` 提供，不读取 `headers` 中的同名请求头。
 - 余额查询只使用首个 `baseURL`，超时 8 秒。
 - 池账号配置池级 `balance_key` 时只查询一次；否则按池内凭据去重查询并求和，最多 4 个并发。
 - 池内部分成功时显示部分余额；全部失败时不显示余额。不同凭据可能指向同一钱包，请确保单位相同且额度可相加。

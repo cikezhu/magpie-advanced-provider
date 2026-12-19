@@ -804,6 +804,27 @@ test("balance selection follows global, template and provider precedence in nati
     ["/v1/dashboard/billing/subscription", "Bearer second-key"], ["/v1/dashboard/billing/usage", "Bearer second-key"]]);
 });
 
+test("balance queries send the merged global-template-provider headers", async (t) => {
+  const requests: [string, Headers][] = [];
+  mockFetch(t, async (url, init) => {
+    requests.push([url.pathname, init.headers]);
+    return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 100 });
+  });
+  const options = { global: { headers: { "x-layer": "global", "x-global": "global" } },
+    templates: { shared: { headers: { "x-layer": "template", "x-template": "template" } } },
+    providers: { billing: { ...base, templates: ["shared"], headers: { "x-layer": "provider", "x-provider": "provider" } } } };
+  const hooks = await plugin(client, options);
+  assert.deepEqual(await hooks.auth.usage(), windowFor(9));
+  assert.deepEqual(requests.map(([path]) => path), ["/v1/dashboard/billing/subscription", "/v1/dashboard/billing/usage"]);
+  for (const [path, headers] of requests) {
+    assert.equal(headers.get("x-global"), "global", path);
+    assert.equal(headers.get("x-template"), "template", path);
+    assert.equal(headers.get("x-provider"), "provider", path);
+    assert.equal(headers.get("x-layer"), "provider", path);
+    assert.equal(headers.get("authorization"), "Bearer configured-key", path);
+  }
+});
+
 test("native usage remains isolated across provider slots", async (t) => {
   mockFetch(t, async (url, init) => {
     const isSecond = url.host === "second.example";

@@ -32,7 +32,7 @@ function failure(response: PanelResponse): CheckinResult {
 // The web refresh token is supplied by this API key's cred binding; rotated
 // credentials are persisted privately before panel requests use them.
 export default definePanelPreset(async (ctx, session) => {
-  const bot = { username: "@chatuser_fl_bot", botId: "9024075701" };
+  const bot = { username: "@chatuserfl_bot", botId: "9024075701" };
   if (!ctx.telegram) return { outcome: "ineligible", message: "请为当前账号或密钥池选择已登录的 Telegram 账号（telegramAccount）" };
   const sent = await ctx.telegram.sendMessage(bot, "/checkin");
   const reply = await ctx.telegram.waitForReply(bot, sent.id);
@@ -40,12 +40,12 @@ export default definePanelPreset(async (ctx, session) => {
   if (!success) {
     if (/已(?:经)?签(?:过)?到|今天.*签到|already checked in/i.test(reply.text))
       return { outcome: "done", message: reply.text };
-    return { outcome: "failed", message: `未识别到 @chatuser_fl_bot 的签到结果：${reply.text}` };
+    return { outcome: "failed", message: `未识别到 @chatuserfl_bot 的签到结果：${reply.text}` };
   }
   const botCredit = Number(success[1]);
   const balance = Number(success[2]);
   if (!Number.isFinite(botCredit) || !Number.isFinite(balance))
-    return { outcome: "failed", message: "@chatuser_fl_bot 返回了无效的签到额度" };
+    return { outcome: "failed", message: "@chatuserfl_bot 返回了无效的签到额度" };
   const refreshToken = session.refreshToken;
   let accessToken = session.accessToken;
   let expiresAt = session.accessExpiresAt ?? NaN;

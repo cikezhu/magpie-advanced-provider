@@ -37,7 +37,7 @@ async function withMock(t: TestContext, config: Partial<typeof base>, respond: R
     async fetch(input, init) { return globalThis.fetch(input, init); },
     telegram: {
       async sendMessage(peer, text) {
-        assert.deepEqual(peer, { username: "@chatuser_fl_bot", botId: "9024075701" });
+        assert.deepEqual(peer, { username: "@chatuserfl_bot", botId: "9024075701" });
         assert.equal(text, "/checkin");
         return { id: 1, text, out: true, buttons: [] };
       },

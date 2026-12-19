@@ -993,6 +993,21 @@ test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON
   assert.equal(page.roots.save.disabled, true);
 });
 
+ test("概览刷新入口重新读取余额数据", async () => {
+  let calls = 0;
+  const page = await loadPage(wrap(base), { overviewPage: true, fetch(url: string) {
+    if (url === "api/overview") return Response.json({ accounts: [{ providerId: "main", providerName: "Main", keyId: "key-1", accountName: "账号一", checkin: { enabled: false, eligible: false }, usage: { windows: [{ name: "额度", balance: String(++calls) }] } }] });
+    throw new Error(`unexpected request: ${url}`);
+  } });
+  await nextTurn();
+  assert.equal(calls, 1);
+  assert.match(page.roots.main.textContent, /额度: 1/);
+  await page.byLabel("刷新概览与余额").fire("click");
+  await nextTurn();
+  assert.equal(calls, 2);
+  assert.match(page.roots.main.textContent, /额度: 2/);
+});
+
  test("概览不把未查询误报为未签到", async () => {
   const page = await loadPage(wrap(base), { overviewPage: true, fetch(url: string) {
     if (url === "api/overview") return Response.json({ accounts: [{ providerId: "main", providerName: "Main", keyId: "key-1", accountName: "账号一", checkin: { enabled: true, eligible: true }, usage: { windows: [] } }] });

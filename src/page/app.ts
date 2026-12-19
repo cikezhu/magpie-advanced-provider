@@ -87,7 +87,14 @@
   function renderOverview() {
     const version = shell.renderVersion;
     const content = h("div", { class: "overview-content", role: "status", "aria-live": "polite" }, "正在读取账号状态…");
+    let refreshing = false;
+    const refreshButton = h("button", { type: "button", class: "secondary small", onclick: () => { void refresh(); } }, "刷新余额");
+    refreshButton.setAttribute("aria-label", "刷新概览与余额");
     const refresh = async () => {
+      if (refreshing) return;
+      refreshing = true;
+      refreshButton.disabled = true;
+      refreshButton.textContent = "刷新中…";
       try {
         const response = await pageFetch("api/overview", {});
         const reply = await response.json();
@@ -128,9 +135,13 @@
         fill(content, cards.length ? h("div", { class: "overview-grid" }, cards) : h("div", { class: "card overview-empty" }, h("h3", {}, "还没有可监控的账号"), h("p", { class: "hint" }, "先添加并启用供应商账号；状态会在请求经过插件后自动记录。")));
       } catch (error) {
         if (shell.state.sel.kind === "overview" && shell.renderVersion === version) fill(content, h("p", { class: "error-text" }, `概览读取失败：${(error as Error).message}`));
+      } finally {
+        refreshing = false;
+        refreshButton.disabled = false;
+        refreshButton.textContent = "刷新余额";
       }
     };
-    fill(main, h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "概览"), h("p", { class: "intro" }, "按账号查看最近请求结果、余额与签到状态。请求状态被动采集，仅保留服务运行期间最近 48 次记录。"))), content);
+    fill(main, h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "概览"), h("p", { class: "intro" }, "按账号查看最近请求结果、余额与签到状态。请求状态被动采集，仅保留服务运行期间最近 48 次记录。")), refreshButton), content);
     void refresh();
     overviewTimer = setInterval(() => { void refresh(); }, 30_000);
   }

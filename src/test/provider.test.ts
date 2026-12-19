@@ -81,6 +81,52 @@ test("Agent headers pass through and configured headers override in global-templ
   assert.equal(requests[0].headers.get("x-layer"), "provider");
 });
 
+test("model discovery sends the merged global-template-provider headers", async (t) => {
+  const requests: { url: string; headers: Headers }[] = [], original = globalThis.fetch;
+  globalThis.fetch = async (url: URL | string | Request, init: MockInit) => {
+    const target = String(url);
+    requests.push({ url: target, headers: new Headers(init.headers) });
+    return target.endsWith("/models") ? Response.json({ data: [{ id: "model-a" }] }) : Response.json({});
+  };
+  t.after(() => { globalThis.fetch = original; });
+  const hooks = await plugin.server(client, { global: { headers: { "x-layer": "global", "x-global": "global" } },
+    templates: { base: { headers: { "x-layer": "template", "x-template": "template" } } },
+    providers: { test: { templates: ["base"], baseURL: inputs.baseURL, key: "configured-key",
+      headers: { "x-layer": "provider", "x-provider": "provider" } } } });
+  assert.deepEqual(Object.keys(await hooks.provider.models({})), ["model-a"]);
+  const upstream = requests.filter((request) => request.url.startsWith("https://a.example"));
+  assert.deepEqual(upstream.map((request) => request.url), ["https://a.example/v1/models"]);
+  for (const { url, headers } of upstream) {
+    assert.equal(headers.get("x-global"), "global", url);
+    assert.equal(headers.get("x-template"), "template", url);
+    assert.equal(headers.get("x-provider"), "provider", url);
+    assert.equal(headers.get("x-layer"), "provider", url);
+    assert.equal(headers.get("authorization"), "Bearer configured-key", url);
+  }
+});
+
+test("pool model discovery sends the merged headers with every key", async (t) => {
+  const requests: { url: string; headers: Headers }[] = [], original = globalThis.fetch;
+  globalThis.fetch = async (url: URL | string | Request, init: MockInit) => {
+    const target = String(url);
+    requests.push({ url: target, headers: new Headers(init.headers) });
+    return target.endsWith("/models") ? Response.json({ data: [{ id: "model-a" }] }) : Response.json({});
+  };
+  t.after(() => { globalThis.fetch = original; });
+  const hooks = await plugin.server(client, { global: { headers: { "x-global": "global" } },
+    templates: { base: { headers: { "x-template": "template" } } },
+    providers: { test: { templates: ["base"], baseURL: inputs.baseURL, key: { id: "pool", keys: ["key-a", "key-b"] },
+      headers: { "x-provider": "provider" } } } });
+  assert.deepEqual(Object.keys(await hooks.provider.models({})), ["model-a"]);
+  const upstream = requests.filter((request) => request.url.startsWith("https://a.example"));
+  assert.deepEqual(upstream.map((request) => request.headers.get("authorization")), ["Bearer key-a", "Bearer key-a", "Bearer key-b"]);
+  for (const { url, headers } of upstream) {
+    assert.equal(headers.get("x-global"), "global", url);
+    assert.equal(headers.get("x-template"), "template", url);
+    assert.equal(headers.get("x-provider"), "provider", url);
+  }
+});
+
 test("unconfigured installation registers no providers or login entry", async () => {
   for (const options of [undefined, {}, { providers: {} }]) {
     assert.deepEqual(await plugin.server({}, options), {});
