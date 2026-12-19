@@ -229,9 +229,12 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
   for (const config of configs) if (config.enabled !== false) resolveSummaryProvider(config.summary, config.id, summaryProviders);
   const jobs: ScheduledCheckin[] = [];
   const schedules = new Map<string, ScheduledCheckin["matches"]>();
+  const scheduledCheckinResults = new Map<string, Map<string, CheckinResult>>();
   for (const provider of prepared) {
     if (!provider || !provider.config.checkin) continue;
     const expression = provider.config.checkinCron ?? checkinCron.defaultExpression;
+    const providerResults = scheduledCheckinResults.get(provider.id) ?? new Map<string, CheckinResult>();
+    scheduledCheckinResults.set(provider.id, providerResults);
     for (const { account, settings } of provider.accounts) {
       if (!hasCheckinCredential(account.config)) continue;
       let matches = schedules.get(expression);
@@ -239,13 +242,14 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
         matches = checkinCron.compile(expression)!;
         schedules.set(expression, matches);
       }
-      jobs.push({ account, baseURL: settings.baseURL, matches, telegram: telegramFor(account.config, registry) });
+      jobs.push({ account, baseURL: settings.baseURL, matches, telegram: telegramFor(account.config, registry),
+        onResult: (result) => providerResults.set(account.keyId, result) });
     }
   }
   const upstreams = new Map<string, UpstreamFallback>();
   for (const entry of prepared) if (entry) upstreams.set(entry.id, entry.accounts[0].upstream);
   const providers = new Map<string, RuntimeProvider>();
-  const runtimeProviders = prepared.map((entry) => entry ? prepareProvider(entry) : null);
+  const runtimeProviders = prepared.map((entry) => entry ? prepareProvider(entry, scheduledCheckinResults.get(entry.id) ?? new Map()) : null);
   runtimeProviders.forEach((provider) => { if (provider) providers.set(provider.descriptor.id, provider); });
   let takeoverRouter: TakeoverRouter | undefined;
   let slots: (ProviderDescriptor | null)[] = runtimeProviders.map((provider) => provider?.descriptor ?? null);
@@ -286,7 +290,8 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
     slots = [router.descriptor];
   }
 
-  function prepareProvider({ config, id, accounts }: NonNullable<typeof prepared[number]>): RuntimeProvider {
+  function prepareProvider({ config, id, accounts }: NonNullable<typeof prepared[number]>,
+    scheduledCheckinResults: Map<string, CheckinResult>): RuntimeProvider {
     const first = accounts[0];
     const byKeyId = new Map(accounts.map((held) => [held.account.keyId, held]));
     const descriptor: ProviderDescriptor = {
@@ -333,7 +338,7 @@ export function prepareRuntime(options: ProviderOptions): ProviderRuntime {
     }
     const checkinHandlers = new Map<string, ProviderCheckin>();
     const history = new Map<string, { at: number; ok: boolean; status?: number }[]>();
-    const checkinResults = new Map<string, CheckinResult>();
+    const checkinResults = scheduledCheckinResults;
     const checkinFor = (account: ProviderAccount) => {
       let handler = checkinHandlers.get(account.authKey);
       if (!handler) {

@@ -103,12 +103,15 @@
         const accounts = reply.accounts.filter((item: unknown) => isObj(item) && typeof item.providerId === "string" && typeof item.keyId === "string");
         const cards = accounts.map((account: PageObject) => {
           const history = Array.isArray(account.history) ? account.history.filter((sample: unknown) => isObj(sample) && typeof sample.at === "number" && typeof sample.ok === "boolean").slice(-48) : [];
-          const dots = history.map((sample: PageObject, index: number) => {
-            const dot = h("span", { class: `health-dot ${sample.ok ? "ok" : "bad"}`, title: `${new Date(sample.at).toLocaleString()} ${sample.ok ? "成功" : "失败"}${sample.status ? ` HTTP ${sample.status}` : ""}` });
-            dot.style.left = `${history.length < 2 ? 50 : 3 + index * 94 / (history.length - 1)}%`;
-            dot.style.top = sample.ok ? "16px" : "54px";
-            return dot;
-          });
+          let successes = 0, failures = 0;
+          const successSeries: number[] = [], failureSeries: number[] = [];
+          for (const sample of history) {
+            if (sample.ok) successes++; else failures++;
+            successSeries.push(successes); failureSeries.push(failures);
+          }
+          const maxCount = Math.max(successes, failures, 1);
+          const points = (series: number[]) => series.map((count, index) => `${history.length < 2 ? 50 : index * 100 / (history.length - 1)},${58 - count * 50 / maxCount}`).join(" ");
+          const chartLabel = history.length ? `最近 ${history.length} 次请求：成功 ${successes} 次，失败 ${failures} 次` : "暂无请求记录";
           const checkin = isObj(account.checkin) ? account.checkin : {};
           const lastCheckin = isObj(checkin.result) ? `${["claimed", "done"].includes(checkin.result.outcome) ? "已签到" : checkin.result.outcome}${checkin.result.message ? `：${checkin.result.message}` : ""}` : checkin.eligible ? "尚未查询签到状态" : checkin.enabled ? "未配置签到凭据" : "未启用签到";
           const usage = isObj(account.usage) && Array.isArray(account.usage.windows) ? account.usage.windows : [];
@@ -123,12 +126,15 @@
             } catch (error) { target.disabled = !checkin.eligible; target.textContent = "立即签到"; shell.showStatus(`签到失败：${(error as Error).message}`, "error"); }
           } }, "立即签到");
           button.setAttribute("aria-label", `${account.accountName} 立即签到`);
-          const graph = h("div", { class: "health-chart", role: "img", "aria-label": history.length ? `最近 ${history.length} 次请求状态` : "暂无请求记录" },
-            h("span", { class: "health-guide success" }), h("span", { class: "health-guide failure" }),
-            dots.length ? dots : h("span", { class: "health-empty" }, "暂无请求记录"));
+          const graph = h("div", { class: "health-chart", role: "img", "aria-label": chartLabel });
+          if (history.length) {
+            graph.innerHTML = `<svg viewBox="0 0 100 64" preserveAspectRatio="none" aria-hidden="true"><polyline class="health-line success" points="${points(successSeries)}"/><polyline class="health-line failure" points="${points(failureSeries)}"/><circle class="health-point success" cx="${history.length < 2 ? 50 : 100}" cy="${58 - successes * 50 / maxCount}" r="2.2"/><circle class="health-point failure" cx="${history.length < 2 ? 50 : 100}" cy="${58 - failures * 50 / maxCount}" r="2.2"/></svg>`;
+          } else { graph.className += " empty"; graph.textContent = "暂无请求记录"; }
+          const legend = h("div", { class: "health-legend" },
+            h("span", { class: "success" }, `成功 ${successes}`), h("span", { class: "failure" }, `失败 ${failures}`));
           return h("article", { class: "overview-account" },
             h("div", { class: "overview-account-head" }, h("div", {}, h("h3", {}, account.accountName ?? account.keyId), h("p", { class: "hint" }, `${account.providerName ?? account.providerId} · ${account.keyId}`)), h("span", { class: `account-state${history.length ? history.at(-1).ok ? " good" : " failed" : " idle"}` }, history.length ? history.at(-1).ok ? "最近请求成功" : "最近请求失败" : "等待请求")),
-            graph,
+            graph, legend,
             h("div", { class: "overview-meta" }, h("div", { class: "overview-checkin" }, h("strong", {}, "签到状态"), h("p", { class: "hint" }, lastCheckin), button),
               h("div", { class: "overview-balance" }, h("strong", {}, "余额"), usage.length ? usage.map((window: PageObject) => h("p", { class: "hint" }, `${window.name}: ${window.balance}`)) : h("p", { class: "hint" }, isObj(account.usage) && account.usage.error ? account.usage.error : "暂无余额数据"))));
         });

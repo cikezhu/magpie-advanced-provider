@@ -3,18 +3,20 @@ import { createProviderCheckin } from "../provider-checkin.ts";
 import { providerStateDir, type ProviderAccount } from "../provider-config.ts";
 import { hash, SessionLocks, SessionStore } from "../session-store.ts";
 import type { TelegramBinding } from "../telegram/client.ts";
+import type { CheckinResult } from "./types.ts";
 
 export interface ScheduledCheckin {
   account: ProviderAccount;
   telegram?: TelegramBinding;
   baseURL: string;
   matches: (date: Date) => boolean;
+  onResult?: (result: CheckinResult) => void;
 }
 
 const prefix = "[magpie-advanced-provider] advanced-checkin";
 const minuteMs = 60_000;
 
-function prepare({ account, telegram, baseURL, matches }: ScheduledCheckin) {
+function prepare({ account, telegram, baseURL, matches, onResult }: ScheduledCheckin) {
   const { config, keyId } = account;
   const directory = join(providerStateDir(config), "checkin-schedule");
   const store = new SessionStore(directory), locks = new SessionLocks(directory);
@@ -35,9 +37,10 @@ function prepare({ account, telegram, baseURL, matches }: ScheduledCheckin) {
         if (expired()) return;
         await store.put("advanced-checkin", "attempt", id, { minute });
         if (expired()) return;
-        const { outcome } = await checkin();
-        if (outcome === "failed") console.warn(prefix, config.id, keyId, outcome);
-        else console.info(prefix, config.id, keyId, outcome);
+        const result = await checkin();
+        onResult?.(result);
+        if (result.outcome === "failed") console.warn(prefix, config.id, keyId, result.outcome);
+        else console.info(prefix, config.id, keyId, result.outcome);
       });
     } catch (error) {
       if (signal.aborted && error === signal.reason) return;

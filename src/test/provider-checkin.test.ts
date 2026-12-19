@@ -129,6 +129,25 @@ test("one activated runtime schedules all eligible accounts regardless of the re
   assert.deepEqual(requests, []);
 });
 
+test("Cron 签到结果写入概览缓存并按供应商隔离", async t => {
+  const { global } = await clockFixture(t);
+  const options = { global: { ...global, checkin: code('return { outcome: "done", message: "今天已签到" };') },
+    providers: { scheduled: { key: { key: "fixture", cred: "fixture-cred" } },
+      other: { checkin: code('return { outcome: "claimed", message: "积分已领取" };'), key: { key: "other", cred: "other-cred" } } } };
+  const runtime = activateRuntime(options);
+  t.after(() => retireRuntime(options));
+  const completed = Promise.withResolvers<void>();
+  let reports = 0;
+  t.mock.method(console, "info", () => { if (++reports === 2) completed.resolve(); });
+  t.mock.timers.tick(0);
+  await completed.promise;
+  const overview = await runtime.overview();
+  assert.deepEqual(overview.find(({ providerId }) => providerId === "scheduled")?.checkin.result,
+    { outcome: "done", message: "今天已签到" });
+  assert.deepEqual(overview.find(({ providerId }) => providerId === "other")?.checkin.result,
+    { outcome: "claimed", message: "积分已领取" });
+});
+
 test("an activated runtime schedules the pool's Telegram binding, not a member's credential", async t => {
   await telegramState(t);
   const { global, requests } = await clockFixture(t);
