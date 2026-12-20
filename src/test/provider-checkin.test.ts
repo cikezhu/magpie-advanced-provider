@@ -390,19 +390,90 @@ test("inline code awaits fetch with configured credentials, never host saved aut
   assert.equal(requests, 1, "no automatic per-key replay or backup attempts");
 });
 
-test("fetch helper combines request cancellation and adds no implicit auth", async (t) => {
-  mockFetch(t, async (req, init) => {
+test("fetch helper rejects cancelled requests before transport and adds no implicit auth", async (t) => {
+  let requests = 0;
+  mockFetch(t, async req => {
+    requests++;
     assert.equal(req.url, "https://public.example/checkin");
     assert.equal(req.headers.get("authorization"), null);
-    assert.equal(init.signal.aborted, true);
     return Response.json({});
   });
   const fn = createProviderCheckin({ ...base, checkin: code(`
     const abort = new AbortController(); abort.abort();
-    await ctx.fetch(new Request("https://public.example/checkin", { signal: abort.signal }));
+    try {
+      await ctx.fetch(new Request("https://public.example/checkin", { signal: abort.signal }));
+      return { outcome: "failed" };
+    } catch {}
+    await ctx.fetch("https://public.example/checkin");
     return { outcome: "done" };
   `) });
   assert.deepEqual(await fn(), { outcome: "done" });
+  assert.equal(requests, 1);
+});
+
+test("check-in fetch preserves binary Request bodies and native response readers", async t => {
+  const bytes = new Uint8Array([0, 255, 128, 10]);
+  mockFetch(t, async req => {
+    assert.deepEqual(new Uint8Array(await req.arrayBuffer()), bytes);
+    return new Response(bytes, { status: 201, headers: { "content-type": "application/octet-stream" } });
+  });
+  const result = await createProviderCheckin({ ...base, checkin: code(`
+    for (const fromRequest of [false, true]) {
+      const init = { method: "POST", body: new Uint8Array([0, 255, 128, 10]) };
+      const response = fromRequest
+        ? await ctx.fetch(new Request("https://public.example/binary", init))
+        : await ctx.fetch("https://public.example/binary", init);
+      if (!(response instanceof Response) || response.status !== 201 || response.bodyUsed) throw new Error("bad response");
+      if (response.url !== "https://public.example/binary") throw new Error("missing URL");
+      const blob = await response.clone().blob();
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (blob.type !== "application/octet-stream" || blob.size !== 4 || bytes.join() !== "0,255,128,10" || !response.bodyUsed) {
+        throw new Error("binary response changed");
+      }
+    }
+    return { outcome: "done" };
+  `) })();
+  assert.deepEqual(result, { outcome: "done" });
+});
+
+test("check-in fetch preserves multipart boundaries and binary form fields", async t => {
+  mockFetch(t, async req => {
+    const form = await req.formData();
+    assert.equal(form.get("account"), "panel-user");
+    const file = form.get("file") as File;
+    assert.equal(file.name, "payload.bin");
+    assert.deepEqual(new Uint8Array(await file.arrayBuffer()), new Uint8Array([0, 255, 128]));
+    return Response.json({ outcome: "done" });
+  });
+  const result = await createProviderCheckin({ ...base, checkin: code(`
+    const body = new FormData();
+    body.set("account", "panel-user");
+    body.set("file", new Blob([new Uint8Array([0, 255, 128])]), "payload.bin");
+    return await (await ctx.fetch("/upload", { method: "POST", body })).json();
+  `) })();
+  assert.deepEqual(result, { outcome: "done" });
+});
+
+test("wafer keeps same-origin check-in cookies separate between accounts and executions", async t => {
+  mockFetch(t, async req => {
+    const url = new URL(req.url);
+    if (url.pathname === "/session") {
+      assert.equal(req.headers.get("cookie"), null);
+      return new Response(null, { headers: { "set-cookie": "session=" + url.searchParams.get("account") + "; Path=/; Secure" } });
+    }
+    assert.equal(req.headers.get("cookie"), "session=" + url.searchParams.get("account"));
+    return new Response();
+  });
+  const checkin = code(`
+    await ctx.fetch("/session?account=" + ctx.credential);
+    await ctx.fetch("/daily?account=" + ctx.credential);
+    return { outcome: "done" };
+  `);
+  const a = createProviderCheckin({ ...base, cred: "account-a", checkin });
+  const b = createProviderCheckin({ ...base, cred: "account-b", checkin });
+  for (let round = 0; round < 2; round++) {
+    assert.deepEqual(await Promise.all([a(), b()]), [{ outcome: "done" }, { outcome: "done" }]);
+  }
 });
 
 test("local modules load lazily, support relative paths, and reuse their function", async (t) => {
@@ -546,15 +617,6 @@ test("concurrent checkin calls share one execution; later calls run again", asyn
   const c = fn(); assert.notEqual(c, a); await c;
 });
 
-test("check-in scripts receive a frozen solver API bound to the check-in context", async () => {
-  const result = await createProviderCheckin({ ...base, checkin: code(`
-    if (!ctx.solver || !Object.isFrozen(ctx.solver)) throw new Error("missing solver");
-    if (Object.keys(ctx.solver).sort().join() !== "cfClearance,turnstile") throw new Error("bad solver API");
-    if (typeof ctx.solver.turnstile !== "function" || typeof ctx.solver.cfClearance !== "function") throw new Error("bad solver methods");
-    return { outcome: "done" };
-  `) })();
-  assert.deepEqual(result, { outcome: "done" });
-});
 
 test("templates and providers isolate scripts, credentials and mutable context", async () => {
   const script = code('ctx.keys.push("mutated"); return { outcome: "done", message: ctx.id + ":" + ctx.keys.length };');

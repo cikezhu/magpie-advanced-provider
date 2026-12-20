@@ -1,11 +1,11 @@
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createClient, type WaferClient } from "wafer-ts";
 import { accountHeaders, protocolOf, providerBaseURLs, providerCredentials, type CheckinConfig, type ProviderConfig } from "./provider-config.ts";
 import { executePreset } from "./checkin/executor.ts";
 import { presets } from "./checkin/registry.ts";
 import type { CheckinPreset } from "./checkin/sdk.ts";
 import type { CheckinContext, CheckinResult } from "./checkin/types.ts";
-import { solverFor } from "./solver/index.ts";
 import { telegramFailure, withTelegram } from "./telegram/actions.ts";
 import type { TelegramBinding } from "./telegram/client.ts";
 import type { JsonObject } from "./types.ts";
@@ -60,6 +60,7 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
   const run = async (provider: unknown) => {
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
+    let wafer: WaferClient | undefined;
     try {
       const baseURLs = providerBaseURLs(config), keys = providerCredentials(config, config.id), protocol = protocolOf(config);
       const headers = accountHeaders(config.headers ?? {}, keys[0], protocol);
@@ -72,17 +73,36 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
       const execute = async () => {
         const action = await load();
         controller.signal.throwIfAborted();
-        const request: CheckinContext["fetch"] = (input, init) => {
-          const target = input instanceof Request ? input : new URL(String(input), baseURLs[0]);
-          const req = new Request(target, init);
-          return fetch(req, { signal: AbortSignal.any([controller.signal, req.signal]), redirect: "error",
+        const http = wafer = createClient({
+          transport: (input, init) => fetch(new Request(input, init), { ...init,
             ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
             ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
+          }),
+          timeout: checkin.timeoutMs ?? 15000,
+          solveChallenges: true,
+          retries: 0,
+        });
+        const request: CheckinContext["fetch"] = async (input, init) => {
+          const target = input instanceof Request ? input : new URL(String(input), baseURLs[0]);
+          const req = new Request(target, init);
+          const body = init?.body != null && !(init.body instanceof ReadableStream) && !(init.body instanceof FormData)
+            ? init.body : req.body ? await req.arrayBuffer() : undefined;
+          const result = await http.fetch(req.url, {
+            method: req.method,
+            headers: req.headers,
+            ...(body === undefined ? {} : { body }),
+            signal: AbortSignal.any([controller.signal, req.signal]),
+            redirect: "error",
           });
+          const response = new Response(result.body, {
+            status: result.status, statusText: result.statusText, headers: [...result.headers.entries()],
+          });
+          Object.defineProperty(response, "url", { value: result.url });
+          return response;
         };
         const context: CheckinContext = { id: config.id, baseURL: baseURLs[0].replace(/\/$/, ""), baseURLs, protocol,
           key: keys[0], keys, credential, refreshToken, headers, provider: provider === undefined ? undefined : structuredClone(provider),
-          signal: controller.signal, fetch: request, solver: solverFor(controller.signal) };
+          signal: controller.signal, fetch: request };
         const invoke = async (telegram?: CheckinContext["telegram"]) => {
           if (telegram) context.telegram = telegram;
           return typeof action === "function" ? action(context) : executePreset(action, config, context, secrets);
@@ -97,6 +117,7 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
     } finally {
       clearTimeout(timer);
       controller.abort();
+      await wafer?.close();
     }
   };
   return (_getAuth?: unknown, provider?: unknown) => {

@@ -334,7 +334,8 @@ export async function startService(directory: string, port: number, managed = fa
   const locks = new SessionLocks(directory);
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
   const acquired = Promise.withResolvers<Omit<StartedService, "closed">>();
-  const lockTask = locks.run("provider-service", AbortSignal.timeout(1000), async () => {
+  const lockTimeout = AbortSignal.timeout(1000);
+  const lockTask = locks.run("provider-service", lockTimeout, async () => {
     const logins = new TelegramLogins();
     const state = await createServiceState(directory, logins);
     const serviceToken = randomBytes(32).toString("base64url");
@@ -421,6 +422,9 @@ export async function startService(directory: string, port: number, managed = fa
   } catch (error) {
     release();
     await lockTask.catch(() => {});
+    if (error === lockTimeout.reason) {
+      throw new Error("服务已在运行或正在启动，请勿重复启动；如需重启，请先运行 pnpm run service -- --stop");
+    }
     throw error;
   }
 }

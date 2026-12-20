@@ -365,6 +365,17 @@ test("independent service publishes an editor and releases its listener and lock
   assert.notEqual(await pageToken(base), firstToken);
 });
 
+test("starting a second service reports the active service instead of a raw lock timeout", async t => {
+  const root = await mkdtemp(join(tmpdir(), "duplicate-page-service-"));
+  let service: StartedService | undefined;
+  t.after(async () => { await service?.close(); await rm(root, { recursive: true, force: true }); });
+  service = await startService(join(root, "private"), 0);
+  await assert.rejects(
+    startService(join(root, "private"), 0),
+    /服务已在运行或正在启动.*pnpm run service -- --stop/,
+  );
+});
+
 test("one active scan per binding and no removal during login", async (t) => {
   const started = Promise.withResolvers<void>();
   const pending = Promise.withResolvers<never>();

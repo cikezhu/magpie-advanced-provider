@@ -1,3 +1,4 @@
+import { createClient } from "wafer-ts";
 import { accountHeaders, balanceStyle, providerBaseURLs, providerBalanceCredentials, providerCredentials, type ProviderConfig } from "./provider-config.ts";
 import { anyRouterHeaders } from "./anyrouter.ts";
 import type { JsonObject } from "./types.ts";
@@ -10,6 +11,7 @@ export interface ProviderUsage {
 
 const TIMEOUT_MS = 8000;
 const KEY_CONCURRENCY = 4;
+type UpstreamRequestInit = RequestInit & { protocol?: string; tls?: { rejectUnauthorized: boolean } };
 
 class UpstreamBalanceError extends Error {
   readonly responseContent?: string;
@@ -28,7 +30,7 @@ function bodyError(body: unknown) {
         : typeof value?.detail === "string" ? value.detail : undefined;
 }
 
-async function responseBody(response: Response) {
+async function responseBody(response: Pick<Response, "ok" | "status" | "statusText" | "text">) {
   const content = await response.text();
   let body: unknown;
   try { body = JSON.parse(content); }
@@ -45,7 +47,7 @@ function errorMessage(error: unknown) {
   return [error.message || error.name, cause?.code, cause?.message].filter(Boolean).join(" · ");
 }
 
-function httpFailure(response: Response, body: unknown, content: string) {
+function httpFailure(response: Pick<Response, "status" | "statusText">, body: unknown, content: string) {
   return new UpstreamBalanceError(bodyError(body)?.trim() || `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`, content);
 }
 
@@ -55,8 +57,34 @@ function amount(value: unknown, allowNegative = false) {
   if (Number.isFinite(number) && (allowNegative || number >= 0)) return number;
 }
 
+async function waferFetch(url: URL, options: UpstreamRequestInit, headers?: Headers) {
+  const client = createClient({
+    transport: (input, init) => fetch(new URL(input), { ...init,
+      // The account batch owns the deadline across keys and root fallback.
+      signal: options.signal, cache: options.cache,
+      ...(options.protocol === undefined ? {} : { protocol: options.protocol }),
+      ...(options.tls === undefined ? {} : { tls: options.tls }),
+    }),
+    timeout: TIMEOUT_MS,
+    cookieJar: false,
+    solveChallenges: true,
+    retries: 0,
+  });
+  try {
+    return await client.fetch(url, {
+      method: options.method ?? "GET",
+      signal: options.signal,
+      redirect: options.redirect,
+      cache: options.cache,
+      headers: headers ?? options.headers,
+    });
+  } finally {
+    await client.close();
+  }
+}
+
 async function newapiBalance(base: string, headers: Headers, options: RequestInit) {
-  const response = await fetch(new URL("api/user/self", base), { ...options, headers, redirect: "error" });
+  const response = await waferFetch(new URL("api/user/self", base), { ...options, redirect: "error" }, headers);
   const { body, content } = await responseBody(response);
   if (!response.ok && response.status !== 401) throw httpFailure(response, body, content);
   const userId = headers.get("new-api-user");
@@ -78,7 +106,7 @@ async function newapiBalance(base: string, headers: Headers, options: RequestIni
 }
 
 async function sub2apiBalance(base: string, headers: Headers, options: RequestInit) {
-  const response = await fetch(new URL("usage", base), { ...options, headers, redirect: "error" });
+  const response = await waferFetch(new URL("usage", base), { ...options, redirect: "error" }, headers);
   const { body, content } = await responseBody(response);
   if (!response.ok) throw httpFailure(response, body, content);
   if (!body || body.error || body.success === false || body.isValid === false) throw new UpstreamBalanceError(bodyError(body)?.trim() || "上游返回无效余额数据", content);
@@ -99,7 +127,7 @@ async function billingBalance(base: string, headers: Headers, options: RequestIn
   usageURL.searchParams.set("start_date", "1970-01-01");
   usageURL.searchParams.set("end_date", new Date(Date.now() + 86400000).toISOString().slice(0, 10));
   const read = async (url: URL) => {
-    const response = await fetch(url, { ...options, headers, redirect: "error" });
+    const response = await waferFetch(url, { ...options, redirect: "error" }, headers);
     const { body, content } = await responseBody(response);
     if (!response.ok) throw httpFailure(response, body, content);
     return { body, content };

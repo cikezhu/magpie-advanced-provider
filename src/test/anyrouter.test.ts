@@ -13,17 +13,21 @@ const status = { turnstile_check: false, password_login_enabled: true, password_
 const ok = (data: unknown) => ({ success: true, data });
 const login = (id = 42) => ok({ access_token: `panel-${id}`, user: { id } });
 const state = (checked_in_today: unknown) => ok({ enabled: true, stats: { checked_in_today } });
-const challenge = `<script>var arg1 = '0123456789ABCD3F0123456789abcdef01234567';</script>`;
+const challenge = `<script>var arg1 = '0123456789ABCD3F0123456789abcdef01234567'; acw_sc__v2();</script>`;
 const cookie = "acw_sc__v2=02c7186598ab1a508a4f6064e4fa746323ab17c6";
 
 type PanelRequest = RequestInit & { headers: Headers; body?: string };
 
 function panel(t: TestContext, respond: (path: string, init: PanelRequest) => unknown, home = () => challenge) {
   const calls: (PanelRequest & { url: URL })[] = [];
-  t.mock.method(globalThis, "fetch", async (url: URL, init: PanelRequest) => {
-    calls.push({ url, ...init });
+  t.mock.method(globalThis, "fetch", async (input: URL | Request, init: PanelRequest) => {
+    const url = input instanceof Request ? new URL(input.url) : input;
+    const request = input instanceof Request
+      ? { ...init, method: input.method, headers: input.headers, body: input.body ? await input.text() : undefined }
+      : init;
+    calls.push({ url, ...request });
     if (url.pathname === "/") return new Response(home(), { headers: { "content-type": "text/html" } });
-    const reply = await respond(url.pathname, init);
+    const reply = await respond(url.pathname, request);
     return reply instanceof Response ? reply : Response.json(reply);
   });
   return calls;
@@ -190,6 +194,5 @@ test("AnyRouter cancels pending HTTP requests at the configured deadline", async
   assert.equal(result.outcome, "failed");
   assert.match(result.message, /超时/);
   assert.equal(calls.length, 2);
-  assert.equal(calls[0].signal, calls[1].signal);
-  assert.equal(calls[1].signal.aborted, true);
+  assert.ok(calls.every(({ signal }) => signal.aborted));
 });

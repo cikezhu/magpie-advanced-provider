@@ -22,7 +22,6 @@ async function setup(t: TestContext) {
       id: config.id, baseURL, baseURLs: [baseURL], protocol: "responses", key: "key", keys: ["key"],
       headers: new Headers({ authorization: "Bearer key", cookie: "private" }), credential: " seed ", refreshToken: "ignored",
       provider: undefined, signal: new AbortController().signal,
-      solver: { turnstile: async () => { throw new Error("unused"); }, cfClearance: async () => { throw new Error("unused"); } },
       telegram: {
         async sendMessage(peer, command) {
           history.push([peer, command]);

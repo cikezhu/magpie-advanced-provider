@@ -9,10 +9,7 @@ export default async function checkin(ctx) {
   // if (!response.ok) return { outcome: "failed", message: "站点签到请求失败" };
   // const body = await response.json();
   // 按站点返回字段判断 claimed / done / inactive / ineligible / captcha / failed。
-  // cfsolve 纯请求求解（无需浏览器或独立服务；将 checkin.timeoutMs 设为大于求解耗时，例如 60000）：
-  // const { token, method } = await ctx.solver.turnstile({ url: "https://example.com/login", sitekey: "0x4AAAAAAA" });
-  // const bundle = await ctx.solver.cfClearance({ url: "https://protected.example/" });
-  // const cookie = bundle.cookie;
+  // ctx.fetch 使用 wafer-ts 处理支持的 WAF 挑战；有挑战的网站可在运行环境安装并配置 patchright。
   // 不要原样返回上游错误正文或打印密钥、cookie 等敏感信息。
   return { outcome: "inactive", message: "请按站点实际接口实现签到" };
 }

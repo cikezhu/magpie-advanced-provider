@@ -5,7 +5,7 @@ import { definePreset, type PresetContext, type CheckinResult, type JsonObject }
 const ORIGIN = "https://anyrouter.top";
 const fail = (message: string, outcome: CheckinResult["outcome"] = "failed"): CheckinResult => ({ outcome, message: `AnyRouter：${message}` });
 
-async function run({ credential, http1Only, signal }: PresetContext): Promise<CheckinResult> {
+async function run({ credential, http1Only, signal, fetch: fetchRequest }: PresetContext): Promise<CheckinResult> {
   const account = accountCredential(credential);
   if (!account) return fail("请填写用户名和登录口令", "ineligible");
   const verification = fail("站点要求额外验证", "captcha");
@@ -16,7 +16,7 @@ async function run({ credential, http1Only, signal }: PresetContext): Promise<Ch
     signal.throwIfAborted();
     const outgoing = new Headers(headers);
     if (body) outgoing.set("content-type", "application/json");
-    const response = await fetch(new URL(path, ORIGIN), {
+    const response = await fetchRequest(new URL(path, ORIGIN), {
       ...options, method, headers: outgoing, body: JSON.stringify(body),
     });
     const html = response.headers.get("content-type")?.toLowerCase().includes("text/html");

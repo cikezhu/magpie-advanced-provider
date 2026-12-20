@@ -1,3 +1,5 @@
+import { createClient } from "wafer-ts";
+
 const ORIGIN = "https://anyrouter.top";
 const USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const ACW_KEY = "3000176000856006061501533003690027800375";
@@ -18,18 +20,29 @@ function signedCookie(html: string) {
 
 export async function anyRouterHeaders(options: RequestInit, includeResponse = false): Promise<Headers | Failure> {
   options.signal?.throwIfAborted();
-  const home = await fetch(new URL("/", ORIGIN), {
-    ...options, method: "GET", redirect: "error", cache: "no-store", headers: new Headers({
-      "user-agent": USER_AGENT,
-      accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      "accept-language": "en-US,en;q=0.9",
-    }),
+  const client = createClient({
+    transport: (input, init) => fetch(new URL(input), { ...options, ...init, signal: options.signal, cache: "no-store" }),
+    // Inspect the original homepage before the site's credential gate; its cookie
+    // is explicitly forwarded below instead of replaying and hiding the challenge.
+    solveChallenges: false,
+    retries: 0,
   });
-  const content = await home.text();
-  const cookie = signedCookie(content);
-  if (!cookie) {
-    const result = home.ok || home.status === 403 ? fail("站点要求额外验证", "captcha") : fail(`读取站点首页失败（HTTP ${home.status}）`);
-    return includeResponse ? { ...result, responseContent: content } : result;
+  try {
+    const home = await client.fetch(ORIGIN, {
+      signal: options.signal, method: "GET", redirect: "error", headers: {
+        "user-agent": USER_AGENT,
+        accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "accept-language": "en-US,en;q=0.9",
+      },
+    });
+    const content = await home.text();
+    const cookie = signedCookie(content);
+    if (!cookie) {
+      const result = home.ok || home.status === 403 ? fail("站点要求额外验证", "captcha") : fail(`读取站点首页失败（HTTP ${home.status}）`);
+      return includeResponse ? { ...result, responseContent: content } : result;
+    }
+    return new Headers({ accept: "application/json", "user-agent": USER_AGENT, origin: ORIGIN, referer: `${ORIGIN}/`, cookie });
+  } finally {
+    await client.close();
   }
-  return new Headers({ accept: "application/json", "user-agent": USER_AGENT, origin: ORIGIN, referer: `${ORIGIN}/`, cookie });
 }

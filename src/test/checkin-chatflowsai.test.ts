@@ -33,7 +33,6 @@ async function withMock(t: TestContext, config: Partial<typeof base>, respond: R
   const context: CheckinContext = { id: base.id, baseURL: base.baseURL, baseURLs: [base.baseURL], protocol: "responses",
     key: base.key, keys: [base.key], credential: config.cred ?? base.cred, refreshToken: config.cred ?? base.cred,
     headers: new Headers(), provider: undefined, signal: new AbortController().signal,
-    solver: { turnstile: async () => { throw new Error("unused"); }, cfClearance: async () => { throw new Error("unused"); } },
     async fetch(input, init) { return globalThis.fetch(input, init); },
     telegram: {
       async sendMessage(peer, text) {

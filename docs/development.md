@@ -201,7 +201,7 @@ npm run service -- --stop           # 停止当前用户服务
 
 ## 签到实现
 
-签到配置、自定义代码、Telegram 账号与 Cloudflare 求解器见[自定义签到](checkin.md)。求解器位于 `src/lib/solver/`，按需从 [cfsolve releases](https://github.com/originalFactor/cfsolve/releases/latest) 下载并缓存命令行工具，以纯请求与算法求解 Turnstile / `cf_clearance`；环境变量见签到文档。
+签到配置、自定义代码、Telegram 账号与 HTTP 请求处理见[自定义签到](checkin.md)。签到与余额请求通过 `wafer-ts` 使用宿主 `fetch`，处理支持的挑战并隔离 Cookie 会话；推理和模型发现请求沿用原有传输。Cloudflare 浏览器求解需要可选依赖 `patchright` 和 Chromium。
 
 ### 签到预设安装
 

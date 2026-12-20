@@ -191,6 +191,9 @@ importers:
       teleproto:
         specifier: 1.237.0
         version: 1.237.0
+      wafer-ts:
+        specifier: ^0.1.0
+        version: 0.1.0
     devDependencies:
       '@types/node':
         specifier: ^22.20.8
@@ -403,6 +406,21 @@ packages:
   undici-types@6.21.0:
     resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
 
+  wafer-ts@0.1.0:
+    resolution: {integrity: sha512-gRCGFrSKBDFukI1g2suZFfcC4phtHfmVxDybkUByeWGwvZAbbd8b2kaJHoRjTYY7vbFsYitkBdROlPe6LsyuHg==}
+    engines: {node: '>=18'}
+    peerDependencies:
+      impit: '>=0.13.0 <1'
+      node-wreq: '>=3.0.0 <5'
+      patchright: '>=1.59.1 <2'
+    peerDependenciesMeta:
+      impit:
+        optional: true
+      node-wreq:
+        optional: true
+      patchright:
+        optional: true
+
   which-module@2.0.1:
     resolution: {integrity: sha512-iBdZ57RDvnOR9AGBhML2vFZf7h8vmBjhoaZqODJBFWHVtKkDmKuHai3cx5PgVMrX5YDNp27AofYbAwctSS+vhQ==}
 
@@ -587,6 +605,8 @@ snapshots:
   typescript@5.9.3: {}
 
   undici-types@6.21.0: {}
+
+  wafer-ts@0.1.0: {}
 
   which-module@2.0.1: {}
 
