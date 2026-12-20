@@ -307,7 +307,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
         }),
       };
     });
-    takeoverRouter = new TakeoverRouter({ config: takeoverConfig, providers: views, stateDir: takeoverStateDir() });
+    takeoverRouter = new TakeoverRouter({ config: takeoverConfig, providers: views, stateDir: takeoverStateDir(), failureSink: requestHistory });
     const router = takeoverRouter;
     providers.set(TAKEOVER_PROVIDER_ID, {
       descriptor: router.descriptor,

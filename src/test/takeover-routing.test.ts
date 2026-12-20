@@ -146,10 +146,10 @@ test("流式响应在终态成功后提交会话和 key 绑定", async (t) => {
 });
 
 test("previous_response_id 使用公开会话历史而不依赖上游响应 ID", async (t) => {
-  const bodies: any[] = [];
+  const bodies: { url: string; body: Record<string, unknown> }[] = [];
   await withMock(t, async (_input, init) => {
     const body = JSON.parse(String(init?.body));
-    bodies.push(body);
+    bodies.push({ url: String(_input), body });
     return Response.json({ id: `upstream-${bodies.length}`, object: "response", status: "completed",
       output: [{ type: "message", content: [{ type: "output_text", text: `reply-${bodies.length}` }] }], usage: { input_tokens: 1, output_tokens: 1 } });
   });
@@ -160,7 +160,8 @@ test("previous_response_id 使用公开会话历史而不依赖上游响应 ID",
   const second: any = await (await send({ model: "coder", input: "second", previous_response_id: first.id, stream: false })).json();
   assert.equal(second.output[0].content[0].text, "reply-2");
   assert.equal(bodies.length, 2);
-  assert.deepEqual(bodies[1].input.map((item: any) => typeof item === "string" ? item : item.role === "user" ? item.content[0].text : item.content?.[0]?.text),
+  assert.deepEqual((bodies[1].body.input as Record<string, unknown>[]).map((item) => typeof item === "string" ? item : item.role === "user"
+    ? (item.content as Record<string, unknown>[])[0].text : (item.content as Record<string, unknown>[])?.[0]?.text),
     ["first", "reply-1", "second"]);
   await retireRuntime(runtimeOptions);
 });
@@ -174,7 +175,7 @@ test("接管配置校验拒绝非 global 位置、保留 ID 和非法元数据",
   assert.doesNotThrow(() => prepareRuntime({ global: { takeoverRouting: { enabled: false } }, providers: { "advanced-provider": { baseURL: "https://a.example/v1", key: "k", models: ["m"] } } }));
 });
 
-test("任一候选返回 2xx 后不再切换，即使流内随后报错", async (t) => {
+test("流内 mid-response 失败且未配置 retry 时返回最后错误详情", async (t) => {
   const calls: string[] = [];
   await withMock(t, async (input) => {
     const url = String(input);
@@ -192,15 +193,190 @@ test("任一候选返回 2xx 后不再切换，即使流内随后报错", async 
   } });
   const { loader } = await host(runtimeOptions);
   const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "coder", input: "hi", stream: true }) });
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 502);
   const text = await response.text();
-  assert.match(text, /partial/);
-  assert.deepEqual(calls, ["https://a.example/v1/responses"]);
+  assert.match(text, /stream broke/);
+  assert.doesNotMatch(text, /partial/);
+  assert.deepEqual(calls, ["https://a.example/v1/responses", "https://b.example/v1/responses"]);
   await retireRuntime(runtimeOptions);
 });
 
+test("流式 mid-response 失败后携带已生成的 assistant 输入重试并只输出完整流", async (t) => {
+  const bodies: { url: string; body: Record<string, unknown> }[] = [];
+  await withMock(t, async (input, init) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body));
+    bodies.push({ url, body });
+    const encoder = new TextEncoder();
+    if (bodies.length === 1) {
+      const chunks = [
+        `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "partial" })}\n\n`,
+        `data: ${JSON.stringify({ type: "response.failed", response: { error: { message: "mid broke" } } })}\n\n`,
+      ];
+      return new Response(new ReadableStream({ start(controller) { for (const chunk of chunks) controller.enqueue(encoder.encode(chunk)); controller.close(); } }), { status: 200, headers: { "content-type": "text/event-stream" } });
+    }
+    const chunks = [
+      `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "complete" })}\n\n`,
+      `data: ${JSON.stringify({ type: "response.completed", response: { id: "r2", status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "complete" }] }], usage: { input_tokens: 1, output_tokens: 2 } } })}\n\n`,
+    ];
+    return new Response(new ReadableStream({ start(controller) { for (const chunk of chunks) controller.enqueue(encoder.encode(chunk)); controller.close(); } }), { status: 200, headers: { "content-type": "text/event-stream" } });
+  });
+  const runtimeOptions = options({ providers: {
+    a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } } },
+    b: { protocol: "responses", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } } },
+  } });
+  const { loader } = await host(runtimeOptions);
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "coder", input: "hi", stream: true }) });
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  assert.match(text, /response\.completed/);
+  assert.match(text, /complete/);
+  assert.doesNotMatch(text, /"type":"error"/);
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].url, "https://b.example/v1/responses");
+  const secondInput = bodies[1].body.input as Record<string, unknown>[];
+  assert.deepEqual(secondInput.map((item) => item.role ?? item.type), ["user", "assistant"]);
+  assert.equal((secondInput[1].content as Record<string, unknown>[])[0].text, "partial");
+  await retireRuntime(runtimeOptions);
+});
+
+test("mid-response 后已发出的工具调用转为输入并重试", async (t) => {
+  const bodies: { url: string; body: Record<string, unknown> }[] = [];
+  await withMock(t, async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    bodies.push({ url: String(_input), body });
+    const encoder = new TextEncoder();
+    if (bodies.length === 1) {
+      const chunks = [
+        `data: ${JSON.stringify({ type: "response.output_item.added", output_index: 0, item: { type: "function_call", call_id: "call-1", name: "lookup", arguments: "" } })}\n\n`,
+        `data: ${JSON.stringify({ type: "response.function_call_arguments.delta", output_index: 0, delta: "{\"q\":" })}\n\n`,
+        `data: ${JSON.stringify({ type: "response.function_call_arguments.delta", output_index: 0, delta: "1}" })}\n\n`,
+        `data: ${JSON.stringify({ type: "error", message: "mid broke" })}\n\n`,
+      ];
+      return new Response(new ReadableStream({ start(controller) { for (const chunk of chunks) controller.enqueue(encoder.encode(chunk)); controller.close(); } }), { status: 200, headers: { "content-type": "text/event-stream" } });
+    }
+    const chunks = [
+      `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "done" })}\n\n`,
+      `data: ${JSON.stringify({ type: "response.completed", response: { id: "r2", status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "done" }] }], usage: { input_tokens: 1, output_tokens: 2 } } })}\n\n`,
+    ];
+    return new Response(new ReadableStream({ start(controller) { for (const chunk of chunks) controller.enqueue(encoder.encode(chunk)); controller.close(); } }), { status: 200, headers: { "content-type": "text/event-stream" } });
+  });
+  const runtimeOptions = options({ providers: {
+    a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } }, retry: { maxRetries: 1, initialDelayMs: 0 } },
+  } });
+  const { loader } = await host(runtimeOptions);
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "coder", input: "hi", stream: true }) });
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  assert.match(text, /response\.completed/);
+  assert.equal(bodies.length, 2);
+  const input = bodies[1].body.input as Record<string, unknown>[];
+  const call = input.find((item) => item.type === "function_call")!;
+  assert.deepEqual({ call_id: call.call_id, name: call.name, arguments: call.arguments }, { call_id: "call-1", name: "lookup", arguments: "{\"q\":1}" });
+  await retireRuntime(runtimeOptions);
+});
+
+test("non-stream 请求上游 SSE mid-response 失败后重试补全并返回 JSON", async (t) => {
+  const bodies: { url: string; body: Record<string, unknown> }[] = [];
+  await withMock(t, async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    bodies.push({ url: String(_input), body });
+    const encoder = new TextEncoder();
+    if (bodies.length === 1) {
+      const chunks = [
+        `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "partial" })}\n\n`,
+        `data: ${JSON.stringify({ type: "response.failed", response: { error: { message: "upstream failed midstream" } } })}\n\n`,
+      ];
+      return new Response(new ReadableStream({ start(controller) { for (const chunk of chunks) controller.enqueue(encoder.encode(chunk)); controller.close(); } }), { status: 200, headers: { "content-type": "text/event-stream" } });
+    }
+    const chunks = [
+      `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "complete" })}\n\n`,
+      `data: ${JSON.stringify({ type: "response.completed", response: { id: "r2", status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "complete" }] }], usage: { input_tokens: 1, output_tokens: 2 } } })}\n\n`,
+    ];
+    return new Response(new ReadableStream({ start(controller) { for (const chunk of chunks) controller.enqueue(encoder.encode(chunk)); controller.close(); } }), { status: 200, headers: { "content-type": "text/event-stream" } });
+  });
+  const runtimeOptions = options({ providers: {
+    a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } } },
+    b: { protocol: "responses", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } } },
+  } });
+  const { loader } = await host(runtimeOptions);
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "coder", input: "hi", stream: false }) });
+  assert.equal(response.status, 200);
+  const body: any = await response.json();
+  assert.equal(body.output[0].content[0].text, "complete");
+  assert.equal(bodies.length, 2);
+  const retryInput = bodies[1].body.input as Record<string, unknown>[];
+  assert.equal(retryInput[1].role, "assistant");
+  assert.equal((retryInput[1].content as Record<string, unknown>[])[0].text, "partial");
+  await retireRuntime(runtimeOptions);
+});
+
+test("无法恢复时返回最后错误的详细状态与 message", async (t) => {
+  await withMock(t, async (input) => {
+    const url = String(input);
+    if (url.startsWith("https://a.example/")) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+    return Response.json({ error: { message: "quota exhausted" } }, { status: 503 });
+  });
+  const runtimeOptions = options({ providers: {
+    a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } } },
+    b: { protocol: "responses", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } } },
+  } });
+  const { loader } = await host(runtimeOptions);
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "coder", input: "hi", stream: true }) });
+  assert.equal(response.status, 503);
+  const body: any = await response.json();
+  assert.equal(body.error.message, "quota exhausted");
+  assert.equal(body.error.code, "upstream_failed");
+  await retireRuntime(runtimeOptions);
+});
+
+test("接管路由失败记录覆盖 network/http/mid-response 并脱敏", async (t) => {
+  const directory = await withMock(t, async (input) => {
+    const url = String(input);
+    if (url.startsWith("https://a.example/")) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+    if (url.startsWith("https://c.example/")) return Response.json({ error: { message: "quota exhausted secret-key-c" } }, { status: 503 });
+    const encoder = new TextEncoder();
+    const chunks = [
+      `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "partial secret-key-b" })}\n\n`,
+      `data: ${JSON.stringify({ type: "response.failed", response: { error: { message: "mid broke secret-key-b" } } })}\n\n`,
+    ];
+    return new Response(new ReadableStream({ start(controller) { for (const chunk of chunks) controller.enqueue(encoder.encode(chunk)); controller.close(); } }), { status: 200, headers: { "content-type": "text/event-stream" } });
+  });
+  const historyFile = join(directory, "request-history", "requests.sqlite");
+  const runtime = prepareRuntime(options({ providers: {
+    a: { protocol: "responses", baseURL: "https://a.example/v1", key: "secret-key-a", models: { coder: { id: "a-real" } } },
+    b: { protocol: "responses", baseURL: "https://b.example/v1", key: "secret-key-b", models: { coder: { id: "b-real" } }, retry: { maxRetries: 1, initialDelayMs: 0 } },
+    c: { protocol: "responses", baseURL: "https://c.example/v1", key: "secret-key-c", models: { coder: { id: "c-real" } } },
+  } }), { requestHistoryFile: historyFile });
+  t.after(() => runtime.retire());
+  const response = await runtime.forward("advanced-provider", "takeover", new Request("http://127.0.0.1/internal/providers/advanced-provider/accounts/takeover/v1/responses", {
+    method: "POST", headers: { "content-type": "application/json", authorization: "Bearer client-token" },
+    body: JSON.stringify({ model: "coder", input: "hi", stream: true }),
+  }));
+  assert.equal(response.status, 503);
+  const body: any = await response.json();
+  assert.equal(body.error.message, "quota exhausted [REDACTED]");
+  const failures = await runtime.failures!();
+  const takeover = failures.filter((item) => item.providerId === "advanced-provider");
+  const kinds = new Set(takeover.map((item) => item.error));
+  for (const kind of ["network_error", "http_error", "sse_error", "upstream_failed"]) assert.ok(kinds.has(kind), `missing ${kind}`);
+  for (const failure of takeover) {
+    assert.match(failure.accountId, /^(a|b|c)\/key-1:[0-9a-f]+$/);
+    assert.equal(failure.method, "POST");
+    assert.match(failure.url, /internal\/providers\/advanced-provider\/accounts\/takeover\/v1\/responses$/);
+    assert.equal(failure.requestHeaders?.authorization, "[REDACTED]");
+  }
+  const serialized = JSON.stringify(takeover);
+  assert.doesNotMatch(serialized, /secret-key-a|secret-key-b|secret-key-c|client-token/);
+  assert.match(serialized, /mid broke \[REDACTED\]/);
+  assert.ok(takeover.some((item) => item.error === "upstream_failed" && item.status === 503 && item.responseBody?.includes("quota exhausted")));
+  assert.ok(takeover.some((item) => item.error === "sse_error" && item.responseBody?.includes("response.failed")));
+  assert.ok(takeover.some((item) => item.error === "network_error" && item.errorMessage === "ECONNRESET"));
+  await runtime.retire();
+});
+
 test("请求无法转换到当前候选协议时跳过并尝试后续候选", async (t) => {
-  const calls: { url: string; body: any }[] = [];
+  const calls: { url: string; body: Record<string, unknown> }[] = [];
   await withMock(t, async (input, init) => {
     const url = String(input);
     calls.push({ url, body: JSON.parse(String(init?.body)) });
@@ -246,10 +422,10 @@ test("公开模型清单包含自动发现结果，发现失败的上游不阻�
 });
 
 test("跨协议工具调用经公开响应引用继续到同一会话", async (t) => {
-  const bodies: any[] = [];
+  const bodies: { url: string; body: Record<string, unknown> }[] = [];
   await withMock(t, async (_input, init) => {
     const body = JSON.parse(String(init?.body));
-    bodies.push(body);
+    bodies.push({ url: String(_input), body });
     if (bodies.length === 1) return Response.json({ id: "m1", type: "message", role: "assistant", model: "b-real",
       content: [{ type: "tool_use", id: "tool-1", name: "lookup", input: { q: 1 } }], stop_reason: "tool_use", usage: { input_tokens: 1, output_tokens: 2 } });
     return Response.json({ id: "m2", type: "message", role: "assistant", model: "b-real",
@@ -269,10 +445,10 @@ test("跨协议工具调用经公开响应引用继续到同一会话", async (t
     input: [{ type: "function_call_output", call_id: "tool-1", output: "42" }] })).json();
   assert.equal(second.output[0].content[0].text, "result 42");
   assert.equal(bodies.length, 2);
-  const messages = bodies[1].messages;
-  assert.deepEqual(messages.map((message: any) => message.role), ["user", "assistant", "user"]);
-  assert.equal(messages[1].content[0].type, "tool_use");
-  assert.equal(messages[2].content[0].type, "tool_result");
-  assert.equal(messages[2].content[0].tool_use_id, "tool-1");
+  const messages = bodies[1].body.messages as Record<string, unknown>[];
+  assert.deepEqual(messages.map((message) => message.role), ["user", "assistant", "user"]);
+  assert.equal((messages[1].content as Record<string, unknown>[])[0].type, "tool_use");
+  assert.equal((messages[2].content as Record<string, unknown>[])[0].type, "tool_result");
+  assert.equal((messages[2].content as Record<string, unknown>[])[0].tool_use_id, "tool-1");
   await retireRuntime(runtimeOptions);
 });

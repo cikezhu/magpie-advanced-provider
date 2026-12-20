@@ -735,8 +735,8 @@ async function* responsesStream(body: ReadableStream<Uint8Array>): AsyncGenerato
     }
     if (type === "response.failed" || type === "error") {
       const response = isObject(data.response) ? data.response : {};
-      const error = isObject(data.error) ? data.error : isObject(response.error) ? response.error : {};
-      yield { type: "error", message: str(error.message) ?? "上游响应失败" }; return;
+      const error = isObject(data.error) ? data.error : isObject(response.error) ? response.error : isObject(response) ? data : {};
+      yield { type: "error", message: str(error.message) ?? str(data.message) ?? "上游响应失败" }; return;
     }
   }
   if (!finished) unsupported("Responses 流在完成事件之前中断");

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { PROTOCOLS } from "./provider-config.ts";
+import { PROTOCOLS, retrySettings } from "./provider-config.ts";
 import type { ModelConfig, ModelMap, ProviderConfig } from "./provider-config.ts";
 import type { ProviderDescriptor } from "./service-contract.ts";
 import { clientSessionKey } from "./session-identity.ts";
@@ -52,6 +52,10 @@ interface Candidate {
   targetProtocol: Protocol;
   targetModel: ModelConfig;
   forward(key: string, request: Request): Promise<Response>;
+  retries: number;
+  switchKeyRetries?: number;
+  pool: boolean;
+  retryDelay: { initialDelayMs: number; maxDelayMs: number };
 }
 
 interface PreferredKey {
@@ -75,7 +79,35 @@ interface HistoryRecord extends JsonObject {
   preferred?: PreferredKey;
 }
 
-interface AttemptFailure { status: number; message: string }
+interface ErrorDetail { message: string; status?: number; code?: string }
+
+interface AttemptFailure extends ErrorDetail {
+  error: string;
+  status: number;
+  message: string;
+}
+
+interface StreamAttemptFailure extends ErrorDetail {
+  error: string;
+  parts: CanonicalPart[];
+}
+
+interface FailureRecordInput {
+  method: string;
+  url: string;
+  status: number | null;
+  contentType: string | null;
+  error: string;
+  errorMessage: string | null;
+  requestHeaders: Record<string, string> | null;
+  requestBody: string | null;
+  responseHeaders: Record<string, string> | null;
+  responseBody: string | null;
+}
+
+export interface TakeoverFailureSink {
+  recordFailure(providerId: string, accountId: string, failure: FailureRecordInput & { at?: number; eventId?: string }): Promise<void>;
+}
 
 function jsonError(protocol: Protocol, status: number, message: string, code = "takeover_error") {
   const body = protocol === "anthropic"
@@ -94,9 +126,60 @@ function upstreamMessage(text: string) {
   return "";
 }
 
-function withoutSecrets(text: string) {
-  return text.replace(/(?:Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]");
+function withoutSecrets(text: string, secret?: string) {
+  const redacted = text.replace(/(?:Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]");
+  return secret ? redacted.split(secret).join("[REDACTED]") : redacted;
 }
+
+function errorDetailFromResponse(text: string, status: number, candidate: Candidate): ErrorDetail {
+  return { status, message: withoutSecrets(upstreamMessage(text) || `Upstream returned HTTP ${status}`, candidate.key) };
+}
+
+function errorDetailFromStream(detail: StreamAttemptFailure, status: number, candidate: Candidate): ErrorDetail {
+  const message = detail.message && detail.message !== detail.code ? detail.message : detail.code || `Upstream returned HTTP ${status}`;
+  return { status, message: withoutSecrets(message, candidate.key) };
+}
+
+function connectionDetail(error: unknown, candidate: Candidate): ErrorDetail {
+  const source = (error ?? {}) as { code?: unknown; name?: unknown; message?: unknown; cause?: { code?: unknown; name?: unknown; message?: unknown } };
+  const codeValue = source.cause?.code ?? source.code;
+  const code = typeof codeValue === "string" && codeValue ? codeValue : undefined;
+  if (code) return { code, message: code };
+  const nameValue = source.name ?? source.cause?.name;
+  if (typeof nameValue === "string" && nameValue && nameValue !== "Error") return { code: nameValue, message: nameValue };
+  if (typeof source.message === "string" && source.message) return { message: withoutSecrets(source.message, candidate.key) };
+  return { message: "Upstream connection failed" };
+}
+
+function transportFailure(text: string, status: number): (ErrorDetail & { error: string }) | null {
+  let parsed: JsonObject;
+  try { parsed = JSON.parse(text) as JsonObject; }
+  catch { return null; }
+  const error = parsed?.error;
+  if (!isObject(error) || error.type !== "magpie_autocompact_error" || error.code !== "session_transport_error") return null;
+  const reason = typeof error.reason === "string" ? error.reason : "";
+  const message = typeof error.message === "string" ? error.message : "";
+  if (/cancelled|aborted|abort/i.test(reason) || /\babort/i.test(message)) return { error: "cancelled", status: 499, message: "请求已取消" };
+  const code = reason && reason !== "UPSTREAM_CONNECTION_ERROR" && reason !== "other" ? reason
+    : /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|ERR_HTTP2_STREAM_ERROR|ERR_HTTP2_SESSION_ERROR|ConnectionClosed|ConnectionReset|TIMEOUT)\b/.exec(message)?.[1];
+  if (code || status === 502 || reason === "UPSTREAM_CONNECTION_ERROR") return { error: "network_error", status: 502, ...(code ? { code } : {}), message: code ?? "Upstream connection failed" };
+  return null;
+}
+
+function redactHeaderRecord(headers: HeadersInit | undefined, secret?: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [name, value] of new Headers(headers)) {
+    const lower = name.toLowerCase();
+    const valueText = /authorization|cookie|token|key|secret|registration/i.test(lower) ? "[REDACTED]" : value;
+    result[lower] = withoutSecrets(valueText, secret).slice(0, 4096);
+  }
+  return result;
+}
+
+function redactText(secret: string | undefined, text: string, max = 256 * 1024) {
+  return withoutSecrets(text, secret).slice(0, max);
+}
+
 
 export function publicTakeoverModel(alias: string, metadata: Partial<TakeoverModelMetadata> | undefined, base: ModelConfig, protocol: Protocol): ModelConfig {
   const { keys: _keys, headers: _headers, id: _id, provider: _provider, ...rest } = base;
@@ -119,8 +202,14 @@ function asMessages(value: unknown): CanonicalMessage[] {
   return Array.isArray(value) ? value as CanonicalMessage[] : [];
 }
 
-function responseMessage(response: CanonicalResponse): CanonicalMessage {
-  return { role: "assistant", parts: response.parts.filter((part) => part.type !== "image" && part.type !== "tool_result") };
+function responseMessage(response: CanonicalResponse): CanonicalMessage | null {
+  const parts = response.parts.flatMap((part): CanonicalPart[] => {
+    if (part.type === "text") return part.text ? [part] : [];
+    if (part.type === "reasoning") return part.text ? [part] : [];
+    if (part.type === "tool_call") return [part];
+    return [];
+  });
+  return parts.length ? { role: "assistant", parts } : null;
 }
 
 async function* synthesizeStream(response: CanonicalResponse): AsyncGenerator<CanonicalStreamEvent> {
@@ -143,6 +232,16 @@ function modelFingerprint(model: ModelConfig) {
   return JSON.stringify(rest);
 }
 
+function waitDelay(ms: number, signal: AbortSignal) {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error("aborted"));
+  if (ms <= 0) return Promise.resolve();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const onAbort = () => { clearTimeout(timer); reject(signal.reason ?? new Error("aborted")); };
+  const timer = setTimeout(() => { signal.removeEventListener("abort", onAbort); resolve(); }, ms);
+  signal.addEventListener("abort", onAbort, { once: true });
+  return promise;
+}
+
 export class TakeoverRouter {
   readonly descriptor: ProviderDescriptor;
   private readonly config: TakeoverRoutingConfig;
@@ -150,12 +249,14 @@ export class TakeoverRouter {
   private readonly store: SessionStore;
   private readonly started: Promise<void>;
   private readonly providerModels = new Map<string, Promise<Map<string, ModelMap>>>();
+  private readonly failureSink?: TakeoverFailureSink;
   private catalogCache?: Promise<Map<string, CatalogEntry>>;
   private readonly queues = new Map<string, Promise<void>>();
 
-  constructor(options: { config: TakeoverRoutingConfig; providers: TakeoverProviderView[]; stateDir: string }) {
+  constructor(options: { config: TakeoverRoutingConfig; providers: TakeoverProviderView[]; stateDir: string; failureSink?: TakeoverFailureSink }) {
     this.config = options.config;
     this.providers = options.providers;
+    this.failureSink = options.failureSink;
     this.store = new SessionStore(options.stateDir);
     this.started = this.store.start();
     this.descriptor = {
@@ -245,6 +346,9 @@ export class TakeoverRouter {
     const candidates: Candidate[] = [];
     for (const providerEntry of entry.providers) {
       const provider = providerEntry.provider;
+      const pool = Array.isArray(provider.config.key)
+        || (!!provider.config.key && typeof provider.config.key === "object" && Object.hasOwn(provider.config.key, "keys"));
+      const retry = retrySettings(provider.config, pool);
       for (const { account, model } of providerEntry.accounts) {
         if (!account.keys.length) continue;
         const targetId = model.id ?? entry.alias;
@@ -255,11 +359,40 @@ export class TakeoverRouter {
           candidates.push({
             identity, providerId: provider.id, accountKeyId: account.keyId, keyHash, key, alias: entry.alias,
             targetId, targetProtocol: provider.protocol, targetModel: model, forward: account.forward,
+            retries: retry.retries, switchKeyRetries: retry.switchKeyRetries, pool,
+            retryDelay: { initialDelayMs: retry.initialDelayMs, maxDelayMs: retry.maxDelayMs },
           });
         }
       }
     }
     return candidates;
+  }
+
+  private readonly secrets = new Set<string>();
+
+  private scrub(text: string) {
+    let result = withoutSecrets(text);
+    for (const secret of this.secrets) if (secret.length > 7) result = result.split(secret).join("[REDACTED]");
+    return result;
+  }
+
+  private reportFailure(candidate: Candidate, request: Request, input: {
+    error: string; detail: ErrorDetail; status?: number | null; contentType?: string | null;
+    requestHeaders: Record<string, string>; requestBody: string | null;
+    responseHeaders?: Record<string, string> | null; responseBody?: string | null;
+  }) {
+    if (!this.failureSink) return;
+    for (const provider of this.providers) for (const account of provider.accounts) for (const key of account.keys) this.secrets.add(key);
+    void this.failureSink.recordFailure(TAKEOVER_PROVIDER_ID, `${candidate.providerId}/${candidate.accountKeyId}:${candidate.keyHash}`, {
+      at: Date.now(), method: "POST", url: request.url,
+      status: input.status ?? null, contentType: input.contentType ?? null,
+      error: input.error,
+      errorMessage: this.scrub(input.detail.message || input.detail.code || input.error).slice(0, 4096),
+      requestHeaders: Object.fromEntries(Object.entries(input.requestHeaders).map(([name, value]) => [name, this.scrub(value)])),
+      requestBody: input.requestBody === null ? null : this.scrub(input.requestBody).slice(0, 256 * 1024),
+      responseHeaders: input.responseHeaders ?? null,
+      responseBody: input.responseBody === null || input.responseBody === undefined ? null : this.scrub(input.responseBody).slice(0, 256 * 1024),
+    }).catch(() => {});
   }
 
   private preferredFrom(candidate: Candidate): PreferredKey {
@@ -377,147 +510,209 @@ export class TakeoverRouter {
         && candidate.alias === preferred.alias && candidate.targetId === preferred.targetId && candidate.targetProtocol === preferred.targetProtocol);
       if (index > 0) candidates = [candidates[index], ...candidates.slice(0, index), ...candidates.slice(index + 1)];
     }
-    const requestForAttempt: CanonicalRequest = { ...canonical, messages: fullMessages };
     const stream = canonical.stream;
     const publicId = routeProtocol === "responses" ? `resp_${randomUUID().replaceAll("-", "")}` : routeProtocol === "chat" ? `chatcmpl-${randomUUID().replaceAll("-", "")}` : `msg_${randomUUID().replaceAll("-", "")}`;
     const created = Math.floor(Date.now() / 1000);
-    let lastFailure: AttemptFailure = { status: 502, message: "没有可用的上游路由" };
+    let lastFailure: AttemptFailure = { status: 502, message: "没有可用的上游路由", error: "upstream_failed" };
+    const baseRequestHeaders = redactHeaderRecord(request.headers);
+    const origin = new URL(request.url).origin;
+    let lastCandidate: Candidate | undefined;
+    let lastRequestText: string | null = null;
+    let lastResponseMeta: { status?: number | null; contentType?: string | null; headers?: Record<string, string> | null; body?: string | null } = {};
+    const switchKeyRetries = candidates.every((candidate) => candidate.pool) ? candidates[0]?.switchKeyRetries : undefined;
+    const maxCandidates = switchKeyRetries !== undefined ? Math.min(candidates.length, switchKeyRetries + 1) : candidates.length;
 
-    for (const candidate of candidates) {
-      if (request.signal.aborted) break;
-      let targetBody: JsonObject;
-      try {
-        targetBody = encodeInferenceRequest(requestForAttempt, candidate.targetProtocol, candidate.targetId, { maxTokens: candidate.targetModel.limit?.output, source: opaqueSource(candidate.providerId, candidate.targetId) });
-      } catch (error) {
-        if (error instanceof TranslationError) { lastFailure = { status: 422, message: error.message }; continue; }
-        throw error;
-      }
+    const attemptOne = async (candidate: Candidate): Promise<{ response: Response } | { failure: AttemptFailure; retryable: boolean }> => {
+      lastCandidate = candidate;
+      const targetBody = encodeInferenceRequest({ ...canonical, messages: fullMessages },
+        candidate.targetProtocol, candidate.targetId, { maxTokens: candidate.targetModel.limit?.output, source: opaqueSource(candidate.providerId, candidate.targetId) });
+      const bodyText = JSON.stringify(targetBody);
+      lastRequestText = bodyText;
+      lastResponseMeta = {};
       const headers = new Headers(request.headers);
       for (const name of ["content-length", "content-type", "host", "accept", "x-advanced-provider-model", "connection", "transfer-encoding"]) headers.delete(name);
       headers.set("content-type", "application/json");
       headers.set("accept", stream ? "text/event-stream" : "application/json");
       if (candidate.targetProtocol === "anthropic" && !headers.has("anthropic-version")) headers.set("anthropic-version", "2023-06-01");
       if (candidate.targetProtocol !== "anthropic") { headers.delete("anthropic-version"); headers.delete("anthropic-beta"); }
-      const origin = new URL(request.url).origin;
       const targetURL = `${origin}/internal/providers/${candidate.providerId}/accounts/${candidate.accountKeyId}/v1/${PROTOCOLS[candidate.targetProtocol].path}`;
       let response: Response;
       try {
         response = await candidate.forward(candidate.key, new Request(targetURL, {
-          method: "POST", headers, body: JSON.stringify(targetBody), signal: request.signal, redirect: "error",
+          method: "POST", headers, body: bodyText, signal: request.signal, redirect: "error",
         }));
       } catch (error) {
-        if (request.signal.aborted) break;
-        lastFailure = { status: 502, message: "上游连接失败" };
-        continue;
+        if (request.signal.aborted) return { failure: { status: 499, message: "请求已取消", error: "cancelled" }, retryable: false };
+        const detail = connectionDetail(error, candidate);
+        this.reportFailure(candidate, request, { error: "network_error", detail, status: null, requestHeaders: baseRequestHeaders, requestBody: bodyText });
+        return { failure: { status: 502, error: "network_error", code: detail.code, message: detail.message }, retryable: false };
       }
+      if (request.signal.aborted) { void response.body?.cancel().catch(() => {}); return { failure: { status: 499, message: "请求已取消", error: "cancelled" }, retryable: false }; }
       if (!response.ok) {
         const text = await response.text().catch(() => "");
-        const message = upstreamMessage(text) || `上游返回 HTTP ${response.status}`;
-        lastFailure = { status: response.status >= 400 && response.status < 600 ? response.status : 502,
-          message: withoutSecrets(message).split(candidate.key).join("[REDACTED]") };
-        continue;
+        const contentTypeHeader = response.headers.get("content-type");
+        const headers = redactHeaderRecord(response.headers, candidate.key);
+        const body = redactText(candidate.key, text);
+        const base = { status: response.status >= 400 && response.status < 600 ? response.status : 502, contentType: contentTypeHeader, headers, body };
+        lastResponseMeta = base;
+        const transport = transportFailure(text, response.status);
+        if (transport) {
+          if (transport.error === "cancelled") return { failure: { status: 499, message: "请求已取消", error: "cancelled" }, retryable: false };
+          this.reportFailure(candidate, request, { error: transport.error, detail: transport, status: null, requestHeaders: baseRequestHeaders, requestBody: bodyText,
+            responseHeaders: headers, responseBody: body });
+          return { failure: { status: 502, error: transport.error, code: transport.code, message: transport.message }, retryable: transport.error === "network_error" };
+        }
+        const detail = errorDetailFromResponse(text, base.status, candidate);
+        this.reportFailure(candidate, request, { error: "http_error", detail, status: base.status, contentType: contentTypeHeader,
+          requestHeaders: baseRequestHeaders, requestBody: bodyText, responseHeaders: headers, responseBody: body });
+        return { failure: { status: base.status, error: "http_error", message: detail.message, code: "http_error" }, retryable: false };
       }
       const contentType = response.headers.get("content-type") ?? "";
       const sse = contentType.includes("text/event-stream");
+      const responseHeaders = redactHeaderRecord(response.headers, candidate.key);
+      lastResponseMeta = { status: response.status, contentType, headers: responseHeaders };
+      if (sse) {
+        if (!response.body) {
+          const detail = { message: "上游没有返回响应正文" };
+          this.reportFailure(candidate, request, { error: "incomplete", detail, status: response.status, contentType, requestHeaders: baseRequestHeaders, requestBody: bodyText, responseHeaders });
+          return { failure: { status: 502, error: "incomplete", message: detail.message }, retryable: false };
+        }
+        const collected = await this.collectSse(candidate.targetProtocol, response.body!);
+        if (collected.response) {
+          await this.commit({ candidate, canonical, fullMessages, response: collected.response, publicId, routeProtocol, sessionKey, responseRecordId: responseRecord ? canonical.previousResponseId : undefined, conversationId: canonical.conversation });
+          if (stream) {
+            const events = synthesizeStream(collected.response);
+            return { response: new Response(encodeStream(routeProtocol, events, candidate.alias, publicId, created), { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" } }) };
+          }
+          return { response: Response.json(encodeInferenceResponse(routeProtocol, collected.response, entry.alias, publicId, created), { status: 200, headers: { "cache-control": "no-store" } }) };
+        }
+        const streamFailure = collected.failure!;
+        const detail = errorDetailFromStream(streamFailure, response.status, candidate);
+        const appended = streamFailure.parts.length ? responseMessage({ parts: streamFailure.parts, finishReason: "stop", usage: { inputTokens: 0, outputTokens: 0 } }) : null;
+        if (appended) fullMessages.push(appended);
+        lastResponseMeta.body = redactText(candidate.key, collected.raw);
+        this.reportFailure(candidate, request, { error: streamFailure.error, detail, status: response.status, contentType,
+          requestHeaders: baseRequestHeaders, requestBody: bodyText, responseHeaders, responseBody: redactText(candidate.key, collected.raw) });
+        return { failure: { status: detail.status ?? 502, error: streamFailure.error, code: streamFailure.code, message: detail.message }, retryable: true };
+      }
+      const text = await response.text().catch(() => "");
+      lastResponseMeta.body = redactText(candidate.key, text);
+      let canonicalResponse: CanonicalResponse;
+      try {
+        const parsed = JSON.parse(text);
+        if (!isObject(parsed)) throw new TranslationError("上游响应不是 JSON 对象");
+        canonicalResponse = parseInferenceResponse(candidate.targetProtocol, parsed, opaqueSource(candidate.providerId, candidate.targetId));
+      } catch (error) {
+        const detail = { message: error instanceof TranslationError ? error.message : "上游返回了无效 JSON" };
+        this.reportFailure(candidate, request, { error: "http_error", detail, status: response.status, contentType,
+          requestHeaders: baseRequestHeaders, requestBody: bodyText, responseHeaders, responseBody: redactText(candidate.key, text) });
+        return { failure: { status: 502, error: "http_error", message: detail.message }, retryable: false };
+      }
+      await this.commit({ candidate, canonical, fullMessages, response: canonicalResponse, publicId, routeProtocol, sessionKey,
+        responseRecordId: responseRecord ? canonical.previousResponseId : undefined, conversationId: canonical.conversation });
       if (stream) {
-        if (sse) {
-          if (!response.body) return { response: jsonError(routeProtocol, 502, "上游没有返回响应正文", "upstream_empty") };
-          return this.streamingOutcome({ response, candidate, canonical, fullMessages, publicId, created, routeProtocol, sessionKey, responseRecordId: responseRecord ? canonical.previousResponseId : undefined, conversationId: canonical.conversation });
-        }
-        let canonicalResponse: CanonicalResponse;
-        try {
-          const parsed = JSON.parse(await response.text());
-          if (!isObject(parsed)) throw new TranslationError("上游响应不是 JSON 对象");
-          canonicalResponse = parseInferenceResponse(candidate.targetProtocol, parsed, opaqueSource(candidate.providerId, candidate.targetId));
-        } catch (error) {
-          return { response: jsonError(routeProtocol, 502, error instanceof TranslationError ? error.message : "上游返回了无效 JSON", "translation_error") };
-        }
-        await this.commit({ candidate, canonical, fullMessages, response: canonicalResponse, publicId, routeProtocol, sessionKey, responseRecordId: responseRecord ? canonical.previousResponseId : undefined, conversationId: canonical.conversation });
         const events = synthesizeStream(canonicalResponse);
         return { response: new Response(encodeStream(routeProtocol, events, candidate.alias, publicId, created), { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" } }) };
       }
-      let responseBody: JsonObject;
-      let canonicalResponse: CanonicalResponse;
-      try {
-        if (sse) {
-          if (!response.body) throw new TranslationError("上游没有返回响应正文");
-          const collected = await collectStreamResponse(streamEvents(candidate.targetProtocol, response.body));
-          if (!collected.response) throw new TranslationError(collected.error ?? "上游流响应无效");
-          canonicalResponse = collected.response;
-        } else {
-          const parsed = JSON.parse(await response.text());
-          if (!isObject(parsed)) throw new TranslationError("上游响应不是 JSON 对象");
-          canonicalResponse = parseInferenceResponse(candidate.targetProtocol, parsed, opaqueSource(candidate.providerId, candidate.targetId));
+      return { response: Response.json(encodeInferenceResponse(routeProtocol, canonicalResponse, entry.alias, publicId, created), { status: 200, headers: { "cache-control": "no-store" } }) };
+    };
+
+    for (let candidateIndex = 0; candidateIndex < maxCandidates; candidateIndex++) {
+      const candidate = candidates[candidateIndex];
+      let inPlace = 0;
+      while (true) {
+        if (request.signal.aborted) return { response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") };
+        let outcome: { response: Response } | { failure: AttemptFailure; retryable: boolean };
+        try { outcome = await attemptOne(candidate); }
+        catch (error) {
+          if (error instanceof TranslationError) { lastFailure = { status: 422, message: error.message, error: "translation_error" }; break; }
+          throw error;
         }
-      } catch (error) {
-        return { response: jsonError(routeProtocol, 502, error instanceof TranslationError ? error.message : "上游返回了无效 JSON", "translation_error") };
+        if ("response" in outcome) return { response: outcome.response };
+        lastFailure = outcome.failure;
+        if (lastFailure.error === "cancelled") return { response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") };
+        if (outcome.retryable && inPlace < candidate.retries) {
+          inPlace++;
+          const delay = Math.min(candidate.retryDelay.maxDelayMs, candidate.retryDelay.initialDelayMs === 0 ? 0 : candidate.retryDelay.initialDelayMs * 2 ** Math.min(inPlace - 1, 31));
+          try { await waitDelay(delay, request.signal); } catch { return { response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") }; }
+          continue;
+        }
+        break;
       }
-      let publicBody: JsonObject;
-      try {
-        publicBody = encodeInferenceResponse(routeProtocol, canonicalResponse, entry.alias, publicId, created);
-      } catch (error) {
-        return { response: jsonError(routeProtocol, 502, error instanceof TranslationError ? error.message : "响应转换失败", "translation_error") };
-      }
-      await this.commit({ candidate, canonical, fullMessages, response: canonicalResponse, publicId, routeProtocol, sessionKey, responseRecordId: responseRecord ? canonical.previousResponseId : undefined, conversationId: canonical.conversation });
-      return { response: Response.json(publicBody, { status: 200, headers: { "cache-control": "no-store" } }) };
     }
     if (request.signal.aborted) return { response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") };
-    return { response: jsonError(routeProtocol, lastFailure.status, lastFailure.message, "upstream_failed") };
+    const status = lastFailure.status >= 400 && lastFailure.status < 600 ? lastFailure.status : 502;
+    if (lastCandidate) {
+      this.reportFailure(lastCandidate, request, {
+        error: "upstream_failed", detail: lastFailure, status, contentType: lastResponseMeta.contentType ?? null,
+        requestHeaders: baseRequestHeaders, requestBody: lastRequestText,
+        responseHeaders: lastResponseMeta.headers ?? null, responseBody: lastResponseMeta.body ?? null,
+      });
+    }
+    return { response: jsonError(routeProtocol, status, lastFailure.message, "upstream_failed") };
   }
 
-  private streamingOutcome(input: {
-    response: Response; candidate: Candidate; canonical: CanonicalRequest; fullMessages: CanonicalMessage[]; publicId: string; created: number;
-    routeProtocol: Protocol; sessionKey: string | null; responseRecordId?: string; conversationId?: string;
-  }): { response: Response; done: Promise<void> } {
-    const { response, candidate, canonical, fullMessages, publicId, created, routeProtocol, sessionKey, responseRecordId, conversationId } = input;
-    const source = streamEvents(candidate.targetProtocol, response.body!);
-    const done = Promise.withResolvers<void>();
-    const commit = (response: CanonicalResponse) => this.commit({ candidate, canonical, fullMessages, publicId, routeProtocol, sessionKey, responseRecordId, conversationId, response });
-    const instrumented = (async function* () {
-      let finished = false, errored = false, committed = false;
-      const usage = { inputTokens: 0, outputTokens: 0 };
-      const parts: CanonicalPart[] = [];
-      const tools = new Map<number, Extract<CanonicalPart, { type: "tool_call" }>>();
-      try {
-        for await (const event of source) {
-          if (event.type === "text") {
-            const last = parts.at(-1);
-            if (last?.type === "text") last.text += event.text; else if (event.text) parts.push({ type: "text", text: event.text });
-          } else if (event.type === "reasoning") {
-            const last = parts.at(-1);
-            if (last?.type === "reasoning") last.text += event.text; else if (event.text) parts.push({ type: "reasoning", text: event.text });
-          } else if (event.type === "tool_start") {
-            const tool: Extract<CanonicalPart, { type: "tool_call" }> = { type: "tool_call", id: event.id, name: event.name, arguments: "" };
-            parts.push(tool); tools.set(event.index, tool);
-          } else if (event.type === "tool_args") {
-            const tool = tools.get(event.index); if (tool) tool.arguments += event.delta;
-          } else if (event.type === "usage") {
-            if (event.inputTokens !== undefined) usage.inputTokens = event.inputTokens;
-            if (event.outputTokens !== undefined) usage.outputTokens = event.outputTokens;
-          } else if (event.type === "finish") {
-            finished = true;
-            if (!errored && !committed) {
-              committed = true;
-              await commit({ parts, finishReason: event.reason, usage });
-            }
-          } else if (event.type === "error") errored = true;
-          if (event.type === "finish" || event.type === "error") done.resolve();
-          yield event;
-          if (event.type === "finish" || event.type === "error") return;
-        }
-      } catch (error) {
-        const event: CanonicalStreamEvent = { type: "error", message: error instanceof TranslationError ? error.message : "上游流转换失败" };
-        done.resolve();
-        yield event;
-      } finally {
-        done.resolve();
+  private async collectSse(targetProtocol: Protocol, body: ReadableStream<Uint8Array>): Promise<{
+    response?: CanonicalResponse; failure?: StreamAttemptFailure; raw: string;
+  }> {
+    const reader = body.getReader(), decoder = new TextDecoder();
+    const maxBytes = 256 * 1024;
+    let raw = "", rawBytes = 0, truncated = false;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const next = await reader.read();
+          if (next.done) { controller.close(); return; }
+          if (!truncated) {
+            rawBytes += next.value.byteLength;
+            raw += decoder.decode(next.value, { stream: true });
+            if (rawBytes > maxBytes) { raw = raw.slice(0, maxBytes); truncated = true; }
+          }
+          controller.enqueue(next.value);
+        } catch (error) { controller.error(error); }
+      },
+      async cancel(reason) { await reader.cancel(reason).catch(() => {}); },
+    });
+    const parts: CanonicalPart[] = [], tools = new Map<number, Extract<CanonicalPart, { type: "tool_call" }>>();
+    const usage = { inputTokens: 0, outputTokens: 0 };
+    let finish: CanonicalResponse["finishReason"] | undefined;
+    let failure: StreamAttemptFailure | undefined;
+    try {
+      for await (const event of streamEvents(targetProtocol, stream)) {
+        if (event.type === "text") {
+          const last = parts.at(-1);
+          if (last?.type === "text") last.text += event.text; else if (event.text) parts.push({ type: "text", text: event.text });
+        } else if (event.type === "reasoning") {
+          const last = parts.at(-1);
+          if (last?.type === "reasoning") last.text += event.text; else if (event.text) parts.push({ type: "reasoning", text: event.text });
+        } else if (event.type === "tool_start") {
+          const tool: Extract<CanonicalPart, { type: "tool_call" }> = { type: "tool_call", id: event.id, name: event.name, arguments: "" };
+          parts.push(tool); tools.set(event.index, tool);
+        } else if (event.type === "tool_args") {
+          const tool = tools.get(event.index); if (tool) tool.arguments += event.delta;
+        } else if (event.type === "usage") {
+          if (event.inputTokens !== undefined) usage.inputTokens = event.inputTokens;
+          if (event.outputTokens !== undefined) usage.outputTokens = event.outputTokens;
+        } else if (event.type === "finish") { finish = event.reason; break; }
+        else if (event.type === "error") { failure = { error: "sse_error", message: event.message, parts }; break; }
       }
-    })();
-    const body = encodeStream(routeProtocol, instrumented, candidate.alias, publicId, created);
-    return {
-      response: new Response(body, { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" } }),
-      done: done.promise,
-    };
+    } catch (error) {
+      if (!failure) {
+        if (error instanceof TranslationError) failure = { error: "incomplete", message: error.message, parts };
+        else {
+          const source = (error ?? {}) as { code?: unknown; name?: unknown; message?: unknown; cause?: { code?: unknown; name?: unknown } };
+          const codeValue = source.cause?.code ?? source.code ?? source.name;
+          const code = typeof codeValue === "string" && codeValue && codeValue !== "Error" ? codeValue : undefined;
+          const message = code ?? (typeof source.message === "string" && source.message ? source.message : "上游流读取失败");
+          failure = { error: "incomplete", message, ...(code ? { code } : {}), parts };
+        }
+      }
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+    if (!failure && !finish) failure = { error: "incomplete", message: "上游流在结束前中断", parts };
+    if (failure) return { failure, raw };
+    return { response: { parts, finishReason: finish!, usage }, raw };
   }
 
   private async commit(input: {
@@ -526,7 +721,8 @@ export class TakeoverRouter {
   }) {
     const { candidate, canonical, fullMessages, response, publicId, routeProtocol, sessionKey, conversationId } = input;
     const preferred = this.preferredFrom(candidate);
-    const nextMessages = [...fullMessages, responseMessage(response)];
+    const message = responseMessage(response);
+    const nextMessages = message ? [...fullMessages, message] : [...fullMessages];
     if (routeProtocol === "responses") {
       await this.putRecord("response", publicId, { model: candidate.alias, protocol: routeProtocol, messages: nextMessages, preferred });
     }
