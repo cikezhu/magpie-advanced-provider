@@ -25,3 +25,24 @@ test("request history aggregates per account and 30-minute bucket, persists, and
   assert.deepEqual(await reopened.read("provider-a", "account-a", now), result);
   await reopened.close();
 });
+
+test("failure history keeps only current local day and roundtrips structured details", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "provider-failure-history-"));
+  const file = join(directory, "request-history", "requests.sqlite");
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = new RequestHistoryStore(file);
+  const old = new Date(2020, 0, 1, 12).getTime();
+  const now = new Date();
+  await store.recordFailure("provider-a", "key-1", { eventId: "e1", at: old, method: "POST", url: "https://old.test/v1/responses", status: 502, contentType: "text/plain", error: "http_error", errorMessage: "old", requestHeaders: null, requestBody: null, responseHeaders: null, responseBody: null });
+  await store.recordFailure("provider-a", "key-1", { eventId: "e2", at: now.getTime(), method: "POST", url: "https://test/v1/responses", status: 200, contentType: "text/event-stream", error: "sse_error", errorMessage: "boom", requestHeaders: { authorization: "[REDACTED]" }, requestBody: "{\"input\":\"hello\"}", responseHeaders: { "content-type": "text/event-stream" }, responseBody: "data: boom" });
+  await store.recordFailure("provider-a", "key-1", { eventId: "e2", at: now.getTime(), method: "POST", url: "https://test/v1/responses", status: 200, contentType: "text/event-stream", error: "sse_error", errorMessage: "boom", requestHeaders: null, requestBody: null, responseHeaders: null, responseBody: null });
+  const records = await store.readFailures(now.getTime());
+  assert.equal(records.length, 1);
+  assert.equal(records[0].eventId, "e2");
+  assert.equal(records[0].providerId, "provider-a");
+  assert.equal(records[0].accountId, "key-1");
+  assert.deepEqual(records[0].requestHeaders, { authorization: "[REDACTED]" });
+  assert.equal(records[0].responseBody, "data: boom");
+  assert.deepEqual(records[0].responseHeaders, { "content-type": "text/event-stream" });
+  await store.close();
+});

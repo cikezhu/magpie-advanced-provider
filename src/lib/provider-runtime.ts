@@ -5,6 +5,7 @@ import "../../page/telegram-config.js";
 import { providerSettings, balanceStyle, providerBalanceCredentials, hasCheckinCredential, modelMap, providerBaseURLs, accountHeaders, providerCredentials, providerAccounts, resolveSummaryProvider, protocolOf } from "./provider-config.ts";
 import type { ModelConfig, ModelMap, ProviderAccount, ProviderConfig } from "./provider-config.ts";
 import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallback.ts";
+import { createUpstreamWebSocket, type UpstreamWebSocket } from "./upstream-websocket.ts";
 import { createSessionTransport, type SessionTransport } from "./session-transport.ts";
 import { enrichModels, loadModelCatalog } from "./model-metadata.ts";
 import { providerUsage, type ProviderUsage } from "./provider-balance.ts";
@@ -14,7 +15,7 @@ import type { TelegramBinding } from "./telegram/client.ts";
 import { presets } from "./checkin/registry.ts";
 import { CheckinScheduler, type ScheduledCheckin } from "./checkin/scheduler.ts";
 import { failureCode } from "./diagnostics.ts";
-import { RequestHistoryStore, type RequestHistoryBucket } from "./request-history.ts";
+import { RequestHistoryStore, type FailureHistoryRecord, type RequestHistoryBucket } from "./request-history.ts";
 import type { CheckinResult } from "./checkin/types.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, parseTakeoverRouting, effectiveRouteOrder, takeoverStateDir } from "./takeover-config.ts";
@@ -196,6 +197,7 @@ export interface ProviderRuntime {
   usage(id: string, keyId: string): Promise<ProviderUsage>;
   checkin(id: string, keyId: string, provider?: unknown): Promise<CheckinResult>;
   overview(): Promise<{ providerId: string; providerName: string; keyId: string; accountName: string; history: RequestHistoryBucket[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult } ; usage: ProviderUsage }[]>;
+  failures?(): Promise<FailureHistoryRecord[]>;
   forward(id: string, keyId: string, request: Request): Promise<Response>;
   takeoverCatalog?(): Promise<Record<string, { providers: string[]; protocols: string[]; protocol: Protocol }>>;
 }
@@ -208,6 +210,7 @@ interface RuntimeProvider {
   usage(keyId: string): Promise<ProviderUsage>;
   checkin(keyId: string, provider?: unknown): Promise<CheckinResult>;
   overview(): Promise<{ keyId: string; accountName: string; history: RequestHistoryBucket[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult }; usage: ProviderUsage }[]>;
+  failures?(): Promise<FailureHistoryRecord[]>;
   forward(keyId: string, request: Request): Promise<Response>;
   forwardWithKey(keyId: string, key: string, request: Request): Promise<Response>;
 }
@@ -246,7 +249,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
       // get a subdirectory named by their key/pool id.
       if (account.authKey !== id) settings.stateDir = join(settings.stateDir, account.keyId);
       return { account, settings, upstream: createUpstreamFallback(account.config, id), transport: undefined as Promise<SessionTransport> | undefined,
-        keyTransports: new Map<string, Promise<SessionTransport>>() };
+        keyTransports: new Map<string, Promise<SessionTransport>>(), webSocket: undefined as UpstreamWebSocket | undefined };
     });
     return { config, id, accounts };
   });
@@ -403,12 +406,34 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
       }
       return handler;
     };
+    const failureRedaction = (provider: string, text: string) => {
+      const redact = (key: string) => key ? text.split(key).join("[REDACTED]") : text;
+      return (upstreams.get(provider)?.redact(text) ?? text).replace(/Bearer\s+[^\s"']+/gi, "Bearer [REDACTED]");
+    };
+    const failureAccount = (_provider: string, key?: string) => {
+      if (!key) return "unknown";
+      const token = key.replace(/^Bearer\s+/i, "");
+      return overviewAccounts.find((item) => providerCredentials(item.config, item.config.id).includes(token))?.keyId ?? "unknown";
+    };
+    const webSocketFor = async (held: typeof first) => {
+      const config = settingsFor(held).config;
+      if (config.enableWebSocket !== true || protocolOf(config) !== "responses") return undefined;
+      held.webSocket ??= await createUpstreamWebSocket(held.account.config, id);
+      return held.webSocket;
+    };
+    const transportDependencies = async (held: typeof first, forcedKey?: string) => {
+      const settings = settingsFor(held), scoped = new Map(upstreams);
+      scoped.set(id, forcedKey ? createUpstreamFallback({ ...held.account.config, key: forcedKey, apiKey: undefined }, id) : held.upstream);
+      const webSocket = forcedKey ? undefined : await webSocketFor(held);
+      return { stateDir: settings.stateDir, summaryProviders, upstreams: scoped,
+        ...(webSocket ? { upstreamWebSockets: new Map([[id, webSocket]]) } : {}),
+        ...(requestHistory ? { failureSink: requestHistory } : {}), failureAccountId: failureAccount,
+        redact: failureRedaction };
+    };
     const transportFor = (held: typeof first, forcedKey?: string) => {
       if (!forcedKey) {
         if (!held.transport) {
-          const scoped = new Map(upstreams);
-          scoped.set(id, held.upstream);
-          held.transport = createSessionTransport(settingsFor(held).transportOptions, { stateDir: settingsFor(held).stateDir, summaryProviders, upstreams: scoped });
+          held.transport = transportDependencies(held).then((dependencies) => createSessionTransport(settingsFor(held).transportOptions, dependencies));
           held.transport.catch(() => { held.transport = undefined; });
         }
         return held.transport;
@@ -417,16 +442,14 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
       let pending = held.keyTransports.get(cacheKey);
       if (!pending) {
         const settings = settingsFor(held);
-        const scoped = new Map(upstreams);
-        scoped.set(id, createUpstreamFallback({ ...held.account.config, key: forcedKey, apiKey: undefined }, id));
-        pending = createSessionTransport(settings.transportOptions, { stateDir: settings.stateDir, summaryProviders, upstreams: scoped });
+        pending = transportDependencies(held, forcedKey).then((dependencies) => createSessionTransport(settings.transportOptions, dependencies));
         held.keyTransports.set(cacheKey, pending);
         pending.catch(() => { if (held.keyTransports.get(cacheKey) === pending) held.keyTransports.delete(cacheKey); });
       }
       return pending;
     };
     function settingsFor(held: typeof first) { return held.settings; }
-    async function forwardRequest(held: typeof first, keyId: string, request: Request, forcedKey?: string, onKey?: (key: string) => void) {
+    async function forwardRequest(held: typeof first, keyId: string, request: Request, forcedKey?: string, onKey?: (key: string, outcome?: "completed" | "failed") => void) {
         const { settings, account } = held;
         const url = new URL(request.url), target = new URL(settings.baseURL + "/");
         const prefix = "/internal/providers/" + id + "/accounts/" + keyId + "/v1/";
@@ -466,23 +489,26 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
         for (const name of [modelHeader, "x-service-token", "x-service-registration"]) headers.delete(name);
         const authenticated = accountHeaders(headers, forcedKey ?? providerCredentials(account.config, id)[0], settings.protocol);
         const init = { method: request.method, headers: authenticated, body: request.body, signal: request.signal, duplex: "half" };
-        return (await transportFor(held, forcedKey)).fetch(id, new Request(target, init), undefined, onKey);
+        return (await transportFor(held, forcedKey)).fetch(id, new Request(target, init), undefined, (key, outcome) => onKey?.(key, outcome));
     }
     async function forwardTracked(keyId: string, request: Request, forcedKey?: string) {
       const held = byKeyId.get(keyId)!;
       const account = held.account;
       const pool = Array.isArray(account.config.key);
-      let selectedKey = forcedKey, recorded = false;
+      let selectedKey = forcedKey, recorded = false, terminalOutcome: "completed" | "failed" | undefined;
       const record = async (ok: boolean) => {
         if (recorded) return;
         recorded = true;
         const member = pool ? poolMembers(account).find(item => item.config.key === selectedKey) : account;
-        if (member) await recordSafely(historyId(member), ok);
+        if (member) await recordSafely(historyId(member), ok && terminalOutcome !== "failed");
       };
       try {
-        const response = await forwardRequest(held, keyId, request, forcedKey, pool ? key => { selectedKey = key; } : undefined);
-        if (!pool || !response.body) {
-          await record(response.ok);
+        const response = await forwardRequest(held, keyId, request, forcedKey, (key, outcome) => {
+          selectedKey = key;
+          if (outcome === "failed") terminalOutcome = "failed";
+        });
+        if (!response.body) {
+          await record(response.ok && terminalOutcome !== "failed");
           return response;
         }
         // A compaction notice can send headers before the final inference has
@@ -492,7 +518,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
           async pull(controller) {
             try {
               const chunk = await reader.read();
-              if (chunk.done) { await record(response.ok); controller.close(); }
+              if (chunk.done) { await record(response.ok && terminalOutcome !== "failed"); controller.close(); }
               else controller.enqueue(chunk.value);
             } catch (error) { await record(false); controller.error(error); }
           },
@@ -632,6 +658,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
           for (const pending of held.keyTransports.values()) {
             try { await (await pending).close(); } catch { /* 失败的惰性传输无需关闭 */ }
           }
+          if (held.webSocket) await held.webSocket.close();
         }
         await takeoverRouter?.retire();
         await requestHistory?.close();
@@ -643,6 +670,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
     checkin: (id, keyId, provider) => run(id, p => p.checkin(keyId, provider)),
     overview: async () => (await Promise.all([...providers.entries()].filter(([id]) => id !== TAKEOVER_PROVIDER_ID).map(async ([providerId, runtime]) =>
       (await runtime.overview()).map((account) => ({ providerId, providerName: runtime.descriptor.name, ...account }))))).flat(),
+    failures: async () => requestHistory ? requestHistory.readFailures() : [],
     forward: (id, keyId, request) => run(id, p => p.forward(keyId, request)),
     ...(takeoverRouter ? { takeoverCatalog: () => takeoverRouter!.catalogSummary() } : {}),
   };

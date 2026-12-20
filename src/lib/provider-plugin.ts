@@ -5,6 +5,7 @@ import { connectService } from "./service-client.ts";
 import { ensurePageRelay } from "./page-relay.ts";
 import { cleanHeaders, staleMessage, unavailableMessage, type ServiceClient } from "./service-contract.ts";
 import type { FetchImpl, JsonObject } from "./types.ts";
+import type { WebSocketLike } from "./websocket-frames.ts";
 
 interface HostCredential {
   type: "api";
@@ -54,7 +55,11 @@ export interface ProviderHooks {
     provider: string;
     methods: [];
     usage?(getAuth?: GetAuth): Promise<ProviderUsage>;
-    loader(getAuth?: GetAuth): Promise<{ baseURL: string; fetch: FetchImpl }>;
+    loader(getAuth?: GetAuth): Promise<{
+      baseURL: string;
+      fetch: FetchImpl;
+      webSocket?: (input: string | URL, init?: { headers?: HeadersInit; signal?: AbortSignal }) => Promise<WebSocketLike>;
+    }>;
   };
   provider?: {
     id: string;
@@ -189,6 +194,21 @@ export function createHooks(slot: number, input: HostInput, client: ServiceClien
         const account = accountFor(typeof getAuth === "function" ? await getAuth() : undefined);
         return {
           baseURL,
+          async webSocket(input, init) {
+            if (!account) throw new Error("此账号已不在供应商配置中，请刷新供应商模型");
+            const target = new URL(String(input));
+            if (target.origin !== base.origin || target.username || target.password || !target.pathname.startsWith(base.pathname)) {
+              throw new Error("请求地址与当前账号的 Base URL 不匹配，请刷新供应商模型");
+            }
+            const url = new URL(client.origin + accountPath(account.keyId) + "/v1/");
+            url.pathname += target.pathname.slice(base.pathname.length);
+            url.search = target.search;
+            const headers = cleanHeaders(new Headers(init?.headers ?? {}));
+            headers.set("x-service-registration", registrationRevision);
+            if (!client.connectWebSocket) throw new Error(unavailableMessage);
+            try { return await client.connectWebSocket(url.href, headers, init?.signal); }
+            catch (error) { throw error instanceof Error && error.message === unavailableMessage ? error : new Error(unavailableMessage); }
+          },
           async fetch(input, init) {
             if (!account) return Response.json({ error: { message: "此账号已不在供应商配置中，请刷新供应商模型" } }, { status: 401 });
             const request = new Request(input, init);

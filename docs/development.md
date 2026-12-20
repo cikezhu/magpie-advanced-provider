@@ -99,7 +99,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `diagnostics` | 默认关闭；输出请求结构与耗时，不记录正文或凭据 |
 
 - `responses` 与 `chat` 供应商可提供生图模型：将 `modalities.output` 设为 `["image"]`，再在 Magpie「设置 → 模型 → 生图模型」选择。
-- `enableWebSocket` 仅保留并校验旧字段；本机服务桥只提供 HTTP/SSE。
+- `enableWebSocket` 仅用于 `responses` 上游，默认 `false`：开启后 `/responses` 推理经 Responses WebSocket（文本帧 `response.create`）转发，仍由回退策略完成 key/URL 轮换；压缩、摘要、模型发现与管理路由继续走 HTTP/SSE。宿主侧下游 WebSocket 经 `auth.loader.webSocket` 暴露，服务端在 `/internal/providers/<id>/accounts/<keyId>/v1/responses` 接受升级。
 - `retry` 字段：`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
 - `headers` 随推理、同供应商摘要、原生压缩、alpha 搜索、模型发现（`GET /models`）和余额查询发送；`global` < 模板 < 供应商按名称逐项覆盖，认证仍由 `key` 提供。
 

@@ -216,6 +216,73 @@
     void refresh();
     overviewTimer = setInterval(() => { void refresh(); }, 30_000);
   }
+  function renderFailures() {
+    const filter = { provider: "", account: "", search: "" };
+    let records: PageObject[] = [];
+    const providerSelect = h("select", { "aria-label": "按供应商筛选失败记录", onchange: (event: Event) => { filter.provider = (event.target as HTMLSelectElement).value; filter.account = ""; renderControls(); renderList(); } });
+    const accountSelect = h("select", { "aria-label": "按账号筛选失败记录", onchange: (event: Event) => { filter.account = (event.target as HTMLSelectElement).value; renderList(); } });
+    const searchInput = h("input", { type: "search", placeholder: "搜索 URL、错误或请求体", "aria-label": "搜索失败记录", oninput: (event: Event) => { filter.search = (event.target as HTMLInputElement).value; renderList(); } });
+    const countLabel = h("span", { class: "hint" });
+    const list = h("div", { class: "failures-content", role: "status", "aria-live": "polite" });
+    const renderControls = () => {
+      const providers = [...new Set(records.map((row) => String(row.providerId ?? "")).filter(Boolean))].sort();
+      const accounts = [...new Set(records.filter((row) => !filter.provider || row.providerId === filter.provider).map((row) => String(row.accountId ?? "")).filter(Boolean))].sort();
+      fill(providerSelect, h("option", { value: "" }, "全部供应商"), ...providers.map((id) => h("option", { value: id }, id)));
+      providerSelect.value = providers.includes(filter.provider) ? filter.provider : "";
+      fill(accountSelect, h("option", { value: "" }, "全部账号"), ...accounts.map((id) => h("option", { value: id }, id)));
+      accountSelect.value = accounts.includes(filter.account) ? filter.account : "";
+      if (!searchInput.value) searchInput.value = filter.search;
+    };
+    const pre = (value: unknown) => {
+      if (value === null || value === undefined || value === "") return h("span", { class: "hint" }, "（无）");
+      return h("pre", { class: "failure-json mono" }, typeof value === "string" ? value : JSON.stringify(value, null, 2));
+    };
+    const renderList = () => {
+      const query = filter.search.trim().toLowerCase();
+      const rows = records.filter((row) => {
+        if (filter.provider && row.providerId !== filter.provider) return false;
+        if (filter.account && row.accountId !== filter.account) return false;
+        if (query && !JSON.stringify(row).toLowerCase().includes(query)) return false;
+        return true;
+      });
+      countLabel.textContent = `当日失败 ${rows.length} / ${records.length} 条`;
+      const cards = rows.map((row) => {
+        const at = typeof row.at === "number" ? new Date(row.at) : null;
+        const status = typeof row.status === "number" ? `HTTP ${row.status}` : "无 HTTP 状态";
+        const contentType = typeof row.contentType === "string" && row.contentType ? row.contentType : "无 Content-Type";
+        const message = typeof row.errorMessage === "string" && row.errorMessage ? row.errorMessage : "";
+        return h("article", { class: "failure-card" },
+          h("div", { class: "failure-card-head" },
+            h("div", {}, h("h3", {}, `${row.providerId ?? ""} · ${row.accountId ?? ""}`), h("p", { class: "hint" }, `${at ? at.toLocaleString("zh-CN", { hour12: false }) : ""} · ${row.method ?? ""} ${row.url ?? ""}`)),
+            h("span", { class: "failure-code" }, `${row.error ?? "failed"} · ${status}`)),
+          h("p", { class: "failure-message" }, message || "无上游错误消息"),
+          h("p", { class: "hint" }, `Content-Type: ${contentType}`),
+          h("details", {}, h("summary", {}, "查看原始请求与响应", h("span", { class: "hint" }, "（仅当前日期保留）")),
+            h("div", { class: "failure-details" },
+              h("div", { class: "failure-detail-grid" },
+                h("section", {}, h("h4", {}, "请求头"), pre(row.requestHeaders)),
+                h("section", {}, h("h4", {}, "响应头"), pre(row.responseHeaders))),
+              h("section", {}, h("h4", {}, "请求体"), pre(row.requestBody)),
+              h("section", {}, h("h4", {}, "上游原始响应"), pre(row.responseBody)))));
+      });
+      fill(list, cards.length ? h("div", { class: "failure-list" }, cards) : h("div", { class: "card overview-empty" }, h("h3", {}, records.length ? "没有符合筛选的失败记录" : "今日暂无失败记录"), h("p", { class: "hint" }, "失败请求的请求信息与上游原始响应按本地日期保留一天；凭据与认证头会脱敏。")));
+    };
+    const filters = h("div", { class: "failure-filters" }, providerSelect, accountSelect, searchInput, countLabel);
+    fill(main,
+      h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "失败记录"), h("p", { class: "intro" }, "保留当天的失败请求、网络/HTTP/流中错误和上游原始响应内容，便于定位上游故障；凭据、令牌和认证信息已脱敏。"))),
+      filters, list);
+    void (async () => {
+      try {
+        const response = await pageFetch("api/failures", {});
+        const reply = await response.json();
+        if (!response.ok || !isObj(reply) || !Array.isArray(reply.failures)) throw new Error(isObj(reply) && typeof reply.error === "string" ? reply.error : "失败记录读取失败");
+        records = reply.failures.filter((row: unknown) => isObj(row));
+        renderControls(); renderList();
+      } catch (error) {
+        fill(list, h("p", { class: "error-text" }, `失败记录读取失败：${(error as Error).message}`));
+      }
+    })();
+  }
   const renderMain = () => {
     clearInterval(overviewTimer);
     overviewTimer = undefined;
@@ -228,6 +295,7 @@
     const top = main.scrollTop, y = window.scrollY;
     if (shell.state.sel.kind === "json") api.json!.renderJson();
     else if (shell.state.sel.kind === "overview") renderOverview();
+    else if (shell.state.sel.kind === "failures") renderFailures();
     else if (shell.state.sel.kind === "routes") routes.renderRoutes();
     else if (shell.state.sel.kind === "telegram") renderTelegram();
     else form.renderForm(shell.state.sel);

@@ -244,6 +244,9 @@ test("enableWebSocket and enableSearch register provider capabilities without pr
     if (config.enableSearch || config.enableAlphaSearch) assert.equal(provider.searches, true);
     else assert.equal(provider.searches, false);
   }
+  const websocket = await plugin.server(client, { providers: { ws: {
+    baseURL: inputs.baseURL, key: "key", models: ["test"], protocol: "responses", enableWebSocket: true } } });
+  assert.equal(typeof (await websocket.auth.loader()).webSocket, "function");
 });
 
 test("multiple explicit providers register independent native hooks and configured credentials", async () => {

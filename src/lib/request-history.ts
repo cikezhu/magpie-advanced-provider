@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -6,12 +7,22 @@ import { ensurePrivateDirectory, initializePrivateFile, securePrivateFile } from
 export const REQUEST_HISTORY_BUCKET_MS = 30 * 60 * 1000;
 export const REQUEST_HISTORY_BUCKETS = 30 * 24 * 60 / 30;
 export const REQUEST_HISTORY_WINDOW_MS = REQUEST_HISTORY_BUCKETS * REQUEST_HISTORY_BUCKET_MS;
+export const FAILURE_HISTORY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export function failureHistoryDayStart(at = Date.now()) {
+  const date = new Date(at);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+export function firstRetainedFailureDay(at = Date.now()) {
+  return failureHistoryDayStart(at);
+}
 
 function firstRetainedBucket(at: number) {
   return Math.floor(at / REQUEST_HISTORY_BUCKET_MS) * REQUEST_HISTORY_BUCKET_MS - (REQUEST_HISTORY_BUCKETS - 1) * REQUEST_HISTORY_BUCKET_MS;
 }
 
-type SqlStatement = { run(...params: (string | number)[]): unknown; all(...params: (string | number)[]): unknown[] };
+type SqlParameter = string | number | null | Uint8Array;
+type SqlStatement = { run(...params: SqlParameter[]): unknown; all(...params: SqlParameter[]): unknown[] };
 type SqlDatabase = Pick<DatabaseSync, "exec" | "close"> & { query?: (sql: string) => SqlStatement; prepare?: (sql: string) => SqlStatement };
 type SqlDatabaseConstructor = new (file: string) => SqlDatabase;
 let databaseClass: Promise<SqlDatabaseConstructor> | undefined;
@@ -41,7 +52,25 @@ function statement(db: SqlDatabase, sql: string): SqlStatement {
 
 export interface RequestHistoryBucket { at: number; successCount: number; failureCount: number }
 
-/** Private, bounded request-count history, grouped by account and 30-minute UTC buckets. */
+export interface FailureHistoryRecord {
+  id: number;
+  eventId: string;
+  providerId: string;
+  accountId: string;
+  at: number;
+  method: string;
+  url: string;
+  status: number | null;
+  contentType: string | null;
+  error: string;
+  errorMessage: string | null;
+  requestHeaders: Record<string, string> | null;
+  requestBody: string | null;
+  responseHeaders: Record<string, string> | null;
+  responseBody: string | null;
+}
+
+/** Private, bounded request-count and current-day upstream failure history. */
 export class RequestHistoryStore {
   readonly file: string;
   #database?: Promise<SqlDatabase>;
@@ -53,7 +82,16 @@ export class RequestHistoryStore {
       const db = await openDatabase(this.file);
       db.exec("PRAGMA busy_timeout = 5000");
       db.exec("CREATE TABLE IF NOT EXISTS request_history (provider_id TEXT NOT NULL, account_id TEXT NOT NULL, bucket_start INTEGER NOT NULL, success_count INTEGER NOT NULL DEFAULT 0 CHECK (success_count >= 0), failure_count INTEGER NOT NULL DEFAULT 0 CHECK (failure_count >= 0), PRIMARY KEY (provider_id, account_id, bucket_start)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS request_history_bucket_idx ON request_history (bucket_start);");
+      db.exec("CREATE TABLE IF NOT EXISTS request_failures (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT, provider_id TEXT NOT NULL, account_id TEXT NOT NULL, failed_at INTEGER NOT NULL, method TEXT NOT NULL, url TEXT NOT NULL, status INTEGER, content_type TEXT, error TEXT NOT NULL, error_message TEXT, request_headers BLOB, request_body BLOB, response_headers BLOB, response_body BLOB); CREATE INDEX IF NOT EXISTS request_failures_failed_at_idx ON request_failures (failed_at);");
+      const columns = statement(db, "PRAGMA table_info(request_failures)").all() as { name?: unknown }[];
+      if (!columns.some((column) => column.name === "event_id")) {
+        db.exec("ALTER TABLE request_failures ADD COLUMN event_id TEXT");
+        statement(db, "UPDATE request_failures SET event_id = 'legacy-' || id WHERE event_id IS NULL").run();
+      }
+      statement(db, "UPDATE request_failures SET event_id = 'legacy-' || id WHERE event_id IS NULL").run();
+      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS request_failures_event_idx ON request_failures (event_id)");
       statement(db, "DELETE FROM request_history WHERE bucket_start < ?").run(firstRetainedBucket(Date.now()));
+      statement(db, "DELETE FROM request_failures WHERE failed_at < ?").run(firstRetainedFailureDay(Date.now()));
       return db;
     })().catch((error) => { this.#database = undefined; throw error; });
     return this.#database;
@@ -65,6 +103,15 @@ export class RequestHistoryStore {
     statement(db, "INSERT INTO request_history (provider_id, account_id, bucket_start, success_count, failure_count) VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider_id, account_id, bucket_start) DO UPDATE SET success_count = success_count + excluded.success_count, failure_count = failure_count + excluded.failure_count")
       .run(providerId, accountId, bucket, ok ? 1 : 0, ok ? 0 : 1);
     statement(db, "DELETE FROM request_history WHERE bucket_start < ?").run(firstRetainedBucket(at));
+  }
+
+  async recordFailure(providerId: string, accountId: string, failure: Omit<FailureHistoryRecord, "id" | "at" | "eventId" | "providerId" | "accountId"> & { at?: number; eventId?: string }): Promise<void> {
+    const at = failure.at ?? Date.now(), db = await this.#db();
+    statement(db, "DELETE FROM request_failures WHERE failed_at < ?").run(firstRetainedFailureDay(at));
+    statement(db, "INSERT OR IGNORE INTO request_failures (event_id, provider_id, account_id, failed_at, method, url, status, content_type, error, error_message, request_headers, request_body, response_headers, response_body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(failure.eventId ?? randomUUID(), providerId, accountId, at, failure.method, failure.url, failure.status, failure.contentType,
+        failure.error, failure.errorMessage, storedJson(failure.requestHeaders), storedText(failure.requestBody),
+        storedJson(failure.responseHeaders), storedText(failure.responseBody));
   }
 
   async read(providerId: string, accountId: string, now = Date.now()): Promise<RequestHistoryBucket[]> {
@@ -79,10 +126,43 @@ export class RequestHistoryStore {
       });
   }
 
+  async readFailures(now = Date.now()): Promise<FailureHistoryRecord[]> {
+    const db = await this.#db(), since = firstRetainedFailureDay(now);
+    statement(db, "DELETE FROM request_failures WHERE failed_at < ?").run(since);
+    return statement(db, "SELECT id, event_id AS eventId, provider_id AS providerId, account_id AS accountId, failed_at AS at, method, url, status, content_type AS contentType, error, error_message AS errorMessage, request_headers AS requestHeaders, request_body AS requestBody, response_headers AS responseHeaders, response_body AS responseBody FROM request_failures WHERE failed_at >= ? ORDER BY failed_at DESC, id DESC")
+      .all(since).map((row) => {
+        const value = row as Record<string, unknown>;
+        return { id: value.id as number, eventId: value.eventId as string, providerId: value.providerId as string, accountId: value.accountId as string, at: value.at as number,
+          method: value.method as string, url: value.url as string, status: value.status as number | null, contentType: value.contentType as string | null,
+          error: value.error as string, errorMessage: value.errorMessage as string | null,
+          requestHeaders: readJsonRecord(value.requestHeaders), requestBody: readTextValue(value.requestBody),
+          responseHeaders: readJsonRecord(value.responseHeaders), responseBody: readTextValue(value.responseBody) };
+      });
+  }
+
   async close(): Promise<void> {
     if (!this.#database) return;
     const pending = this.#database;
     this.#database = undefined;
     try { (await pending).close(); } catch { /* failed lazy initialization owns no open database */ }
   }
+}
+
+function storedText(value: string | null): Uint8Array | null {
+  return value === null ? null : new TextEncoder().encode(value);
+}
+function readTextValue(value: unknown): string | null {
+  if (value instanceof Uint8Array) return new TextDecoder().decode(value);
+  return typeof value === "string" ? value : null;
+}
+function storedJson(value: Record<string, string> | null): Uint8Array | null {
+  return value === null ? null : storedText(JSON.stringify(value));
+}
+function readJsonRecord(value: unknown): Record<string, string> | null {
+  const text = readTextValue(value);
+  if (text === null) return null;
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch { return null; }
 }

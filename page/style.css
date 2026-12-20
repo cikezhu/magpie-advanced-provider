@@ -294,3 +294,21 @@ details.card.collapsible:not([open]) > .card-desc { display: none; }
 .overview-error-dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .overview-error-dialog-head h3 { min-width: 0; overflow-wrap: anywhere; font-size: 16px; }
 .overview-error-content { max-height: calc(80vh - 100px); margin: 0; padding: 12px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
+
+.failures-content { min-width: 0; }
+.failure-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
+.failure-filters select, .failure-filters input[type="search"] { flex: 1 1 160px; min-width: 0; }
+.failure-filters input[type="search"] { flex: 2 1 240px; }
+.failure-list { display: flex; flex-direction: column; gap: 12px; }
+.failure-card { min-width: 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.failure-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.failure-card-head h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.failure-card-head .hint { margin-top: 3px; overflow-wrap: anywhere; }
+.failure-code { flex: none; padding: 3px 8px; border-radius: 999px; color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); font-size: 12px; font-weight: 650; white-space: nowrap; }
+.failure-message { margin: 10px 0 4px; font-weight: 600; overflow-wrap: anywhere; }
+.failure-card details { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.failure-details { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.failure-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 10px; }
+.failure-card h4 { margin: 0 0 4px; font-size: 12px; opacity: .7; }
+.failure-json { max-height: 280px; margin: 0; padding: 10px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 520px) { .failure-card-head { flex-direction: column; } }

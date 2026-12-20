@@ -10,7 +10,8 @@ import { pipeline } from "node:stream/promises";
 import "../../page/telegram-config.js";
 import { presets } from "./checkin/registry.ts";
 import { ConfigurationError, createServiceState, type ServiceState } from "./service-config.ts";
-import { handleServiceRequest } from "./service-api.ts";
+import { handleServiceRequest, handleServiceWebSocket } from "./service-api.ts";
+import { acceptKey, decodeFrames, encodeFrame } from "./websocket-frames.ts";
 import { pageAssets as assets } from "./service-contract.ts";
 import { ensurePrivateDirectory } from "./private-files.ts";
 import { PrivateWriteError, SessionLocks, writePrivateFile } from "./session-store.ts";
@@ -154,6 +155,7 @@ interface ServerLifecycle {
   controllers: Set<AbortController>;
   requests: Set<Promise<void>>;
   leases: Set<ServerResponse>;
+  upgrades: Set<{ destroy(): void }>;
   firstLeaseTimer?: NodeJS.Timeout;
   idleTimer?: NodeJS.Timeout;
 }
@@ -170,7 +172,7 @@ function scheduleIdleStop(server: Server, lifecycle: ServerLifecycle) {
 
 export function createPageServer(logins: TelegramLogins, state: ServiceState, serviceToken: string, managed = false): Server {
   let token: string, host: string, origin: string;
-  const lifecycle: ServerLifecycle = { ready: true, closing: false, controllers: new Set(), requests: new Set(), leases: new Set() };
+  const lifecycle: ServerLifecycle = { ready: true, closing: false, controllers: new Set(), requests: new Set(), leases: new Set(), upgrades: new Set() };
   const server = createServer((req, res) => {
     const controller = new AbortController();
     lifecycle.controllers.add(controller);
@@ -251,8 +253,9 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
       const isUsage = path === "/api/usage/refresh";
       const isTakeoverCatalog = path === "/api/takeover/catalog";
       const isOverview = path === "/api/overview";
+      const isFailures = path === "/api/failures";
       const isRestart = path === "/api/service/restart";
-      if (endpoint || isConfig || isCheckin || isUsage || isTakeoverCatalog || isOverview || isRestart) {
+      if (endpoint || isConfig || isCheckin || isUsage || isTakeoverCatalog || isOverview || isFailures || isRestart) {
         const sandbox = req.headers.origin === "null";
         if (!sandbox && req.headers.origin !== origin) return fail(res, 403, "来源无效");
         if (sandbox) res.setHeader("Access-Control-Allow-Origin", "null");
@@ -272,6 +275,12 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
           if (!body) return;
           if (Object.keys(body).length) return fail(res, 400);
           return json(res, 200, { accounts: await state.current.runtime.overview() });
+        }
+        if (isFailures) {
+          const body = await readJson(req, res, maxLoginBody);
+          if (!body) return;
+          if (Object.keys(body).length) return fail(res, 400);
+          return json(res, 200, { failures: await state.current.runtime.failures?.() ?? [] });
         }
         if (isTakeoverCatalog) {
           const body = await readJson(req, res, maxLoginBody);
@@ -315,6 +324,77 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
       res.off("close", abort);
     });
   });
+  // Downstream Responses WebSocket: the host upgrades here, frames are
+  // relayed to `handleServiceWebSocket` over an internal streaming body, and
+  // responses travel back as unmasked text frames.
+  server.on("upgrade", (req, socket) => {
+    const reject = (status: string) => { socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`); socket.destroy(); };
+    if (req.headers.host !== host) return reject("403 Forbidden");
+    if (req.headers["x-service-token"] !== serviceToken) return reject("403 Forbidden");
+    if (!lifecycle.ready || lifecycle.closing) return reject("503 Service Unavailable");
+    let url: URL;
+    try { url = new URL(req.url ?? "/", origin); } catch { return reject("404 Not Found"); }
+    if (!/^\/internal\/providers\/[a-z0-9][a-z0-9_-]*\/accounts\/[a-z0-9_-]+\/v1\/responses$/.test(url.pathname)) return reject("404 Not Found");
+    const key = req.headers["sec-websocket-key"];
+    if (typeof key !== "string" || !key) return reject("400 Bad Request");
+    const controller = new AbortController();
+    lifecycle.controllers.add(controller);
+    // `server.closeAllConnections()` does not reach WebSocket-upgraded sockets;
+    // track them so force shutdown can destroy them directly.
+    lifecycle.upgrades.add(socket);
+    socket.once("close", () => lifecycle.upgrades.delete(socket));
+    // net.js attaches these on the upgraded socket; the Duplex type omits them.
+    const streamSocket = socket as unknown as { setTimeout(ms: number): void; setNoDelay(flag: boolean): void };
+    streamSocket.setTimeout(0);
+    streamSocket.setNoDelay(true);
+    socket.on("close", () => { controller.abort(); lifecycle.controllers.delete(controller); });
+    socket.on("error", () => { controller.abort(); lifecycle.controllers.delete(controller); });
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+      `Sec-WebSocket-Accept: ${acceptKey(key)}\r\n\r\n`);
+    const write = (text: string) => { if (!socket.destroyed) socket.write(encodeFrame(text, false)); };
+    const sendClose = (code: number) => {
+      if (socket.destroyed) return;
+      const payload = Buffer.alloc(2);
+      payload.writeUInt16BE(code, 0);
+      socket.write(Buffer.concat([Buffer.from([0x88, payload.length]), payload]));
+      socket.end();
+    };
+    const encoder = new TextEncoder();
+    let rest: Uint8Array = new Uint8Array(0);
+    const frames = new ReadableStream<Uint8Array>({
+      start(stream) {
+        socket.on("data", (chunk: Buffer) => {
+          try {
+            const combined = Buffer.concat([rest, chunk]);
+            const { frames: decoded, rest: remaining } = decodeFrames(combined);
+            rest = remaining;
+            for (const frame of decoded) {
+              if (frame.opcode === 0x8) { sendClose(1000); return; }
+              // JSON text is single-line; a trailing newline keeps each frame a
+              // separate record for the handler's line reader.
+              if (frame.opcode === 0x1) stream.enqueue(encoder.encode(frame.text + "\n"));
+            }
+          } catch { socket.destroy(); }
+        });
+        socket.on("close", () => { try { stream.close(); } catch {} });
+      },
+      cancel() { socket.end(); },
+    });
+    const headers = internalHeaders(req.headers);
+    headers.set("x-service-registration", state.current.registrationRevision);
+    // The frames stream carries the inbound text frames; the method only
+    // satisfies the Request body contract (the handler reads `body`).
+    const request = new Request(origin + url.pathname + url.search, {
+      method: "POST", headers, body: frames, signal: controller.signal, duplex: "half",
+    } as RequestInit);
+    const handling = handleServiceWebSocket(request, state, write, sendClose, controller.signal)
+      .catch(() => { }).finally(() => {
+        lifecycle.controllers.delete(controller);
+        if (!socket.destroyed) socket.end();
+      });
+    lifecycle.requests.add(handling);
+    void handling.finally(() => lifecycle.requests.delete(handling));
+  });
   server.on("listening", () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("配置页需要 TCP 端口");
@@ -349,6 +429,8 @@ export async function startService(directory: string, port: number, managed = fa
     let restarting = false;
     const forceClose = () => {
       for (const controller of lifecycle.controllers) controller.abort();
+      for (const upgraded of lifecycle.upgrades) upgraded.destroy();
+      lifecycle.upgrades.clear();
       server.closeAllConnections();
     };
     const close = (force = false): Promise<void> => {
@@ -364,6 +446,10 @@ export async function startService(directory: string, port: number, managed = fa
       lifecycle.idleTimer = undefined;
       for (const lease of lifecycle.leases) lease.end();
       lifecycle.leases.clear();
+      // Upgraded WebSocket connections are long-lived streams, not HTTP
+      // responses: end them now so they cannot hold shutdown until forceClose.
+      for (const upgraded of lifecycle.upgrades) upgraded.destroy();
+      lifecycle.upgrades.clear();
       onStopping?.(force, restarting);
       closing = (async () => {
         const stopped = Promise.withResolvers<void>();

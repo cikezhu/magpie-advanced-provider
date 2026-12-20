@@ -152,18 +152,46 @@ export async function copyBody(upstream: Response, output: StreamOutput) {
   await output.close();
 }
 
+const SSE_ERROR_EVENTS: Readonly<Record<string, true>> = { error: true, "response.failed": true, "response.cancelled": true };
+function isSSEError(value: JsonObject | null | undefined) {
+  return !!value && (!!value.error || SSE_ERROR_EVENTS[String(value.type)] === true);
+}
+
+// Mid-response SSE errors are terminal: response.failed/error/cancelled events
+// and HTTP-2xx JSON error envelopes count as failures despite the 2xx status.
+export function replyFailed(protocol: Protocol, contentType: string | null, text: string) {
+  if (contentType?.includes("text/event-stream")) {
+    for (const raw of text.split(/\r?\n\r?\n/)) {
+      const data = raw.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+      if (!data || data === "[DONE]") continue;
+      let event: JsonObject;
+      try { event = JSON.parse(data); } catch { continue; }
+      if (!event || typeof event !== "object") continue;
+      if (isSSEError(event) || (event.response && isSSEError(event.response))) return true;
+    }
+    return false;
+  }
+  let body: JsonObject;
+  try { body = JSON.parse(text); } catch { return false; }
+  if (!body || typeof body !== "object") return false;
+  return isSSEError(body) || (protocol !== "chat" && (body.status === "failed" || body.status === "cancelled"));
+}
+
 type ResponseObserver = (reply: JsonObject) => void | Promise<void>;
 
-export async function relaySSE(upstream: Response, output: StreamOutput, original: JsonObject, commit: ResponseObserver, observe: ResponseObserver) {
+export async function relaySSE(upstream: Response, output: StreamOutput, original: JsonObject, commit: ResponseObserver, observe: ResponseObserver, onTerminalError?: () => void) {
   const encoder = new TextEncoder();
   const write = (text: string) => output.write(encoder.encode(text));
-  const decoder = new TextDecoder(); let buffer = "", terminal = false;
+  const decoder = new TextDecoder(); let buffer = "", terminal = false, failed = false;
   async function frame(raw: string) {
     const parts = raw.split(/\r?\n/);
     const lines = parts.filter((x) => x.startsWith("data:")).map((x) => x.slice(5).replace(/^ /, ""));
     if (!lines.length || lines.join("\n") === "[DONE]") { await write(raw); return; }
     let event: JsonObject;
     try { event = JSON.parse(lines.join("\n")); } catch { await write(raw); return; }
+    if (!failed && (isSSEError(event) || (event?.response && typeof event.response === "object" && isSSEError(event.response)))) {
+      failed = true; onTerminalError?.();
+    }
     if (event?.response && typeof event.response === "object") {
       if (!terminal && typeof event.response.id === "string") await observe(event.response);
       if (TERMINAL.has(event.type)) { await commit(event.response); terminal = true; }
@@ -180,29 +208,37 @@ export async function relaySSE(upstream: Response, output: StreamOutput, origina
       await write(rewritten);
     } else await write(raw);
   }
-  for await (const chunk of upstream.body!) {
-    buffer += decoder.decode(chunk, { stream: true });
-    if (buffer.length > 16 * 1024 * 1024) throw new Error("SSE event too large");
-    let boundary;
-    while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
-      const end = boundary.index + boundary[0].length;
-      await frame(buffer.slice(0, end)); buffer = buffer.slice(end);
+  try {
+    for await (const chunk of upstream.body!) {
+      buffer += decoder.decode(chunk, { stream: true });
+      if (buffer.length > 16 * 1024 * 1024) throw new Error("SSE event too large");
+      let boundary;
+      while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+        const end = boundary.index + boundary[0].length;
+        await frame(buffer.slice(0, end)); buffer = buffer.slice(end);
+      }
     }
+    buffer += decoder.decode();
+    if (buffer) await frame(buffer);
+    await output.close();
+  } finally {
+    if (!terminal && !failed) onTerminalError?.();
   }
-  buffer += decoder.decode();
-  if (buffer) await frame(buffer);
-  await output.close();
 }
 
-export async function relayMessageSSE(response: Response, output: StreamOutput, protocol: Protocol, commit: () => void | Promise<void>, choices = 1) {
+export async function relayMessageSSE(response: Response, output: StreamOutput, protocol: Protocol, commit: () => void | Promise<void>, choices = 1, onTerminalError?: () => void) {
   const decoder = new TextDecoder(), encoder = new TextEncoder(), finished = new Set<number>();
-  let buffer = "", terminal = false, stopReason: string | undefined;
+  let buffer = "", terminal = false, stopReason: string | undefined, failed = false;
   async function frame(raw: string) {
     const data = raw.split(/\r?\n/).filter((s) => s.startsWith("data:")).map((s) => s.slice(5).trimStart()).join("\n");
     if (data && data !== "[DONE]") {
       let event: JsonObject;
       try { event = JSON.parse(data); } catch { await output.write(encoder.encode(raw)); return; }
-      if (!event || typeof event !== "object" || event.error || event.type === "error") { await output.write(encoder.encode(raw)); return; }
+      if (!event || typeof event !== "object") { await output.write(encoder.encode(raw)); return; }
+      if (isSSEError(event)) {
+        if (!failed) { failed = true; onTerminalError?.(); }
+        await output.write(encoder.encode(raw)); return;
+      }
       if (protocol === "chat" && Array.isArray(event.choices)) for (const choice of event.choices) {
         if (typeof choice?.finish_reason === "string" && choice.finish_reason) finished.add(choice.index);
       }
@@ -214,17 +250,21 @@ export async function relayMessageSSE(response: Response, output: StreamOutput, 
     if (protocol === "chat" && data === "[DONE]" && finished.size >= choices && !terminal) { await commit(); terminal = true; }
     await output.write(encoder.encode(raw));
   }
-  for await (const chunk of response.body!) {
-    buffer += decoder.decode(chunk, { stream: true });
-    if (buffer.length > 16 * 1024 * 1024) throw new Error("SSE event too large");
-    let boundary;
-    while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
-      const end = boundary.index + boundary[0].length;
-      await frame(buffer.slice(0, end)); buffer = buffer.slice(end);
+  try {
+    for await (const chunk of response.body!) {
+      buffer += decoder.decode(chunk, { stream: true });
+      if (buffer.length > 16 * 1024 * 1024) throw new Error("SSE event too large");
+      let boundary;
+      while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+        const end = boundary.index + boundary[0].length;
+        await frame(buffer.slice(0, end)); buffer = buffer.slice(end);
+      }
     }
+    buffer += decoder.decode();
+    if (buffer) await frame(buffer);
+    await output.close();
+  } finally {
+    if (!terminal && !failed) onTerminalError?.();
   }
-  buffer += decoder.decode();
-  if (buffer) await frame(buffer);
-  await output.close();
 }
 

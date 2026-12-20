@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http";
 import { resolve } from "node:path";
@@ -10,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { serviceDirectory, serviceVersion, unavailableMessage, type ProviderDescriptor, type ServiceClient } from "./service-contract.ts";
 import { ensurePrivateDirectory } from "./private-files.ts";
 import { SessionLocks } from "./session-store.ts";
+import { acceptKey, closeFrame, decodeFrames, encodeFrame, pongFrame, type WebSocketLike } from "./websocket-frames.ts";
 
 interface Connection { port: number; token: string }
 const pending = new Map<string, Promise<ServiceClient>>();
@@ -194,6 +196,68 @@ async function connectExisting(config: Connection, signal: AbortSignal): Promise
       headers.set("x-service-registration", state.manifest.registrationRevision);
       try { return await localFetch(new Request(input, { headers })); }
       catch { throw new Error(unavailableMessage); }
+    },
+    connectWebSocket(url: string, headers: Headers, signal?: AbortSignal): Promise<WebSocketLike> {
+      const target = new URL(url);
+      if (target.origin !== origin || !/^\/internal\/providers\/[a-z0-9][a-z0-9_-]*\/accounts\/[a-z0-9_-]+\/v1\/responses$/.test(target.pathname)) {
+        return Promise.reject(new Error(unavailableMessage));
+      }
+      const { promise, resolve, reject } = Promise.withResolvers<WebSocketLike>();
+      const key = randomBytes(16).toString("base64");
+      const request = httpRequest(target, {
+        method: "GET", agent: false,
+        headers: { ...Object.fromEntries(headers), Connection: "Upgrade", Upgrade: "websocket",
+          "Sec-WebSocket-Key": key, "Sec-WebSocket-Version": "13", "x-service-token": state.config.token },
+        signal,
+      });
+      let settled = false;
+      const fail = (error: Error) => { if (settled) return; settled = true; reject(error); };
+      request.once("upgrade", (response, socket, head) => {
+        if (response.statusCode !== 101 || response.headers["sec-websocket-accept"] !== acceptKey(key)) {
+          socket.destroy();
+          fail(new Error(unavailableMessage));
+          return;
+        }
+        settled = true;
+        // node:http emits `upgrade` whenever the server answers 101, even for a
+        // mismatched accept key; `settled` keeps late errors from rejecting.
+        const listeners = new Map<string, Set<(event: unknown) => void>>();
+        const emit = (type: string, event: unknown) => { for (const listener of [...(listeners.get(type) ?? [])]) listener(event); };
+        let rest: Uint8Array = head.length ? new Uint8Array(head) : new Uint8Array(0);
+        socket.on("data", (chunk: Buffer) => {
+          const combined = Buffer.concat([rest, chunk]);
+          const { frames, rest: remaining } = decodeFrames(combined);
+          rest = remaining;
+          for (const frame of frames) {
+            if (frame.opcode === 0x1) emit("message", { data: frame.text });
+            else if (frame.opcode === 0x8) {
+              if (!socket.destroyed && !socket.writableEnded) socket.end(Buffer.from(closeFrame(1000, "", true)));
+              emit("close", { code: 1000 });
+            } else if (frame.opcode === 0x9 && !socket.destroyed && !socket.writableEnded) socket.write(Buffer.from(pongFrame()));
+          }
+        });
+        socket.on("error", (error) => emit("error", { error }));
+        socket.once("close", () => emit("close", { code: 1000 }));
+        resolve({
+          send(data: string) { if (!socket.destroyed && !socket.writableEnded) socket.write(Buffer.from(encodeFrame(data, true))); },
+          close(code = 1000, reason = "") {
+            if (socket.destroyed || socket.writableEnded) return;
+            socket.end(Buffer.from(closeFrame(code, reason, true)));
+          },
+          addEventListener(type, listener) {
+            const set = listeners.get(type) ?? new Set();
+            set.add(listener as (event: unknown) => void);
+            listeners.set(type, set);
+          },
+          removeEventListener(type, listener) {
+            listeners.get(type)?.delete(listener as (event: unknown) => void);
+          },
+        });
+      });
+      request.once("response", (response) => { response.resume(); fail(new Error(unavailableMessage)); });
+      request.once("error", () => fail(new Error(unavailableMessage)));
+      request.end();
+      return promise;
     },
   };
 }

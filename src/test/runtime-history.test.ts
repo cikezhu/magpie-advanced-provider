@@ -34,6 +34,54 @@ t.after(async () => { globalThis.fetch = previous; await rm(directory, { recursi
   await reopened.retire();
 });
 
+test("Responses SSE response.failed is counted as a failed request despite HTTP 200", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "provider-runtime-sse-history-"));
+  const file = join(directory, "request-history", "requests.sqlite");
+  const previous = globalThis.fetch;
+  const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+  globalThis.fetch = async () => new Response([
+    frame({ type: "response.created", response: { id: "bad", status: "in_progress" } }),
+    frame({ type: "response.failed", response: { id: "bad", status: "failed", error: { message: "upstream failed midstream" } } }),
+  ].join(""), { status: 200, headers: { "content-type": "text/event-stream" } });
+  const runtime = prepareRuntime({ providers: { a: { baseURL: "https://example.test/v1", key: "fake", models: ["m"], balance: false } } }, { requestHistoryFile: file });
+  t.after(async () => { globalThis.fetch = previous; await runtime.retire(); await rm(directory, { recursive: true, force: true }); });
+  const response = await runtime.forward("a", "key-1", new Request("http://127.0.0.1/internal/providers/a/accounts/key-1/v1/responses", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "m", stream: true, input: [{ role: "user", content: "hello" }] }),
+  }));
+  assert.equal(response.status, 200);
+  await response.text();
+  const history = (await runtime.overview())[0].history;
+  assert.equal(history.at(-1)?.successCount, 0);
+  assert.equal(history.at(-1)?.failureCount, 1);
+});
+
+test("failure records retain upstream request and response details for current-day errors", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "provider-runtime-failure-details-"));
+  const file = join(directory, "request-history", "requests.sqlite");
+  const previous = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ error: { message: "upstream said secret-key failed" } }, { status: 503 });
+  const runtime = prepareRuntime({ providers: { a: { baseURL: "https://example.test/v1", key: "secret-key", models: ["m"], balance: false } } }, { requestHistoryFile: file });
+  t.after(async () => { globalThis.fetch = previous; await runtime.retire(); await rm(directory, { recursive: true, force: true }); });
+  const request = new Request("http://127.0.0.1/internal/providers/a/accounts/key-1/v1/responses", {
+    method: "POST", headers: { "content-type": "application/json", authorization: "Bearer secret-key" },
+    body: JSON.stringify({ model: "m", input: [{ role: "user", content: "hello" }] }),
+  });
+  const response = await runtime.forward("a", "key-1", request);
+  assert.equal(response.status, 503);
+  await response.text();
+  const failures = await runtime.failures!();
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].providerId, "a");
+  assert.equal(failures[0].accountId, "key-1");
+  assert.equal(failures[0].status, 503);
+  assert.equal(failures[0].method, "POST");
+  assert.equal(failures[0].url, "https://example.test/v1/responses");
+  assert.deepEqual(failures[0].requestHeaders, { authorization: "[REDACTED]", "content-type": "application/json" });
+  assert.match(failures[0].requestBody ?? "", /hello/);
+  assert.match(failures[0].responseBody ?? "", /upstream said/);
+  assert.doesNotMatch(JSON.stringify(failures), /secret-key/);
+});
+
 test("pool fallback records one final attribution under the selected virtual key without storing secrets", async t => {
   const directory = await mkdtemp(join(tmpdir(), "provider-pool-history-"));
   const previous = globalThis.fetch;

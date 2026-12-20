@@ -306,6 +306,22 @@ test("pool member overview refresh and checkin use independent saved credentials
   assert.deepEqual(seen.slice(0, 2), ["wallet-first", "wallet-second"]);
 });
 
+test("failures endpoint requires page authorization and exposes current-day upstream failure details", async t => {
+  const { base, headers, config } = await fixture(t);
+  const initial = await (await config("get")).json();
+  const saved = await (await config("set", { revision: initial.revision, options: { providers: { manual: {
+    baseURL: "https://example.test/v1", models: ["m"], balance: false, key: "fixture-secret",
+  } } } })).json();
+  const post = (body: unknown = {}, overrides = {}) => fetch(base + "api/failures", { method: "POST", headers: { ...headers, ...overrides }, body: JSON.stringify(body) });
+  assert.equal((await post({ extra: true })).status, 400);
+  assert.equal((await post({}, { "X-Page-Token": "expired" })).status, 403);
+  assert.equal((await post({}, { Origin: "https://other.example" })).status, 403);
+  assert.equal((await post({}, { "Content-Type": "text/plain" })).status, 415);
+  assert.deepEqual(await (await post()).json(), { failures: [] });
+  const failure = await post({}, {});
+  assert.equal(failure.headers.get("cache-control"), "no-store");
+});
+
 test("private config endpoints enforce page authorization, revision conflicts and saved Telegram bindings", async t => {
   const { base, api, config, headers } = await fixture(t);
   const initialResponse = await config("get");

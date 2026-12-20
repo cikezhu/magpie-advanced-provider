@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import type { WebSocketLike } from "./websocket-frames.ts";
 
 export function serviceDirectory(): string {
   return resolve(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "advanced-provider");
@@ -19,6 +20,7 @@ export interface ServiceClient {
   origin: string;
   manifest: { registrationRevision: string; slots: (ProviderDescriptor | null)[] };
   request(request: Request): Promise<Response>;
+  connectWebSocket?(url: string, headers: Headers, signal?: AbortSignal): Promise<WebSocketLike>;
 }
 
 export const pageAssets: Record<string, string> = {

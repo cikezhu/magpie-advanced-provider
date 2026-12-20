@@ -28,14 +28,8 @@ globalThis.AutocompactShell = function (deps: PageShellDeps): PageShell {
   }
 
   function renderNotices() {
-    const legacyLayers = [
-      ["全局", state.options.global] as const,
-      ...Object.entries(isObj(state.options.templates) ? state.options.templates : {}).map(([name, layer]) => [`模板 ${name}`, layer] as const),
-      ...Object.entries(isObj(state.options.providers) ? state.options.providers : {}).map(([name, layer]) => [`供应商 ${name}`, layer] as const),
-    ].filter(([, layer]) => isObj(layer) && layer.enableWebSocket === true).map(([name]) => name);
     fill(notices,
       Object.hasOwn(state.options, "pagePort") ? h("p", { class: "hint warn" }, portWarning) : null,
-      legacyLayers.length ? h("p", { class: "hint warn" }, `WebSocket 已停用，使用 HTTP/SSE。配置位置：${legacyLayers.join("、")}。`) : null,
       !Object.keys(isObj(state.options.providers) ? state.options.providers : {}).length ? h("p", { class: "hint" }, "可在 JSON 源码中粘贴原配置并保存。") : null,
       h("p", { class: "hint" }, "旧 Magpie 配置和凭据需自行清理。"));
   }
@@ -46,7 +40,7 @@ globalThis.AutocompactShell = function (deps: PageShellDeps): PageShell {
   }
 
   // ---------- 选中项与图层 ----------
-  const scopeOf = (sel: PageSelection): PageScope => (sel.kind === "global" || sel.kind === "routes" || sel.kind === "telegram" || sel.kind === "overview" ? "global" : sel.kind === "template" ? `template:${sel.name}` : sel.kind === "provider" ? `provider:${sel.name}` : "root");
+  const scopeOf = (sel: PageSelection): PageScope => (sel.kind === "global" || sel.kind === "routes" || sel.kind === "telegram" || sel.kind === "overview" || sel.kind === "failures" ? "global" : sel.kind === "template" ? `template:${sel.name}` : sel.kind === "provider" ? `provider:${sel.name}` : "root");
   function layerOf(sel: PageSelection) {
     const o = state.options;
     if (sel.kind === "global" || sel.kind === "telegram") return (o.global ??= {});
@@ -55,7 +49,7 @@ globalThis.AutocompactShell = function (deps: PageShellDeps): PageShell {
     return undefined;
   }
   function ensureSelection() {
-    if (state.sel.kind !== "json" && state.sel.kind !== "routes" && state.sel.kind !== "telegram" && state.sel.kind !== "overview" && !layerOf(state.sel)) state.sel = { kind: "global" };
+    if (state.sel.kind !== "json" && state.sel.kind !== "routes" && state.sel.kind !== "telegram" && state.sel.kind !== "overview" && state.sel.kind !== "failures" && !layerOf(state.sel)) state.sel = { kind: "global" };
   }
 
   // ---------- 变更与校验 ----------
@@ -114,6 +108,7 @@ globalThis.AutocompactShell = function (deps: PageShellDeps): PageShell {
     const providers = Object.entries(isObj(o.providers) ? o.providers : {});
     fill(sidebar,
       item({ kind: "overview" }, "概览"),
+      item({ kind: "failures" }, "失败记录"),
       item({ kind: "global" }, "全局设置"),
       item({ kind: "routes" }, "路由管理"),
       item({ kind: "telegram" }, "Telegram Accounts", { scope: "global", tag: isObj(state.options.global?.telegramAccounts) ? "已配置" : undefined }),

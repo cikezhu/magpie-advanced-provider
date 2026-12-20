@@ -64,6 +64,7 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, protocol: "gemini" }),
     wrap({ ...base, protocol: "chat", enableAlphaSearch: true }),
     wrap({ ...base, protocol: "chat", enableWebSocket: true }),
+    wrap({ ...base, enableWebSocket: true }),
     wrap({ ...base, protocol: "chat", enableSearch: true }),
     wrap({ ...base, models: [] }),
     wrap({ ...base, models: {} }),
@@ -588,6 +589,16 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
   checkFields(true);
   assert.equal(page.field("消息数上限").children.find((el) => el.tag === "input").attrs.placeholder, "继承：40", "供应商解析到所引用模板的有效继承值");
   assert.equal(page.field("压缩目标比例").children.find((el) => el.tag === "input").attrs.placeholder, "继承：0.7", "供应商同时继承全局未被模板覆盖的字段");
+});
+
+test("WebSocket 传输开关仅对 responses 供应商可用，保存后不再提示已停用", async () => {
+  const page = await loadPage(wrap({ ...base, enableWebSocket: true }));
+  assert.equal(page.all(page.field("WebSocket 传输")!).find((el) => el.tag === "select")!.children.find((option) => option.selected)!.textContent, "开启");
+  assert.doesNotMatch(page.roots.main.textContent, /已停用/);
+  const newPage = await loadPage(wrap({ ...base }));
+  assert.equal(newPage.all(newPage.field("WebSocket 传输")!).find((el) => el.tag === "select")!.children.find((option) => option.selected)!.textContent, "继承（关闭）");
+  const chat = await loadPage(wrap({ ...base, protocol: "chat" }));
+  assert.equal(chat.field("WebSocket 传输")!.className.includes("disabled"), true);
 });
 
 test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并保存字符串选项", async () => {
@@ -1942,4 +1953,22 @@ test("页面令牌因服务重启轮换后自动读取新令牌并重试配置�
   assert.doesNotMatch(page.roots.status.textContent, /失效/);
   assert.deepEqual(page.requests.map((entry) => entry.action), ["get"]);
   assert.equal(runtime.token, "new-token");
+});
+
+test("失败记录页按当天记录展示请求响应详情并支持筛选", async () => {
+  const page = await loadPage(wrap({ ...base, key: "secret-key" }), { overviewPage: true, fetch(url: string, init: RequestInit = {}) {
+    if (url === "api/failures") return Response.json({ failures: [
+      { id: 1, eventId: "e1", providerId: "main", accountId: "key-1", at: Date.now(), method: "POST", url: "https://a.test/v1/responses", status: 200, contentType: "text/event-stream", error: "sse_error", errorMessage: "midstream failed", requestHeaders: { authorization: "[REDACTED]" }, requestBody: "{\"input\":\"hello\"}", responseHeaders: { "content-type": "text/event-stream" }, responseBody: "data: boom" },
+      { id: 2, eventId: "e2", providerId: "other", accountId: "key-2", at: Date.now(), method: "POST", url: "https://b.test/v1/responses", status: 502, contentType: "text/plain", error: "http_error", errorMessage: "bad gateway", requestHeaders: null, requestBody: null, responseHeaders: null, responseBody: "raw" },
+    ] });
+    return undefined;
+  } });
+  page.nav("失败记录").fire("click");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const text = page.roots.main.textContent;
+  assert.match(text, /midstream failed/);
+  assert.match(text, /bad gateway/);
+  assert.match(text, /当日失败 2 \/ 2 条/);
+  assert.doesNotMatch(text, /secret-key/);
+  assert.match(text, /授权|请求体|上游原始响应/);
 });

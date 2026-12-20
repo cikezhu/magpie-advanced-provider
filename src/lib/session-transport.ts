@@ -4,6 +4,7 @@ import type { PolicyOptions, StatefulPolicy } from "./core.ts";
 import type { CompactedBody, CompactionCallbacks, SummaryPayload } from "./session-compaction.ts";
 import type { ModelMap, ProviderConfig, SummaryTarget } from "./provider-config.ts";
 import type { Affinity, AffinityBinding, UpstreamAttribution, UpstreamFallback, UpstreamInit } from "./upstream-fallback.ts";
+import type { UpstreamWebSocket } from "./upstream-websocket.ts";
 import type { StreamOutput } from "./session-http.ts";
 import type { IdleTimeout, Progress, TransportFetch } from "./session-request.ts";
 import type { ProgressPrefix, StreamPrefix } from "./session-stream-prefix.ts";
@@ -17,14 +18,30 @@ import { readNativeResponse } from "./native.ts";
 import { historyPrefixKeys } from "./history-cache.ts";
 import { clientSessionKey, mappedRequest } from "./session-identity.ts";
 import { SessionStore, SessionLocks, hash } from "./session-store.ts";
-import { createDiagnosticLog, describeItems, failureDetails } from "./diagnostics.ts";
+import { createDiagnosticLog, describeItems, failureCode, failureDetails } from "./diagnostics.ts";
 import { createUpstreamFallback } from "./upstream-fallback.ts";
 import { HTTPError, idleTimeout, fetchProgress } from "./session-request.ts";
-import { headersFrom, jsonReply, readText, readJSON, requireUpstreamSuccess, upstreamError, errorBody, inputItems, nonEmptyMessages, withContextWindowPrompt, clientReply, outputStream, copyBody, relaySSE, relayMessageSSE } from "./session-http.ts";
+import { headersFrom, jsonReply, readText, readJSON, requireUpstreamSuccess, upstreamError, errorBody, inputItems, nonEmptyMessages, withContextWindowPrompt, clientReply, outputStream, copyBody, relaySSE, relayMessageSSE, replyFailed } from "./session-http.ts";
 import { progressPrefix, prefixes, writeStreamError, withKeepalive } from "./session-stream-prefix.ts";
 
 const TERMINAL_STATUS = new Set(["completed", "incomplete", "failed", "cancelled"]);
 const ROTATION_VERSION = 1;
+
+export interface FailureCapture {
+  providerId: string;
+  accountId: string;
+  at: number;
+  method: string;
+  url: string;
+  status: number | null;
+  contentType: string | null;
+  error: string;
+  errorMessage: string | null;
+  requestHeaders: Record<string, string> | null;
+  requestBody: string | null;
+  responseHeaders: Record<string, string> | null;
+  responseBody: string | null;
+}
 
 export interface SessionTransport {
   store: SessionStore;
@@ -32,11 +49,32 @@ export interface SessionTransport {
   close(): Promise<void>;
 }
 
+interface FailureCaptureSink {
+  recordFailure(providerId: string, accountId: string, failure: Omit<FailureCapture, "providerId" | "accountId">): Promise<void>;
+}
+
+interface FailureAttempt {
+  provider: string;
+  accountId?: string;
+  method: string;
+  url: string;
+  requestHeaders: Record<string, string>;
+  requestBody: string | null;
+  status?: number;
+  contentType?: string;
+  responseHeaders?: Record<string, string>;
+  responseBody?: string;
+}
+
 interface TransportDependencies {
   stateDir: string;
   fetchImpl?: TransportFetch;
   summaryProviders?: Record<string, ProviderConfig>;
   upstreams?: Map<string, UpstreamFallback>;
+  upstreamWebSockets?: Map<string, UpstreamWebSocket>;
+  failureSink?: FailureCaptureSink;
+  failureAccountId?: (provider: string, key?: string) => string;
+  redact?: (provider: string, text: string) => string;
 }
 
 interface Route {
@@ -76,7 +114,7 @@ function storedRotationState(record: RotationRecord | null, limit?: number) {
 }
 
 export async function createSessionTransport(options: PolicyOptions,
-  { stateDir, fetchImpl = fetch, summaryProviders = {}, upstreams: supplied }: TransportDependencies): Promise<SessionTransport> {
+  { stateDir, fetchImpl = fetch, summaryProviders = {}, upstreams: supplied, upstreamWebSockets, failureSink, failureAccountId, redact = (_, text) => text }: TransportDependencies): Promise<SessionTransport> {
   const upstreams = supplied ?? new Map(Object.entries(summaryProviders).filter(([, config]) => config.enabled !== false)
     .map(([id, config]) => [id, createUpstreamFallback(config, id)]));
   const store = new SessionStore(stateDir), locks = new SessionLocks(stateDir);
@@ -92,9 +130,38 @@ export async function createSessionTransport(options: PolicyOptions,
     configured.set(id, { policy: policy as StatefulPolicy, target, models: local?.models ?? {}, scope });
   }
   await store.start();
+  const reportFailure = async (provider: string, attempt: FailureAttempt, error: string, errorMessage: string | null, accountId?: string) => {
+    if (!failureSink) return;
+    try {
+      const resolvedAccountId = accountId ?? attempt.accountId ?? "unknown";
+      await failureSink.recordFailure(provider, resolvedAccountId, { at: Date.now(), method: attempt.method, url: attempt.url,
+        status: attempt.status ?? null, contentType: attempt.contentType ?? null, error, errorMessage,
+        requestHeaders: attempt.requestHeaders, requestBody: attempt.requestBody,
+        responseHeaders: attempt.responseHeaders ?? null, responseBody: attempt.responseBody ?? null });
+    } catch { /* request accounting must never break inference */ }
+  };
+  const redactText = (provider: string, text: string, max = 256 * 1024) =>
+    redact(provider, text).split("\n").map((line) => line.replace(/Bearer\s+[^\s"']+/gi, "Bearer [REDACTED]")).join("\n").slice(0, max);
+  const redactHeaders = (provider: string, headers: HeadersInit | undefined) => {
+    const result: Record<string, string> = {};
+    for (const [name, value] of new Headers(headers)) {
+      const lower = name.toLowerCase();
+      const valueText = /authorization|cookie|token|key|secret|registration/i.test(lower) ? "[REDACTED]" : value;
+      result[lower] = redactText(provider, valueText, 4096);
+    }
+    return result;
+  };
+  const failureAttempt = (provider: string, method: string, url: string, headers: HeadersInit | undefined, body: unknown, accountId?: string): FailureAttempt => {
+    let requestBody: string | null = null;
+    if (typeof body === "string") requestBody = redactText(provider, body);
+    else if (body instanceof Uint8Array) requestBody = redactText(provider, new TextDecoder().decode(body));
+    else if (body instanceof ArrayBuffer) requestBody = redactText(provider, new TextDecoder().decode(new Uint8Array(body)));
+    return { provider, accountId, method, url: String(url), requestHeaders: redactHeaders(provider, headers), requestBody };
+  };
 
   async function handle(req: Request, provider: string, context: Route, client: Client, controller: AbortController,
-    requestTimeout: IdleTimeout, diagnostic?: (event: JsonObject) => void, onUpstreamAttribution?: UpstreamAttribution) {
+    requestTimeout: IdleTimeout, diagnostic?: (event: JsonObject) => void, onUpstreamAttribution?: UpstreamAttribution,
+    incomingAccountId?: string, requestContext?: { accountId?: string; provider: string }) {
     const { deliver } = client;
     const { policy } = context;
     const protocol = protocolOf(policy), endpoint = PROTOCOLS[protocol].path;
@@ -168,6 +235,51 @@ export async function createSessionTransport(options: PolicyOptions,
     // Encrypted prefixes belong to the producing session/key. Anonymous
     // multi-key replays cannot safely claim that identity, so skip their cache.
     const affinityScope = (scope: string | null) => affinityEnabled ? hash(JSON.stringify([scope, affinityId])) : scope;
+    const trackResponse = (provider: string, attempt: FailureAttempt, response: Response, accountId?: string) => {
+      if (!response.body) return response;
+      const reader = response.body.getReader(), decoder = new TextDecoder();
+      let buffer = "", recorded = false, successful = false, stopReason: string | undefined;
+      const record = async (body: string, status: "sse_error" | "incomplete") => {
+        if (recorded || successful) return; recorded = true;
+        await reportFailure(provider, { ...attempt, status: response.status, contentType: response.headers.get("content-type") ?? undefined,
+          responseHeaders: redactHeaders(provider, response.headers), responseBody: redactText(provider, body) }, status,
+          status === "sse_error" ? "上游返回了 SSE 错误事件" : "流在上游返回终态前中断", accountId);
+      };
+      const inspect = (text: string, flush = false) => {
+        const parts = text.split(/\r?\n\r?\n/);
+        const complete = flush ? parts : parts.slice(0, -1);
+        for (const raw of complete) {
+          const data = raw.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+          if (!data) continue;
+          if (data === "[DONE]") { successful = true; continue; }
+          let event: JsonObject;
+          try { event = JSON.parse(data); } catch { continue; }
+          if (!event || typeof event !== "object") continue;
+          const eventType = String(event.type ?? "");
+          const reply = event.response && typeof event.response === "object" ? event.response as JsonObject : event;
+          if (typeof event.delta?.stop_reason === "string") stopReason = event.delta.stop_reason;
+          const terminal = eventType === "response.completed" || eventType === "response.incomplete"
+            || eventType === "message_stop" && !!stopReason
+            || eventType === "finish" || Array.isArray(event.choices) && event.choices.every((choice: JsonObject) => choice && typeof choice === "object" && choice.finish_reason);
+          if (eventType === "error" || eventType === "response.failed" || eventType === "response.cancelled"
+            || reply.type === "error" || reply.type === "response.failed" || reply.type === "response.cancelled"
+            || reply.error || reply.status === "failed" || reply.status === "cancelled") {
+            if (!successful) void record(text, "sse_error");
+          } else if (terminal && !successful) successful = true;
+        }
+      };
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          try {
+            const part = await reader.read();
+            if (part.done) { buffer += decoder.decode(); if (buffer) inspect(buffer, true); if (!recorded && !successful) void record(buffer, "incomplete"); controller.close(); return; }
+            buffer += decoder.decode(part.value, { stream: true }); inspect(buffer); if (buffer.length > 256 * 1024) buffer = buffer.slice(-256 * 1024); controller.enqueue(part.value);
+          } catch (error) { if (!recorded && !successful) void record(buffer || (error instanceof Error ? error.message : ""), "incomplete"); controller.error(error); }
+        },
+        async cancel(reason) { if (!recorded && !successful) void record(buffer || String(reason ?? ""), "incomplete"); await reader.cancel(reason); },
+      });
+      return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+    };
     const trackedFetch = (url: string | URL, init: RequestInit, timeoutMs = 0, onProgress?: Progress,
       upstreamPolicy: StatefulPolicy | NonNullable<Route["target"]> = policy) => {
       // URL/key fallback candidates share this stage's request-level deadline.
@@ -182,11 +294,48 @@ export async function createSessionTransport(options: PolicyOptions,
       if (upstreamPolicy.rejectUnauthorized === false) {
         fetchInit = { ...fetchInit, tls: { ...fetchInit?.tls, rejectUnauthorized: false } };
       }
-      const attempt = (target: string | URL, outgoing: RequestInit) => fetchProgress(fetchImpl, target, outgoing, requestTimeout, timeoutMs, onProgress);
+      const failureProvider = upstreamPolicy === policy ? provider : upstreamPolicy.id ?? provider;
+      const attempt = async (target: string | URL, outgoing: RequestInit) => {
+        const attemptInfo = failureAttempt(failureProvider, outgoing.method ?? "GET", String(target), outgoing.headers, outgoing.body, incomingAccountId);
+        try {
+          const response = await fetchProgress(fetchImpl, target, outgoing, requestTimeout, timeoutMs, onProgress);
+          if (!response.ok) {
+            const body = (response.headers.get("content-type") ?? "").includes("text/event-stream") ? "" : await response.clone().text().then((text) => text.slice(0, 256 * 1024)).catch(() => "");
+            await reportFailure(failureProvider,
+              { ...attemptInfo, status: response.status, contentType: response.headers.get("content-type") ?? undefined,
+                responseHeaders: redactHeaders(failureProvider, response.headers),
+                responseBody: redactText(failureProvider, body) },
+              "http_error", response.statusText || `HTTP ${response.status}`);
+          } else if (response.headers.get("content-type")?.includes("text/event-stream")) {
+            return trackResponse(failureProvider, attemptInfo, response, incomingAccountId);
+          }
+          return response;
+        } catch (error) {
+          await reportFailure(failureProvider, attemptInfo,
+            failureCode(error), error instanceof Error ? error.message : String(error), incomingAccountId);
+          throw error;
+        }
+      };
       const upstream = upstreams.get(upstreamPolicy === policy ? provider : upstreamPolicy.id!);
       if (!upstream) return attempt(url, fetchInit);
       const report = upstreamPolicy === policy ? onUpstreamAttribution : undefined;
-      return upstream.fetch(url, fetchInit, attempt, upstreamPolicy === policy ? affinity : undefined, report);
+      // `enableWebSocket` routes Responses inference over a per-provider
+      // WebSocket; key/URL rotation stays in `upstream.fetch`. Other routes
+      // (compaction, summaries, discovery, management) keep the HTTP stage.
+      const webSocket = upstreamPolicy === policy && upstreamWebSockets?.has(provider) ? upstreamWebSockets.get(provider) : undefined;
+      const wsAttempt = webSocket && protocolOf(upstreamPolicy) === "responses"
+        && (fetchInit.method ?? "POST") === "POST" && new URL(String(url)).pathname.endsWith("/responses")
+        ? async (target: string | URL, outgoing: RequestInit) => {
+          try {
+            return await webSocket.fetch(target, outgoing, upstreamPolicy === policy ? affinity : undefined, report);
+          } catch (error) {
+            await reportFailure(failureProvider, failureAttempt(failureProvider, outgoing.method ?? "POST", String(target), outgoing.headers, outgoing.body, incomingAccountId),
+              failureCode(error), error instanceof Error ? error.message : String(error), incomingAccountId);
+            throw error;
+          }
+        }
+        : undefined;
+      return upstream.fetch(url, fetchInit, wsAttempt ?? attempt, upstreamPolicy === policy ? affinity : undefined, report);
     };
     let progress: ProgressPrefix | undefined;
     const openStream = () => stream(new Response(null, { headers: { "content-type": "text/event-stream" } }));
@@ -386,13 +535,18 @@ export async function createSessionTransport(options: PolicyOptions,
         };
         if (response.headers.get("content-type")?.includes("text/event-stream")) {
           client.prefix = null;
-          try { await relayMessageSSE(response, noticeOutput ? notice!.writer(noticeOutput) : stream(response), protocol, commit, original.n ?? 1); }
+          try { await relayMessageSSE(response, noticeOutput ? notice!.writer(noticeOutput) : stream(response), protocol, commit, original.n ?? 1, () => onUpstreamAttribution?.("", "failed")); }
           catch (error) { diagnostic?.({ event: "inference_stream_failed", ...failureDetails(error, signal) }); throw error; }
         } else {
           const text = await response.text();
           let reply;
           try { reply = JSON.parse(text); } catch {}
           if (noticeOutput && reply?.error) throw upstreamError(response.status, reply.error);
+          if (response.ok && replyFailed(protocol, response.headers.get("content-type"), text)) {
+            onUpstreamAttribution?.("", "failed");
+            await reportFailure(provider, failureAttempt(provider, "POST", upstreamURL.href, headers, text, incomingAccountId),
+              "http_error_envelope", "上游返回错误响应", incomingAccountId);
+          }
           const terminal = protocol === "chat" ? Array.isArray(reply?.choices) && reply.choices.length >= (original.n ?? 1) && reply.choices.every((c: JsonObject) => c?.message && c.finish_reason)
             : reply?.type === "message" && Array.isArray(reply.content) && reply.stop_reason;
           if (!reply?.error && terminal) await commit();
@@ -482,7 +636,20 @@ export async function createSessionTransport(options: PolicyOptions,
         const outgoing = { ...original, input: nonEmptyMessages(inputItems(original.input)) };
         const response = await trackedFetch(req.url, { method: req.method, headers,
           body: JSON.stringify(outgoing), signal: requestSignal, redirect: "error" });
-        await copyBody(response, stream(response)); return;
+        if (!response.ok) { await copyBody(response, stream(response)); return; }
+        if (response.headers.get("content-type")?.includes("text/event-stream")) {
+          await relaySSE(response, stream(response), { input: [], stream: true }, () => {}, () => {},
+            () => onUpstreamAttribution?.("", "failed"));
+          return;
+        }
+        const text = await response.text();
+        if (replyFailed(protocol, response.headers.get("content-type"), text)) {
+          onUpstreamAttribution?.("", "failed");
+          await reportFailure(provider, failureAttempt(provider, req.method, req.url, headers, text, incomingAccountId),
+            "http_error_envelope", "上游返回错误响应", incomingAccountId);
+        }
+        await copyBody(new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers }), stream(response));
+        return;
       }
     }
     await locks.run(key, signal, async () => {
@@ -707,7 +874,7 @@ export async function createSessionTransport(options: PolicyOptions,
       }
       if (response.headers.get("content-type")?.includes("text/event-stream")) {
         client.prefix = null;
-        try { await relaySSE(response, noticeOutput ? notice!.writer(noticeOutput) : stream(response), original, commit, observe); }
+        try { await relaySSE(response, noticeOutput ? notice!.writer(noticeOutput) : stream(response), original, commit, observe, () => onUpstreamAttribution?.("", "failed")); }
         catch (error) { diagnostic?.({ event: "inference_stream_failed", ...failureDetails(error, signal) }); throw error; }
       }
       else {
@@ -715,6 +882,11 @@ export async function createSessionTransport(options: PolicyOptions,
         let reply;
         try { reply = JSON.parse(text); } catch {}
         if (noticeOutput && reply?.error) throw upstreamError(response.status, reply.error);
+        if (response.ok && replyFailed(protocol, response.headers.get("content-type"), text)) {
+          onUpstreamAttribution?.("", "failed");
+          await reportFailure(provider, failureAttempt(provider, "POST", upstreamURL.href, headers, text, incomingAccountId),
+            "http_error_envelope", "上游返回错误响应", incomingAccountId);
+        }
         await commit(reply);
         if (noticeOutput) { await noticeOutput.write(new TextEncoder().encode(text)); await noticeOutput.close(); }
         else if (reply && typeof reply === "object" && !reply.error && (original.previous_response_id || original.conversation || (notice && Array.isArray(reply.output))))
@@ -735,7 +907,8 @@ export async function createSessionTransport(options: PolicyOptions,
       const diagnostic = policy.diagnostics ? createDiagnosticLog(provider, protocol) : undefined;
       const { promise: response, resolve } = Promise.withResolvers<Response>();
       const client: Client = { deliver: resolve };
-      const task = handle(req, provider, context, client, controller, requestTimeout, diagnostic, onUpstreamAttribution).catch((error) => {
+      const incomingAccountId = failureAccountId?.(provider, req.headers.get("authorization") ?? req.headers.get("x-api-key") ?? undefined);
+      const task = handle(req, provider, context, client, controller, requestTimeout, diagnostic, onUpstreamAttribution, incomingAccountId).catch((error) => {
         const { output, prefix } = client;
         if (!(error instanceof CompactionError)) diagnostic?.({ event: "request_failed", ...failureDetails(error, requestTimeout.signal) });
         if (output && (!prefix || requestTimeout.signal.aborted)) return output.abort(error).catch(() => {});

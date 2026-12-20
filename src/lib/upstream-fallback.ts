@@ -20,7 +20,10 @@ export interface Affinity {
   onSuccess?(binding: AffinityBinding): unknown;
 }
 
-export type UpstreamAttribution = (key: string) => void;
+export type RequestOutcome = "completed" | "failed";
+// `outcome: "failed"` marks a request whose body revealed a terminal error
+// (mid-response SSE error, JSON error envelope, or failed status) after 2xx.
+export type UpstreamAttribution = (key: string, outcome?: RequestOutcome) => void;
 
 export interface UpstreamFallback {
   scope: string;
