@@ -1,11 +1,19 @@
-// 配置页资源：优先使用 page/editor/ 下的预构建产物（NPM/Artifact 安装）；
-// 没有预构建时从 src/page 源码构建：编辑器 Vue 应用用 Bun.build，Node 宿主回退 esbuild；
-// classic 脚本直接读取 src/page 源文件去类型。
-import { readFile } from "node:fs/promises";
+// 配置页资源：优先使用 page/editor/ 下的预构建产物（发布包内置，含 manifest.json 源哈希）。
+// 源哈希一致时直接使用预构建产物，不需要构建依赖；
+// 仓库/GitHub 安装与本地开发没有预构建，或源哈希不匹配时在运行时构建：
+// 编辑器 Vue 应用在 Bun 宿主用 Bun.build，Node 宿主回退 esbuild；classic 脚本直接读取源码去类型。
+// 运行时构建失败但预构建存在时回退预构建。
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
 import * as nodeModule from "node:module";
 import { fileURLToPath } from "node:url";
 
 export type ClassicPageScript = "logic" | "checkin-cron" | "service-bridge";
+
+export const classicPageScripts: ClassicPageScript[] = ["logic", "checkin-cron", "service-bridge"];
+
+/** 仅用于运行时构建配置页的依赖：源码安装需要它们，发布打包时剥离并由预构建产物替代。 */
+export const pageBuildDependencies = ["echarts", "esbuild", "vue", "vue-echarts"];
 
 const sourceRoot = new URL("../page/", import.meta.url);
 const prebuiltRoot = new URL("../../page/editor/", import.meta.url);
@@ -15,6 +23,7 @@ const define = { "process.env.NODE_ENV": '"production"' };
 let editorScriptCache: Promise<string> | undefined;
 const classicScriptCache: Partial<Record<ClassicPageScript, Promise<string>>> = {};
 let bunTranspiler: { transformSync(source: string): string } | undefined;
+let prebuiltFreshness: Promise<boolean> | undefined;
 
 async function readPrebuilt(name: string): Promise<string | undefined> {
   try {
@@ -23,6 +32,38 @@ async function readPrebuilt(name: string): Promise<string | undefined> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+}
+
+/** 从发布包 manifest 中移除配置页构建依赖声明。 */
+export function stripPageBuildDependencies(manifest: { dependencies?: Record<string, string> }): void {
+  if (!manifest.dependencies) return;
+  for (const name of pageBuildDependencies) delete manifest.dependencies[name];
+  if (!Object.keys(manifest.dependencies).length) delete manifest.dependencies;
+}
+
+/** 计算配置页源码摘要，与 page/editor/manifest.json 中的 hash 比对。 */
+export async function pageSourceHash(): Promise<string> {
+  const hash = createHash("sha256");
+  const editorDir = fileURLToPath(new URL("editor/", sourceRoot));
+  const editorNames = (await readdir(editorDir)).filter((name) => name.endsWith(".ts")).sort();
+  for (const name of editorNames) {
+    hash.update(`editor/${name}\0${await readFile(new URL(`editor/${name}`, sourceRoot), "utf8")}\0`);
+  }
+  for (const name of classicPageScripts) {
+    hash.update(`classic/${name}\0${await readFile(new URL(`${name}.ts`, sourceRoot), "utf8")}\0`);
+  }
+  return hash.digest("hex");
+}
+
+function prebuiltFresh(): Promise<boolean> {
+  return prebuiltFreshness ??= (async () => {
+    try {
+      const manifest = JSON.parse((await readPrebuilt("manifest.json")) ?? "null") as { hash?: unknown } | null;
+      return typeof manifest?.hash === "string" && manifest.hash === await pageSourceHash();
+    } catch {
+      return false;
+    }
+  })();
 }
 
 export async function buildEditorScript(): Promise<string> {
@@ -73,7 +114,17 @@ export async function buildClassicScript(name: ClassicPageScript): Promise<strin
 
 export function editorScript(): Promise<string> {
   if (!editorScriptCache) {
-    const loading = (async () => (await readPrebuilt("app.js")) ?? buildEditorScript())();
+    const loading = (async () => {
+      const prebuilt = await readPrebuilt("app.js");
+      if (prebuilt !== undefined && await prebuiltFresh()) return prebuilt;
+      try {
+        return await buildEditorScript();
+      } catch (error) {
+        if (prebuilt === undefined) throw error;
+        console.warn(`[advanced-provider] 配置页运行时构建失败，改用预构建产物：${error instanceof Error ? error.message : String(error)}`);
+        return prebuilt;
+      }
+    })();
     editorScriptCache = loading;
     void loading.catch(() => { if (editorScriptCache === loading) editorScriptCache = undefined; });
   }
@@ -83,7 +134,11 @@ export function editorScript(): Promise<string> {
 export function classicScript(name: ClassicPageScript): Promise<string> {
   const cached = classicScriptCache[name];
   if (cached) return cached;
-  const loading = (async () => (await readPrebuilt(`${name}.js`)) ?? buildClassicScript(name))();
+  const loading = (async () => {
+    const prebuilt = await readPrebuilt(`${name}.js`);
+    if (prebuilt !== undefined && await prebuiltFresh()) return prebuilt;
+    return buildClassicScript(name);
+  })();
   classicScriptCache[name] = loading;
   void loading.catch(() => { if (classicScriptCache[name] === loading) delete classicScriptCache[name]; });
   return loading;

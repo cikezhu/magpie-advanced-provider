@@ -76,6 +76,7 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm test
       - run: pnpm run build:page
+      - run: pnpm run strip:page-build-deps
       - run: npm pack --ignore-scripts
       - uses: actions/upload-artifact@v6
         with:

@@ -1,4 +1,4 @@
-// happy-dom 测试驱动：挂载运行时构建的 Vue 配置页（与页面服务共用 page-build），
+// happy-dom 测试驱动：挂载 Vue 配置页（与页面服务共用 page-build），
 // 提供旧版断言使用的 DOM 查询与事件辅助。
 import { Window } from "happy-dom";
 import { readFileSync, rmSync } from "node:fs";

@@ -185,12 +185,24 @@ importers:
 
   .:
     dependencies:
+      echarts:
+        specifier: ^6.1.0
+        version: 6.1.0
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       qrcode:
         specifier: 1.5.4
         version: 1.5.4
       teleproto:
         specifier: 1.237.0
         version: 1.237.0
+      vue:
+        specifier: ^3.5.48
+        version: 3.5.48(typescript@5.9.3)
+      vue-echarts:
+        specifier: ^8.4.0
+        version: 8.4.0(echarts@6.1.0)(vue@3.5.48(typescript@5.9.3))
       wafer-ts:
         specifier: ^0.1.0
         version: 0.1.0
@@ -201,24 +213,12 @@ importers:
       '@types/qrcode':
         specifier: 1.5.6
         version: 1.5.6
-      echarts:
-        specifier: ^6.1.0
-        version: 6.1.0
-      esbuild:
-        specifier: ^0.28.2
-        version: 0.28.2
       happy-dom:
         specifier: 21.0.4
         version: 21.0.4
       typescript:
         specifier: ~5.9.3
         version: 5.9.3
-      vue:
-        specifier: ^3.5.48
-        version: 3.5.48(typescript@5.9.3)
-      vue-echarts:
-        specifier: ^8.4.0
-        version: 8.4.0(echarts@6.1.0)(vue@3.5.48(typescript@5.9.3))
 
 packages:
 

@@ -305,6 +305,7 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
     } catch (error) {
       if (res.headersSent || res.destroyed) { res.destroy(); return; }
       if (error instanceof LoginError) return fail(res, error.status, error.message);
+      console.error(`[advanced-provider] 配置页服务异常：${error instanceof Error ? error.message : String(error)}`);
       fail(res, 500, "配置页服务异常");
     }
     })().then(() => {});

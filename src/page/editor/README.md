@@ -1,6 +1,6 @@
 # 配置页编辑器（Vue 3 + vue-echarts）
 
-`src/page/editor` 是配置页的 Vue 前端源码。`npm run build:page` 生成 `page/editor/` 预构建产物（随发布包分发）；源码安装没有预构建时，页面服务（`src/lib/page-build.ts`）在运行时打包：Bun 宿主用 `Bun.build`，Node 回退到 `esbuild`。
+`src/page/editor` 是配置页的 Vue 前端源码。仓库不提交构建产物；`pnpm run build:page` 在 `page/editor/` 生成预构建产物与源哈希清单 `manifest.json`（发布工作流生成并内置到发布包）。页面服务（`src/lib/page-build.ts`）在预构建存在且源哈希一致时直接使用；否则在运行时打包：Bun 宿主用 `Bun.build`，Node 回退到 `esbuild`；运行时构建失败则回退已有预构建。
 
 | 文件 | 说明 |
 | --- | --- |
@@ -21,4 +21,4 @@
 | `sections.ts` | 全局/模板/供应商表单的分区与字段定义 |
 | `vnode.ts` | `h` 变长子节点包装（Vue 类型只声明 3 个参数） |
 
-纯逻辑（合并、路径读写、校验、模型元数据）在 `src/page/logic.ts`，页面服务在请求 `/logic.js` 时去类型并以 classic 脚本先行提供给浏览器，暴露为全局 `AutocompactLogic`（`checkin-cron.js`、`service-bridge.js` 同理）。`vue`、`vue-echarts`、`echarts` 与 `esbuild` 在 `devDependencies` 中；发布包通过 `build:page` 内置预构建产物，运行时优先使用，安装后不需要这些依赖。
+纯逻辑（合并、路径读写、校验、模型元数据）在 `src/page/logic.ts`，页面服务在请求 `/logic.js` 时以 classic 脚本提供给浏览器，暴露为全局 `AutocompactLogic`（`checkin-cron.js`、`service-bridge.js` 同理；源哈希一致时直接使用预构建的 `logic.js` 等文件）。`vue`、`vue-echarts`、`echarts` 与 `esbuild` 在 `dependencies` 中，供仓库/源码安装运行时构建使用；发布打包前 `pnpm run strip:page-build-deps` 会从 `package.json` 中剥离这些声明，发布包使用内置预构建产物。

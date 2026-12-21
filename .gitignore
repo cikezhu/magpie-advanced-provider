@@ -7,3 +7,4 @@ page/editor/
 .claude/
 .reference/
 /.*.json
+.data/

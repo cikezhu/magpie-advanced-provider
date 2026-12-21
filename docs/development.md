@@ -4,7 +4,7 @@
 
 - Node.js 22.13+ 与 npm。
 - Magpie 使用 Bun 宿主直接加载 `src/autocompact.provider.ts`。
-- 配置页前端是用 Vue 3 + vue-echarts 编写的单页应用，源码在 `src/page/editor/`。页面服务优先使用 `page/editor/` 下的预构建产物（NPM/Artifact 安装自带）；源码安装没有预构建时在运行时构建（Magpie 的 Bun 宿主用 `Bun.build`，Node 宿主回退到 `esbuild`），`logic.js`、`checkin-cron.js`、`service-bridge.js` 由 `src/page/*.ts` 运行时去类型。仓库不提交 `page/editor/` 构建产物；纯逻辑仍在 `src/page/logic.ts`。
+- 配置页前端是用 Vue 3 + vue-echarts 编写的单页应用，源码在 `src/page/editor/`，纯逻辑在 `src/page/logic.ts`。仓库不提交 `page/editor/` 构建产物：发布包在 CI 中执行 `build:page` 生成预构建产物并内置，页面服务在源哈希一致时直接使用；从仓库/GitHub 或本地源码安装没有预构建时，在首次请求时运行时构建（Magpie 的 Bun 宿主用 `Bun.build`，Node 宿主回退到 `esbuild`），`logic.js`、`checkin-cron.js`、`service-bridge.js` 由 `src/page/*.ts` 去类型；运行时构建失败则回退已有预构建。构建依赖 `vue`、`vue-echarts`、`echarts`、`esbuild` 声明在 `dependencies` 中供源码安装使用，发布打包前由 `strip:page-build-deps` 剥离。
 - 静态启动页、离线模型目录与配置页资源位于 `page/`。
 
 本地安装：
@@ -27,14 +27,15 @@ npm test
 npm pack
 ```
 
-- `npm run build:page` 生成 `page/editor/` 预构建产物（esbuild + 去类型）。构建依赖 `vue`、`vue-echarts`、`echarts`、`esbuild` 在 `devDependencies`，NPM/Artifact 安装包内置预构建产物，不需要它们在运行时或构建时存在。
-- 没有 `page/editor/` 预构建产物时（源码安装），`src/lib/page-build.ts` 在首次请求时构建并缓存：Bun 宿主用 `Bun.build`，Node 宿主回退 `esbuild`；无需本机安装 Bun。
+- `npm run build:page` 在 `page/editor/` 生成预构建产物（esbuild + 去类型）与 `manifest.json` 源哈希，供发布打包使用；`page/editor/` 不提交到仓库。预构建存在时页面服务校验源哈希，一致才直接使用，否则重新构建并在失败时回退预构建。
+- `npm run strip:page-build-deps` 在发布打包前从 `package.json` 的 `dependencies` 中移除 `vue`、`vue-echarts`、`echarts`、`esbuild`；发布包自带预构建产物，安装后不需要这些依赖。
+- 从仓库安装（本地路径或 GitHub spec）会安装 `dependencies` 中的构建依赖，页面服务在首次请求时构建并缓存：Bun 宿主用 `Bun.build`，Node 宿主回退 `esbuild`；无需本机安装 Bun。
 - `npm run update:catalog` 更新离线模型目录。
 - `npm run test:integration` 需要已安装 Magpie。
   - `--images-only`：同一供应商的生图与文本模型。
   - `--fallback-only`：多地址与密钥 fallback。
   - `--checkin-only`：供应商签到。
-- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 安装 pnpm 依赖、检查类型、测试、执行 `build:page` 生成预构建产物后打包。推送与 `package.json` 版本一致的标签后发布到 npm。
+- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 安装 pnpm 依赖、检查类型、测试、执行 `build:page` 生成预构建产物、`strip:page-build-deps` 剥离构建依赖后打包。推送与 `package.json` 版本一致的标签后发布到 npm。
 
 ## 配置文件
 
