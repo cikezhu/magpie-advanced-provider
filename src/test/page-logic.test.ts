@@ -1632,7 +1632,7 @@ test("插件与配置页使用高级供应商名称，顶栏随页面滚动", as
   assert.equal(pkg.magpie.page.titles.en, "Advanced Provider");
   assert.match(html, /<title>高级供应商<\/title>/);
   assert.match(html, /<div id="app"><\/div>/);
-  assert.match(html, /<script type="module" src="editor\/app\.js"><\/script>/);
+  assert.match(html, /<script src="editor\/app\.js" defer><\/script>/);
   for (const rule of css.matchAll(/\.topbar\s*\{([^}]+)\}/g)) {
     assert.doesNotMatch(rule[1], /position\s*:\s*(sticky|fixed)|\btop\s*:|z-index\s*:/);
   }

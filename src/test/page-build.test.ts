@@ -1,11 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { pageBuildDependencies, stripPageBuildDependencies } from "../lib/page-build.ts";
+import { buildEditorScript, pageBuildDependencies, stripPageBuildDependencies } from "../lib/page-build.ts";
 
 test("package.json declares page build dependencies for source installs", async () => {
   const manifest = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8")) as { dependencies?: Record<string, string> };
   for (const name of pageBuildDependencies) assert.ok(manifest.dependencies?.[name], `dependencies 缺少 ${name}`);
+});
+
+test("editor bundle is a classic script without module syntax", async () => {
+  const script = await buildEditorScript();
+  assert.ok(script.length > 0);
+  assert.doesNotThrow(() => new Function(script));
 });
 
 test("release packing strips page build dependencies and keeps runtime dependencies", () => {

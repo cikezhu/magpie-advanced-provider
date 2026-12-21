@@ -66,13 +66,15 @@ function prebuiltFresh(): Promise<boolean> {
   })();
 }
 
+// Magpie 在沙箱 iframe（不透明源）中打开配置页，静态资源不返回 CORS 头：模块脚本会被拦截，
+// 因此产物是经典脚本 IIFE，由 index.html 以 `<script defer>` 加载。
 export async function buildEditorScript(): Promise<string> {
   const buildBun = globalThis.Bun?.build;
   if (buildBun) {
     const result = await buildBun({
       entrypoints: [editorEntry],
       target: "browser",
-      format: "esm",
+      format: "iife",
       minify: true,
       define,
       write: false,
@@ -86,7 +88,7 @@ export async function buildEditorScript(): Promise<string> {
   const result = await esbuildBuild({
     entryPoints: [editorEntry],
     bundle: true,
-    format: "esm",
+    format: "iife",
     platform: "browser",
     target: ["es2022"],
     minify: true,

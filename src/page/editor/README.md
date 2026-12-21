@@ -21,4 +21,6 @@
 | `sections.ts` | 全局/模板/供应商表单的分区与字段定义 |
 | `vnode.ts` | `h` 变长子节点包装（Vue 类型只声明 3 个参数） |
 
+打包产物是经典脚本 IIFE（`format: "iife"`），`page/index.html` 用 `<script src="editor/app.js" defer>` 加载，不能用 `type="module"`：Magpie 在沙箱 iframe（不透明源 `Origin: null`）中打开配置页，静态资源按设计不返回 CORS 头，模块脚本会被 CORS 拦截导致空白页。
+
 纯逻辑（合并、路径读写、校验、模型元数据）在 `src/page/logic.ts`，页面服务在请求 `/logic.js` 时以 classic 脚本提供给浏览器，暴露为全局 `AutocompactLogic`（`checkin-cron.js`、`service-bridge.js` 同理；源哈希一致时直接使用预构建的 `logic.js` 等文件）。`vue`、`vue-echarts`、`echarts` 与 `esbuild` 在 `dependencies` 中，供仓库/源码安装运行时构建使用；发布打包前 `pnpm run strip:page-build-deps` 会从 `package.json` 中剥离这些声明，发布包使用内置预构建产物。

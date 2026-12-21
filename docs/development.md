@@ -5,6 +5,7 @@
 - Node.js 22.13+ 与 npm。
 - Magpie 使用 Bun 宿主直接加载 `src/autocompact.provider.ts`。
 - 配置页前端是用 Vue 3 + vue-echarts 编写的单页应用，源码在 `src/page/editor/`，纯逻辑在 `src/page/logic.ts`。仓库不提交 `page/editor/` 构建产物：发布包在 CI 中执行 `build:page` 生成预构建产物并内置，页面服务在源哈希一致时直接使用；从仓库/GitHub 或本地源码安装没有预构建时，在首次请求时运行时构建（Magpie 的 Bun 宿主用 `Bun.build`，Node 宿主回退到 `esbuild`），`logic.js`、`checkin-cron.js`、`service-bridge.js` 由 `src/page/*.ts` 去类型；运行时构建失败则回退已有预构建。构建依赖 `vue`、`vue-echarts`、`echarts`、`esbuild` 声明在 `dependencies` 中供源码安装使用，发布打包前由 `strip:page-build-deps` 剥离。
+- 配置页编辑器打包为经典脚本 IIFE（`<script src="editor/app.js" defer>`），不使用 `type="module"`：Magpie 在沙箱 iframe（不透明源）中加载配置页，而静态资源不返回 CORS 头，模块脚本会被拦截。
 - 静态启动页、离线模型目录与配置页资源位于 `page/`。
 
 本地安装：

@@ -106,6 +106,8 @@ test("editor serves only relative, typed assets under a restricted policy and a 
   assert.notEqual((await fixture(t)).token, token);
   const paths = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((match) => match[1]);
   assert.ok(paths.includes("service-bridge.js") && paths.includes("editor/app.js") && paths.includes("style.css"));
+  // Magpie 在沙箱 iframe（不透明源）中打开配置页，静态资源不返回 CORS 头：模块脚本会被拦截，只能加载经典脚本。
+  assert.doesNotMatch(html, /<script\b[^>]*\btype="module"/);
   for (const path of ["logic.js", "checkin-cron.js", "presets.js", "catalog.js", "telegram-config.js"]) {
     const asset = await fetch(base + path, { headers: { Origin: "null" } });
     assert.equal(asset.status, 200, path);

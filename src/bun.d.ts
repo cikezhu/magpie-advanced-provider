@@ -5,7 +5,7 @@ declare var Bun: {
   build?: (options: {
     entrypoints: string[];
     target?: "browser";
-    format?: "esm";
+    format?: "esm" | "cjs" | "iife";
     minify?: boolean;
     define?: Record<string, string>;
     write?: boolean;
