@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 
 const execute = promisify(execFile);
 const privateDirectories = new Set<string>();
+const pendingDirectories = new Map<string, Promise<void>>();
 
 // No path is interpolated into PowerShell source. The .NET filesystem APIs
 // treat paths literally and do not depend on optional PowerShell modules.
@@ -73,9 +74,15 @@ export async function initializePrivateFile(path: string): Promise<void> {
 
 export async function ensurePrivateDirectory(directory: string): Promise<void> {
   const path = resolve(directory);
-  const created = await mkdir(path, { recursive: true, mode: 0o700 });
-  await secure(path, true, created !== undefined);
-  privateDirectories.add(path);
+  const pending = pendingDirectories.get(path);
+  if (pending) return pending;
+  const work = (async () => {
+    const created = await mkdir(path, { recursive: true, mode: 0o700 });
+    await secure(path, true, created !== undefined);
+    privateDirectories.add(path);
+  })();
+  pendingDirectories.set(path, work);
+  try { await work; } finally { pendingDirectories.delete(path); }
 }
 
 export async function securePrivateFile(path: string): Promise<void> {

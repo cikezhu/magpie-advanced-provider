@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import "../page/checkin-cron.ts";
 import "../../page/telegram-config.js";
@@ -14,6 +15,7 @@ import { cleanHeaders, modelHeader, type ProviderDescriptor } from "./service-co
 import type { TelegramBinding } from "./telegram/client.ts";
 import { presets } from "./checkin/registry.ts";
 import { CheckinScheduler, type ScheduledCheckin } from "./checkin/scheduler.ts";
+import { checkinCheckpointFile, parseCheckinStatus, writeCheckinStatus } from "./checkin/status.ts";
 import { failureCode } from "./diagnostics.ts";
 import { RequestHistoryStore, type FailureHistoryRecord, type RequestHistoryBucket } from "./request-history.ts";
 import type { CheckinResult } from "./checkin/types.ts";
@@ -258,8 +260,21 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
   const jobs: ScheduledCheckin[] = [];
   const schedules = new Map<string, ScheduledCheckin["matches"]>();
   const scheduledCheckinResults = new Map<string, Map<string, CheckinResult>>();
+  const checkinBaseURLs = new Map<string, string>();
+  const nextCheckinAt = (expression: string) => {
+    const matches = checkinCron.compile(expression);
+    if (!matches) return undefined;
+    const now = Date.now();
+    const end = now + 400 * 24 * 60 * 60 * 1000;
+    for (let minute = Math.floor(now / 60_000) + 1; minute * 60_000 <= end; minute++) {
+      if (matches(new Date(minute * 60_000))) return minute * 60_000;
+    }
+    return undefined;
+  };
   for (const provider of prepared) {
-    if (!provider || !provider.config.checkin) continue;
+    if (!provider) continue;
+    for (const { account: parent, settings } of provider.accounts) checkinBaseURLs.set(provider.id + "\0" + parent.keyId, settings.baseURL);
+    if (!provider.config.checkin) continue;
     const expression = provider.config.checkinCron ?? checkinCron.defaultExpression;
     const providerResults = scheduledCheckinResults.get(provider.id) ?? new Map<string, CheckinResult>();
     scheduledCheckinResults.set(provider.id, providerResults);
@@ -275,6 +290,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
           schedules.set(expression, matches);
         }
         jobs.push({ account, baseURL: settings.baseURL, matches, telegram: telegramFor(account.config, registry),
+          nextAt: () => nextCheckinAt(expression),
           onResult: (result) => providerResults.set(account.keyId, result) });
       }
     }
@@ -551,15 +567,32 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
         if (!hasCheckinCredential(account.config)) return { outcome: "ineligible", message: "此账号未配置签到凭据" };
         const result = await checkinFor(account)(undefined, provider);
         checkinResults.set(keyId, result);
+        const baseURL = checkinBaseURLs.get(id + "\0" + keyId) ?? providerBaseURLs(account.config)[0];
+        const expression = config.checkinCron ?? checkinCron.defaultExpression;
+        const scheduled = !Array.isArray(account.config.key) || hasCheckinCredential(account.config);
+        await writeCheckinStatus(account, baseURL, result, scheduled ? nextCheckinAt(expression) : undefined).catch(() => {
+          console.warn("[advanced-provider] 签到状态保存失败", id, keyId);
+        });
         return result;
       },
       async overview() {
-        return Promise.all(overviewAccounts.map(async item => ({
-          keyId: item.keyId, accountName: item.config.name ?? item.keyId,
-          history: await readHistory(historyId(item)),
-          checkin: { enabled: !!item.config.checkin, eligible: !!item.config.checkin && hasCheckinCredential(item.config), ...(checkinResults.has(item.keyId) ? { result: checkinResults.get(item.keyId)! } : {}) },
-          usage: await providerUsage(item.config),
-        })));
+        return Promise.all(overviewAccounts.map(async item => {
+          let result = checkinResults.get(item.keyId);
+          if (result === undefined && item.config.checkin && hasCheckinCredential(item.config)) {
+            const baseURL = checkinBaseURLs.get(id + "\0" + item.keyId) ?? providerBaseURLs(item.config)[0];
+            try {
+              result = parseCheckinStatus(JSON.parse(await readFile(checkinCheckpointFile(item, baseURL), "utf8")));
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("[advanced-provider] 签到状态读取失败", id, item.keyId);
+            }
+          }
+          return {
+            keyId: item.keyId, accountName: item.config.name ?? item.keyId,
+            history: await readHistory(historyId(item)),
+            checkin: { enabled: !!item.config.checkin, eligible: !!item.config.checkin && hasCheckinCredential(item.config), ...(result === undefined ? {} : { result }) },
+            usage: await providerUsage(item.config),
+          };
+        }));
       },
       async rawModels(keyId: string, signal?: AbortSignal) {
         const held = byKeyId.get(keyId)!;

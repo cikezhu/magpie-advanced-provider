@@ -129,6 +129,42 @@ test("one activated runtime schedules all eligible accounts regardless of the re
   assert.deepEqual(requests, []);
 });
 
+test("manual and scheduled check-in results persist across runtime restart until the next check-in", async t => {
+  const stateDir = await mkdtemp(join(tmpdir(), "magpie-checkin-persist-"));
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: new Date(2026, 0, 5, 12, 5, 30) });
+  t.after(async () => { await rm(stateDir, { recursive: true, force: true }); });
+  const options = (source: string) => ({
+    global: { stateDir, baseURL: base.baseURL, models: base.models, checkinCron: "* * * * *" },
+    providers: { checkin: { key: { key: "fixture-key", cred: "fixture-cred" }, checkin: code(source) } },
+  });
+  const manual = prepareRuntime(options('return { outcome: "done", message: "手动签到成功", credit: 3 };'));
+  const manualResult = await manual.checkin("checkin", "key-1");
+  assert.deepEqual(manualResult, { outcome: "done", message: "手动签到成功", credit: 3 });
+  await manual.retire();
+  const afterManual = prepareRuntime(options('return { outcome: "claimed", message: "定时签到成功", streak: 2 };'));
+  t.after(() => afterManual.retire());
+  assert.deepEqual((await afterManual.overview())[0].checkin.result, manualResult);
+  await afterManual.retire();
+
+  const scheduled = prepareRuntime(options('return { outcome: "claimed", message: "定时签到成功", streak: 2 };'));
+  t.after(() => scheduled.retire());
+  const completed = Promise.withResolvers<void>();
+  t.mock.method(console, "info", () => completed.resolve());
+  scheduled.activate();
+  t.mock.timers.tick(0);
+  await completed.promise;
+  await scheduled.retire();
+  const afterScheduled = prepareRuntime(options('return { outcome: "failed", message: "下次签到失败" };'));
+  t.after(() => afterScheduled.retire());
+  assert.deepEqual((await afterScheduled.overview())[0].checkin.result, { outcome: "claimed", message: "定时签到成功", streak: 2 });
+  await afterScheduled.retire();
+  t.mock.timers.setTime(new Date(2026, 0, 5, 12, 6, 30).getTime());
+  const expired = prepareRuntime(options('return { outcome: "failed", message: "下次签到失败" };'));
+  t.after(() => expired.retire());
+  assert.equal((await expired.overview())[0].checkin.result, undefined);
+  await expired.retire();
+});
+
 test("Cron 签到结果写入概览缓存并按供应商隔离", async t => {
   const { global } = await clockFixture(t);
   const options = { global: { ...global, checkin: code('return { outcome: "done", message: "今天已签到" };') },
