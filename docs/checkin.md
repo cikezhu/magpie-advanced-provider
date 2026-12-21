@@ -50,6 +50,7 @@ flowchart LR
 | iOSAI | `iosai` | 网页 refresh token；同级 `telegramAccount` 选已登录账号 |
 | AgentRouter | `agentrouter-account` | JSON `{"username":"…","secret":"…"}` |
 | AnyRouter | `anyrouter` | JSON `{"username":"…","secret":"…"}` |
+| NewAPI通用 | `newapi` | `access_token`；自动续期可用 JSON 添加 `new_api_refresh` |
 | apikey.casa | `apikey-casa` | 网页 refresh token |
 | OmniAI | `omniai` | 网页 refresh token |
 | ChatflowsAI | `chatflowsai` | 网页 refresh token |
@@ -67,6 +68,7 @@ flowchart LR
 ```
 
 - 网页 refresh token 预设首次签到时换取 access token，轮换后的令牌保存在 `stateDir/checkin/`，不回写配置。该目录含明文令牌，请限制访问权限。
+- NewAPI通用要求首个 Base URL 使用 HTTPS，`cred` 直接填写 `access_token`（可带 `Bearer ` 前缀），使用 `/api/user/checkin` 查询状态和签到。自动续期时填写 JSON 字符串 `{"access_token":"…","new_api_refresh":"…"}`，`new_api_refresh` 为可选 Cookie 值，仅在收到 401 后调用 `/api/user/auth/refresh`；轮换后的令牌保存在私有签到状态。
 - refresh token 失效后，重新登录站点并更新对应账号的 `cred`。
 - Zenshi 每次最多开启 20 次免费宝箱，不购买额外机会。
 - Jarvis 登录接口受 Turnstile 保护，只使用网页 refresh token 换取 access token 并保存轮换令牌。

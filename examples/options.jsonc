@@ -195,6 +195,12 @@
       // AgentRouter 账号登录签到：HTTPS baseURL 指向站点根或 /v1；站点开启 Turnstile 时无法自动登录。
       // 对应 API key 对象的 cred 填 JSON 字符串："cred": "{\"username\":\"邮箱或用户名\",\"secret\":\"站点登录口令\"}"。
       // "checkin": { "type": "preset", "preset": "agentrouter-account", "timeoutMs": 15000 },
+      // NewAPI通用：HTTPS baseURL 指向 NewAPI 站点根或 /v1；对应 API key 对象的 cred 直接填写 access_token。
+      // "key": { "key": "replace-with-api-key", "cred": "replace-with-access-token" },
+      // 自动续期可填写 JSON 字符串，new_api_refresh 为可选 Cookie 值，仅在收到 401 后使用：
+      // "key": { "key": "replace-with-api-key", "cred": "{\"access_token\":\"replace-with-access-token\",\"new_api_refresh\":\"replace-with-refresh-cookie\"}" },
+      // 读取本月签到状态，仅在今日未签到时提交一次；轮换后的令牌保存在私有 stateDir/checkin/。
+      // "checkin": { "type": "preset", "preset": "newapi", "timeoutMs": 15000 },
       // apikey.casa 每日签到使用对应 key 对象的 cred（网页 refresh token）；首次签到及明确 401 时获取/续期 access token，轮换令牌写入私有 stateDir/checkin/：
       // "checkin": { "type": "preset", "preset": "apikey-casa", "timeoutMs": 15000 },
       // 查询同源 /api/v1/redeem/checkin，未签到且有奖励时领取；不携带推理认证或 Cookie，不回写配置。
