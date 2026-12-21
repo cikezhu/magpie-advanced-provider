@@ -4,7 +4,7 @@
 
 - Node.js 22.13+ 与 npm。
 - Magpie 使用 Bun 宿主直接加载 `src/autocompact.provider.ts`。
-- 配置页前端是用 Vue 3 + vue-echarts 编写的单页应用，源码在 `src/page/editor/`，纯逻辑在 `src/page/logic.ts`。仓库不提交 `page/editor/` 构建产物：发布包在 CI 中执行 `build:page` 生成预构建产物并内置，页面服务在源哈希一致时直接使用；从仓库/GitHub 或本地源码安装没有预构建时，在首次请求时运行时构建（Magpie 的 Bun 宿主用 `Bun.build`，Node 宿主回退到 `esbuild`），`logic.js`、`checkin-cron.js`、`service-bridge.js` 由 `src/page/*.ts` 去类型；运行时构建失败则回退已有预构建。构建依赖 `vue`、`vue-echarts`、`echarts`、`esbuild` 声明在 `dependencies` 中供源码安装使用，发布打包前由 `strip:page-build-deps` 剥离。
+- 配置页前端是用 Vue 3 + shadcn-vue（`new-york-v4` 配方的 render 函数移植）+ Tailwind CSS v4 + vue-echarts 编写的单页应用，源码在 `src/page/editor/`，纯逻辑在 `src/page/logic.ts`。仓库不提交 `page/editor/` 构建产物：发布包在 CI 中执行 `build:page` 生成预构建产物并内置，页面服务在源哈希一致时直接使用；从仓库/GitHub 或本地源码安装没有预构建时，在首次请求时运行时构建（Magpie 的 Bun 宿主用 `Bun.build`，Node 宿主回退到 `esbuild`），`logic.js`、`checkin-cron.js`、`service-bridge.js` 由 `src/page/*.ts` 去类型；运行时构建失败则回退已有预构建。构建依赖 `@lucide/vue`、`class-variance-authority`、`clsx`、`echarts`、`esbuild`、`reka-ui`、`tailwind-merge`、`vue`、`vue-echarts` 声明在 `dependencies` 中供源码安装使用，发布打包前由 `strip:page-build-deps` 剥离；`tailwindcss` 与 `@tailwindcss/cli` 在 `devDependencies` 中，供 `build:page` 将 `src/page/editor/styles.css` 编译为已提交的 `page/style.css`。
 - 配置页编辑器打包为经典脚本 IIFE（`<script src="editor/app.js" defer>`），不使用 `type="module"`：Magpie 在沙箱 iframe（不透明源）中加载配置页，而静态资源不返回 CORS 头，模块脚本会被拦截。
 - 静态启动页、离线模型目录与配置页资源位于 `page/`。
 
@@ -28,8 +28,8 @@ npm test
 npm pack
 ```
 
-- `npm run build:page` 在 `page/editor/` 生成预构建产物（esbuild + 去类型）与 `manifest.json` 源哈希，供发布打包使用；`page/editor/` 不提交到仓库。预构建存在时页面服务校验源哈希，一致才直接使用，否则重新构建并在失败时回退预构建。
-- `npm run strip:page-build-deps` 在发布打包前从 `package.json` 的 `dependencies` 中移除 `vue`、`vue-echarts`、`echarts`、`esbuild`；发布包自带预构建产物，安装后不需要这些依赖。
+- `npm run build:page` 在 `page/editor/` 生成预构建产物（esbuild + 去类型）与 `manifest.json` 源哈希，并用 Tailwind CSS v4 把 `src/page/editor/styles.css` 编译为 `page/style.css`；`page/editor/` 不提交到仓库，`page/style.css` 随仓库提交。预构建存在时页面服务校验源哈希，一致才直接使用，否则重新构建并在失败时回退预构建。
+- `npm run strip:page-build-deps` 在发布打包前从 `package.json` 的 `dependencies` 中移除 `@lucide/vue`、`class-variance-authority`、`clsx`、`echarts`、`esbuild`、`reka-ui`、`tailwind-merge`、`vue`、`vue-echarts`；发布包自带预构建产物与 `page/style.css`，安装后不需要这些依赖。
 - 从仓库安装（本地路径或 GitHub spec）会安装 `dependencies` 中的构建依赖，页面服务在首次请求时构建并缓存：Bun 宿主用 `Bun.build`，Node 宿主回退 `esbuild`；无需本机安装 Bun。
 - `npm run update:catalog` 更新离线模型目录。
 - `npm run test:integration` 需要已安装 Magpie。

@@ -2,6 +2,10 @@
 import { computed, defineComponent, onMounted, ref } from "vue";
 import { h } from "./vnode.ts";
 import { pageFetch, isObj } from "./runtime.ts";
+import { PageHead, EmptyState } from "./components/page-shell.ts";
+import { Input } from "./components/ui/input.ts";
+import { NativeSelect } from "./components/ui/native-select.ts";
+import Icon from "./icons.ts";
 
 export default defineComponent({
   name: "FailuresPage",
@@ -45,16 +49,16 @@ export default defineComponent({
     });
 
     return () => h("div", { class: "failures-content" },
-      h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "失败记录"), h("p", { class: "intro" }, "保留当天的失败请求、网络/HTTP/流中错误和上游原始响应内容，便于定位上游故障；凭据、令牌和认证信息已脱敏。"))),
+      h(PageHead, { title: "失败记录", intro: "保留当天的失败请求、网络/HTTP/流中错误和上游原始响应内容，便于定位上游故障；凭据、令牌和认证信息已脱敏。" }),
       h("div", { class: "failure-filters" },
-        h("select", { "aria-label": "按供应商筛选失败记录", value: providerFilter.value, onChange: (event: Event) => { providerFilter.value = (event.target as HTMLSelectElement).value; accountFilter.value = ""; } },
+        h(NativeSelect, { "aria-label": "按供应商筛选失败记录", value: providerFilter.value, onChange: (event: Event) => { providerFilter.value = (event.target as HTMLSelectElement).value; accountFilter.value = ""; } },
           h("option", { value: "" }, "全部供应商"), providers.value.map((id) => h("option", { value: id }, id))),
-        h("select", { "aria-label": "按账号筛选失败记录", value: accountFilter.value, onChange: (event: Event) => { accountFilter.value = (event.target as HTMLSelectElement).value; } },
+        h(NativeSelect, { "aria-label": "按账号筛选失败记录", value: accountFilter.value, onChange: (event: Event) => { accountFilter.value = (event.target as HTMLSelectElement).value; } },
           h("option", { value: "" }, "全部账号"), accounts.value.map((id) => h("option", { value: id }, id))),
-        h("input", { type: "search", placeholder: "搜索 URL、错误或请求体", "aria-label": "搜索失败记录", value: search.value, onInput: (event: Event) => { search.value = (event.target as HTMLInputElement).value; } }),
-        h("span", { class: "hint" }, `当日失败 ${rows.value.length} / ${records.value.length} 条`)),
-      errorText.value ? h("p", { class: "error-text" }, errorText.value) : null,
-      !loaded.value && !errorText.value ? h("p", { class: "hint" }, "正在读取失败记录…") : null,
+        h(Input, { type: "search", placeholder: "搜索 URL、错误或请求体", "aria-label": "搜索失败记录", value: search.value, onInput: (event: Event) => { search.value = (event.target as HTMLInputElement).value; } }),
+        h("span", { class: "hint failure-count" }, `当日失败 ${rows.value.length} / ${records.value.length} 条`)),
+      errorText.value ? h("p", { class: "error-text", role: "alert" }, errorText.value) : null,
+      !loaded.value && !errorText.value ? h("div", { class: "loading-state" }, h("span", { class: "spinner", "aria-hidden": "true" }), "正在读取失败记录…") : null,
       loaded.value && !errorText.value ? (rows.value.length
         ? h("div", { class: "failure-list" }, rows.value.map((row) => {
           const at = typeof row.at === "number" ? new Date(row.at) : null;
@@ -75,7 +79,6 @@ export default defineComponent({
                 h("section", {}, h("h4", {}, "请求体"), pre(row.requestBody)),
                 h("section", {}, h("h4", {}, "上游原始响应"), pre(row.responseBody)))));
         }))
-        : h("div", { class: "card overview-empty" }, h("h3", {}, records.value.length ? "没有符合筛选的失败记录" : "今日暂无失败记录"),
-          h("p", { class: "hint" }, "失败请求的请求信息与上游原始响应按本地日期保留一天；凭据与认证头会脱敏。"))) : null);
+        : h(EmptyState, { title: records.value.length ? "没有符合筛选的失败记录" : "今日暂无失败记录", hint: "失败请求的请求信息与上游原始响应按本地日期保留一天；凭据与认证头会脱敏。", icon: h(Icon, { name: "circle-check", size: 20 }) })) : null);
   },
 });

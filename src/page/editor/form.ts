@@ -1,12 +1,19 @@
 // 全局/模板/供应商表单：按 sections 渲染分区卡片、字段与错误。
-import { computed, defineComponent, ref, type PropType, type VNode } from "vue";
+import { defineComponent, ref, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import { buildSections, type Section, type SectionField } from "./sections.ts";
-import { state, chrome, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, type Selection } from "./runtime.ts";
+import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, type Selection } from "./runtime.ts";
 import { FieldFrame, ListEditor, KvList, CronEditor, resetField } from "./fields.ts";
 import { CredentialBinding, BalanceBinding, KeyConfigField, CheckinAction } from "./accounts.ts";
 import { ModelsField } from "./models.ts";
 import { CheckinField } from "./checkin.ts";
+import { Button } from "./components/ui/button.ts";
+import { Badge } from "./components/ui/badge.ts";
+import { Input } from "./components/ui/input.ts";
+import { Textarea } from "./components/ui/textarea.ts";
+import { NativeSelect } from "./components/ui/native-select.ts";
+import { PageHead } from "./components/page-shell.ts";
+import Icon from "./icons.ts";
 
 const L = globalThis.AutocompactLogic;
 
@@ -35,19 +42,19 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
     ? inheritLabel(effectiveInherited) : (inheritedScope ? "继承：" : "默认：") + String(effectiveInherited));
   const commit = (v: unknown) => { ctx.set(def.path, v); if (def.rerender) refreshMain(); touch(); };
   switch (def.type) {
-    case "text": return h("input", { type: "text", value: value ?? "", placeholder, spellcheck: "false", onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; commit(raw === "" ? undefined : raw); } });
-    case "textarea": return h("textarea", { rows: def.rows ?? 4, placeholder, spellcheck: "false", value: value ?? "", onInput: (e: Event) => { const raw = (e.target as HTMLTextAreaElement).value; commit(raw === "" ? undefined : raw); } });
-    case "int": case "ratio": return h("input", { type: "number", value: value ?? "", placeholder, min: def.min, max: def.max, step: def.type === "ratio" ? "0.05" : "1",
+    case "text": return h(Input, { type: "text", value: value ?? "", placeholder, spellcheck: "false", onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; commit(raw === "" ? undefined : raw); } });
+    case "textarea": return h(Textarea, { rows: def.rows ?? 4, placeholder, spellcheck: "false", value: value ?? "", onInput: (e: Event) => { const raw = (e.target as HTMLTextAreaElement).value; commit(raw === "" ? undefined : raw); } });
+    case "int": case "ratio": return h(Input, { type: "number", value: value ?? "", placeholder, min: def.min, max: def.max, step: def.type === "ratio" ? "0.05" : "1",
       onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; commit(raw.trim() === "" ? undefined : Number(raw)); } });
     case "cron": return h(CronEditor, { value: value as string | undefined, inherit: String(effectiveInherited ?? ""), placeholder, commit: (v?: string) => { ctx.set(def.path, v); touch(); } });
     case "bool": {
       const current = value === undefined ? "" : String(value);
       const inheritedBool = effectiveInherited === undefined ? def.def : effectiveInherited;
       const base = inheritLabel(inheritedBool).replace(String(inheritedBool), inheritedBool ? "开启" : "关闭");
-      return h("select", { "aria-label": def.label, value: current, onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; ctx.set(def.path, next === "" ? undefined : next === "true"); if (def.rerender) refreshMain(); touch(); } },
+      return h(NativeSelect, { "aria-label": def.label, value: current, onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; ctx.set(def.path, next === "" ? undefined : next === "true"); if (def.rerender) refreshMain(); touch(); } },
         h("option", { value: "" }, base), h("option", { value: "true" }, "开启"), h("option", { value: "false" }, "关闭"));
     }
-    case "select": return h("select", { value: value === undefined ? "" : String(value), onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; commit(next === "" ? undefined : next); } },
+    case "select": return h(NativeSelect, { value: value === undefined ? "" : String(value), onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; commit(next === "" ? undefined : next); } },
       h("option", { value: "" }, inheritLabel(effectiveInherited)),
       (def.options ?? []).map((o) => h("option", { value: o }, o)));
     case "balance": {
@@ -55,7 +62,7 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
       const inheritedChoice = L.balanceChoice(effectiveInherited);
       const display = inheritedChoice ? specs[inheritedChoice].name : "无效配置";
       const current = value === undefined ? "" : L.balanceChoice(value) ?? "__invalid_balance__";
-      return h("select", { "aria-label": def.label, value: current, onChange: (e: Event) => {
+      return h(NativeSelect, { "aria-label": def.label, value: current, onChange: (e: Event) => {
         const next = (e.target as HTMLSelectElement).value;
         if (next === "__invalid_balance__") return;
         ctx.set(def.path, next === "" ? undefined : next); refreshMain(); touch();
@@ -69,7 +76,7 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
       const ids = Object.entries(providers).filter(([id, cfg]) => id !== ctx.name && isObj(cfg) && cfg.enabled !== false).map(([id]) => id);
       const stale = value !== undefined && !ids.includes(value as string);
       const own = inheritedScope ? `继承（${effectiveInherited ?? "当前供应商本身"}）` : "默认（当前供应商本身）";
-      return h("select", { value: value === undefined ? "" : String(value), onChange: (e: Event) => commit((e.target as HTMLSelectElement).value === "" ? undefined : (e.target as HTMLSelectElement).value) },
+      return h(NativeSelect, { value: value === undefined ? "" : String(value), onChange: (e: Event) => commit((e.target as HTMLSelectElement).value === "" ? undefined : (e.target as HTMLSelectElement).value) },
         h("option", { value: "" }, own),
         stale ? h("option", { value: value as string }, `${value}（不可用）`) : null,
         ids.map((id) => h("option", { value: id }, id)));
@@ -87,7 +94,6 @@ export default defineComponent({
     onRemove: { type: Function as PropType<(kind: "provider" | "template", name: string) => void>, required: true },
   },
   setup(props) {
-    const selections = computed(() => props.selection);
     const armed = ref("");
 
     function arm(key: string) {
@@ -120,7 +126,7 @@ export default defineComponent({
         case "templates": return frame(h(TemplatesField, { ctx, def }));
         case "keyConfig": return frame(h(KeyConfigField, { ctx }), { noReset: def.noReset });
         case "models": return frame(h(ModelsField, { ctx }));
-        case "checkin": return frame(h(CheckinField, { ctx, def }), { noReset: def.noReset });
+        case "checkin": return h(CheckinField, { ctx, def, error: errorForField(scopeErrors, def.path) });
         default: return frame(BasicControl(ctx, def) ?? h("span"));
       }
     }
@@ -146,60 +152,92 @@ export default defineComponent({
       const scopeErrors = errorsFor(scope);
       const sections = buildSections(provider, protocol);
       const ids = sections.map((_, i) => `sec-${i}`);
+      const sectionHasError = (section: Section) => scopeErrors.some((e) => section.fields.some((f) => {
+        const key = f.path.join(".");
+        return e.field === key || e.field.startsWith(`${key}.`);
+      }));
+      const anyOwn = sections.some((section) => section.fields.some((f) => L.getPath(layer, f.path) !== undefined));
+      const anyExplicit = sections.some((section) => state.open.has(`${scope}:${section.title}`));
+      const defaultOpen = sections.find((section) => !section.collapsed)?.title;
 
       function sectionOpen(section: Section): boolean {
-        if (scopeErrors.some((e) => section.fields.some((f) => e.field.startsWith(f.path.join("."))))) return true;
-        if (state.open.has(section.title)) return state.open.get(section.title)!;
-        return section.fields.some((f) => L.getPath(layer, f.path) !== undefined);
+        if (sectionHasError(section)) return true;
+        const key = `${scope}:${section.title}`;
+        if (state.open.has(key)) return state.open.get(key)!;
+        if (section.fields.some((f) => L.getPath(layer, f.path) !== undefined)) return true;
+        return !anyOwn && !anyExplicit && section.title === defaultOpen;
       }
       function jump(index: number) {
+        const section = sections[index];
+        state.open.set(`${scope}:${section.title}`, true);
         const el = document.getElementById(ids[index]);
         if (!el) return;
         if (el.tagName === "DETAILS") (el as HTMLDetailsElement).open = true;
-        el.scrollIntoView();
+        el.scrollIntoView?.();
       }
       function rename(to: string): boolean {
         if (!name || to.trim() === name) return true;
         return props.onRename(kind === "provider" ? "provider" : "template", name, to) !== false;
       }
 
-      const identityRow = kind === "global" ? null : h("div", { class: "field wide" },
-        h("div", { class: "field-head" }, h("label", {}, kind === "provider" ? "供应商 ID" : "模板名称")),
-        h("input", { type: "text", value: name, spellcheck: "false", onChange: (e: Event) => { const input = e.target as HTMLInputElement; if (!rename(input.value)) input.value = name ?? ""; } }),
-        h("p", { class: "hint" }, kind === "provider" ? "小写字母、数字、_ 或 -；修改后旧会话状态将无法恢复。" : "重命名会同步更新引用它的供应商。"),
-        h("span", { class: "error-text", role: "alert" }));
+      const identityField = kind === "global" ? null : FieldFrame({
+        label: kind === "provider" ? "供应商 ID" : "模板名称", wide: true,
+        hint: kind === "provider" ? "小写字母、数字、_ 或 -；修改后旧会话状态将无法恢复。" : "重命名会同步更新引用它的供应商。",
+      }, [
+        h(Input, {
+          type: "text", value: name, spellcheck: "false",
+          onChange: (e: Event) => { const input = e.target as HTMLInputElement; if (!rename(input.value)) input.value = name ?? ""; },
+        }),
+      ]);
 
       const removeKey = `${kind}:${name ?? ""}`;
-      const deleteButton = h("button", { type: "button", class: "danger", onClick: () => { if (arm(removeKey)) props.onRemove(kind === "provider" ? "provider" : "template", name!); } }, armed.value === removeKey ? "再点一次确认" : "删除");
+      const deleteButton = h(Button, {
+        variant: armed.value === removeKey ? "destructive" : "outline", size: "sm", class: "delete-button",
+        "data-armed": armed.value === removeKey ? "1" : undefined,
+        onClick: () => { if (arm(removeKey)) props.onRemove(kind === "provider" ? "provider" : "template", name!); },
+      }, armed.value === removeKey ? "再点一次确认" : "删除");
       const actions = kind === "provider" ? [
-        h("button", { type: "button", class: "secondary", onClick: () => props.onDuplicate(name!) }, "复制"), deleteButton,
+        h(Button, { variant: "outline", size: "sm", onClick: () => props.onDuplicate(name!) }, h(Icon, { name: "copy" }), "复制"),
+        deleteButton,
       ] : kind === "template" ? [deleteButton] : [];
 
       const cards = sections.map((section, index) => {
-        const body = [
-          section.note ? h("p", { class: "hint warn" }, section.note) : null,
-          h("div", { class: "grid" }, section.fields.map((f) => renderField(ctx, f, scopeErrors))),
-        ];
+        const sectionErrors = scopeErrors.filter((e) => section.fields.some((f) => {
+          const key = f.path.join(".");
+          return e.field === key || e.field.startsWith(`${key}.`);
+        }));
+        const openKey = `${scope}:${section.title}`;
         return h("details", {
-          key: `${sel.kind}:${section.title}`,
-          id: ids[index], class: "card collapsible", open: sectionOpen(section) && !section.collapsed,
-          onToggle: (e: Event) => { state.open.set(section.title, (e.target as HTMLDetailsElement).open); },
+          key: openKey,
+          id: ids[index], class: "card collapsible", open: sectionOpen(section),
+          onToggle: (e: Event) => { state.open.set(openKey, (e.target as HTMLDetailsElement).open); },
         },
-          h("summary", {}, h("h3", {}, section.title), section.desc ? h("p", { class: "card-desc" }, section.desc) : null),
-          body);
+          h("summary", {},
+            h("span", { class: "section-chevron", "aria-hidden": "true" }, h(Icon, { name: "chevron-right", size: 15 })),
+            h("div", { class: "card-title-block" },
+              h("h3", {}, section.title),
+              section.desc ? h("p", { class: "card-desc" }, section.desc) : null),
+            sectionErrors.length ? h(Badge, { variant: "destructive", class: "section-error-count", title: `${sectionErrors.length} 个问题` }, String(sectionErrors.length)) : null),
+          h("div", { class: "card-body" },
+            section.note ? h("p", { class: "hint warn" }, section.note) : null,
+            h("div", { class: "grid" }, section.fields.map((f) => renderField(ctx, f, scopeErrors)))));
       });
 
+      const notices = [
+        Object.hasOwn(state.options, "pagePort") ? globalThis.AutocompactEditor?.portWarning ?? "" : "",
+        !Object.keys(isObj(state.options.providers) ? state.options.providers : {}).length ? "可在 JSON 源码中粘贴原配置并保存。" : "",
+        "旧 Magpie 配置和凭据需自行清理。",
+      ].filter(Boolean);
+
       return h("div", null,
-        h("div", { class: "page-head" },
-          h("div", {}, h("h2", {}, title), h("p", { class: "intro" }, intro)),
-          actions.length ? h("div", { class: "actions" }, actions) : null),
-        identityRow ? h("details", { class: "card collapsible", open: true },
-          h("summary", {}, h("h3", {}, kind === "provider" ? "标识" : "名称")),
-          h("div", { class: "grid" }, identityRow)) : null,
+        h(PageHead, { title, intro, actions }),
+        identityField ? h("details", { class: "card collapsible", open: true },
+          h("summary", {},
+            h("span", { class: "section-chevron", "aria-hidden": "true" }, h(Icon, { name: "chevron-right", size: 15 })),
+            h("div", { class: "card-title-block" }, h("h3", {}, kind === "provider" ? "标识" : "名称"))),
+          h("div", { class: "card-body" }, h("div", { class: "grid" }, identityField))) : null,
         h("div", { class: "stack config-notices" },
-          Object.hasOwn(state.options, "pagePort") ? h("p", { class: "hint warn" }, globalThis.AutocompactEditor?.portWarning ?? "") : null,
-          !Object.keys(isObj(state.options.providers) ? state.options.providers : {}).length ? h("p", { class: "hint" }, "可在 JSON 源码中粘贴原配置并保存。") : null,
-          h("p", { class: "hint" }, "旧 Magpie 配置和凭据需自行清理。")),
+          notices.map((text) => h("p", { class: "notice muted" }, text))),
         h("nav", { class: "jump", "aria-label": "页内导航" }, sections.map((section, index) => h("button", { type: "button", class: "chip-link", onClick: () => jump(index) }, section.title))),
         ...cards);
     };
@@ -222,7 +260,7 @@ const PromptField = defineComponent({
       const current = value();
       const areaVisible = current !== "custom" && typeof current !== "string";
       return h("div", { class: "stack" },
-        h("select", { value: mode(), onChange: (e: Event) => {
+        h(NativeSelect, { value: mode(), onChange: (e: Event) => {
           const v = (e.target as HTMLSelectElement).value;
           const existing = typeof current === "string" ? current : "";
           props.ctx!.set(props.def!.path, v === "" ? undefined : v === "off" ? false : v === "builtin" ? true : (existing || "当前自动压缩窗口为 {n} 条消息，工具调用和结果也计数。超过窗口后历史会自动压缩，请减少工具调用轮次，尽量批量调用工具。"));
@@ -232,7 +270,7 @@ const PromptField = defineComponent({
           h("option", { value: "off" }, "关闭"),
           h("option", { value: "builtin" }, "使用内置提示词"),
           h("option", { value: "custom" }, "自定义")),
-        h("textarea", {
+        h(Textarea, {
           rows: 4, spellcheck: "false", hidden: areaVisible, value: typeof current === "string" ? current : "",
           placeholder: "自定义提示词；{n} 会替换为 maxMessages",
           onInput: (e: Event) => { const raw = (e.target as HTMLTextAreaElement).value; props.ctx!.set(props.def!.path, raw === "" ? "" : raw); touch(); },
@@ -253,10 +291,10 @@ const TemplatesField = defineComponent({
       const free = names().filter((n) => !chosen.includes(n));
       return h("div", { class: "list" },
         ...chosen.map((name, i) => h("div", { class: "row chip" }, h("span", { class: "grow" }, `${i + 1}. ${name}`),
-          h("button", { type: "button", class: "icon", title: "上移", disabled: i === 0, onClick: () => { const n = read(); [n[i - 1], n[i]] = [n[i], n[i - 1]]; write(n); refreshMain(); touch(); } }, "↑"),
-          h("button", { type: "button", class: "icon", title: "下移", disabled: i === chosen.length - 1, onClick: () => { const n = read(); [n[i + 1], n[i]] = [n[i], n[i + 1]]; write(n); refreshMain(); touch(); } }, "↓"),
-          h("button", { type: "button", class: "icon", title: "移除", onClick: () => { const n = read(); n.splice(i, 1); write(n); refreshMain(); touch(); } }, "✕"))),
-        free.length ? h("select", { onChange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; if (!v) return; write([...read(), v]); refreshMain(); touch(); } },
+          h(Button, { variant: "ghost", size: "icon-xs", title: "上移", "aria-label": "上移", disabled: i === 0, onClick: () => { const n = read(); [n[i - 1], n[i]] = [n[i], n[i - 1]]; write(n); refreshMain(); touch(); } }, h(Icon, { name: "up" })),
+          h(Button, { variant: "ghost", size: "icon-xs", title: "下移", "aria-label": "下移", disabled: i === chosen.length - 1, onClick: () => { const n = read(); [n[i + 1], n[i]] = [n[i], n[i + 1]]; write(n); refreshMain(); touch(); } }, h(Icon, { name: "down" })),
+          h(Button, { variant: "ghost", size: "icon-xs", class: "ghost-icon", title: "移除", "aria-label": "移除", onClick: () => { const n = read(); n.splice(i, 1); write(n); refreshMain(); touch(); } }, h(Icon, { name: "close" })))),
+        free.length ? h(NativeSelect, { onChange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; if (!v) return; write([...read(), v]); refreshMain(); touch(); } },
           h("option", { value: "" }, chosen.length ? "追加模板…" : "选择模板…"), free.map((n) => h("option", { value: n }, n))) : null,
         !chosen.length && !free.length ? h("p", { class: "hint" }, "暂无模板，可在侧边栏新建。") : null);
     };

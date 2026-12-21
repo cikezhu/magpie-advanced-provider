@@ -1,8 +1,13 @@
 // Telegram Accounts 页：应用凭据与多账号扫码登录（二维码与两步验证只在当前页面存活，不写入配置或草稿）。
-import { defineComponent, onBeforeUnmount, onMounted, reactive, ref, watch, type PropType } from "vue";
+import { defineComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { h } from "./vnode.ts";
 import { pageFetch, token, chrome, state, touch, refreshMain, dirtyNow, isObj, reopenPage } from "./runtime.ts";
-import { SecretInput } from "./fields.ts";
+import { FieldFrame, SecretInput } from "./fields.ts";
+import { PageHead } from "./components/page-shell.ts";
+import { Button } from "./components/ui/button.ts";
+import { Input, inputClass } from "./components/ui/input.ts";
+import { cn } from "./lib/utils.ts";
+import Icon from "./icons.ts";
 
 const L = globalThis.AutocompactLogic;
 
@@ -239,7 +244,7 @@ export default defineComponent({
       removeEventListener("pagehide", onPageHide);
     });
 
-    const armed = (key: string, label: string, action: () => void) => {
+    const armed = (key: string, action: () => void) => {
       if (armedKey.value === key) { armedKey.value = null; action(); return; }
       armedKey.value = key;
       setTimeout(() => { if (armedKey.value === key) armedKey.value = null; }, 3000);
@@ -250,8 +255,8 @@ export default defineComponent({
       const r = registry();
       const accounts = r ? r.accounts as string[] : [];
       const api = r ? h("div", { class: "stack telegram-accounts" },
-        h("div", { class: "model-grid" },
-          h("label", { class: "inline" }, "API ID", h("input", { type: "number", min: 1, max: 2147483647, step: 1, value: r.apiId ?? "", "aria-label": "API ID",
+        h("div", { class: "telegram-credentials" },
+          h("label", { class: "inline" }, "API ID", h(Input, { type: "number", min: 1, max: 2147483647, step: 1, value: r.apiId ?? "", "aria-label": "API ID",
             onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; set(["telegramAccounts", "apiId"], raw.trim() === "" ? undefined : Number(raw)); touch(); } })),
           h(SecretInput, { label: "API Hash", modelValue: r.apiHash ?? "", onInput: (value: string) => { set(["telegramAccounts", "apiHash"], value); touch(); } })),
         h("p", { class: "hint" }, "从 my.telegram.org 获取应用凭据。JSON 源码含 API Hash，请勿分享。账号 ID 是自定义签到引用名，不是手机号。"),
@@ -262,30 +267,31 @@ export default defineComponent({
           const s = c.state;
           const saved = s.local === "本机已保存";
           const login = s.signingIn
-            ? h("button", { type: "button", class: "secondary small", onClick: () => { c.clearPanel(); if (c.flowId) void c.request("cancel", { flowId: c.flowId }); else { c.stop(); c.idle("已取消"); } } }, "取消登录")
-            : h("button", { type: "button", class: "small", disabled: !!c.blocked || !s.local, onClick: () => void c.request("start") }, saved ? "重新扫码" : "扫码登录");
+            ? h(Button, { variant: "outline", size: "sm", onClick: () => { c.clearPanel(); if (c.flowId) void c.request("cancel", { flowId: c.flowId }); else { c.stop(); c.idle("已取消"); } } }, "取消登录")
+            : h(Button, { variant: "default", size: "sm", disabled: !!c.blocked || !s.local, onClick: () => void c.request("start") }, h(Icon, { name: "qr" }), saved ? "重新扫码" : "扫码登录");
           const clearLogin = !s.signingIn && (saved || s.local === "本机登录无效")
-            ? h("button", { type: "button", class: "danger small", "data-armed": armedKey.value === `forget:${index}` ? "1" : undefined,
-              onClick: () => armed(`forget:${index}`, "清除本机登录", () => void c.request("forget")) }, armedKey.value === `forget:${index}` ? "再点一次确认" : "清除本机登录") : null;
+            ? h(Button, { variant: armedKey.value === `forget:${index}` ? "destructive" : "outline", size: "sm", "data-armed": armedKey.value === `forget:${index}` ? "1" : undefined,
+              onClick: () => armed(`forget:${index}`, () => void c.request("forget")) }, armedKey.value === `forget:${index}` ? "再点一次确认" : "清除本机登录") : null;
           const panel = s.panel?.kind === "qr"
             ? [h("img", { src: s.panel.image, alt: "Telegram 登录二维码", width: 240, height: 240 }),
-              h("div", { class: "stack" }, h("strong", {}, "Telegram → 设置 → 设备 → 连接桌面设备"), h("p", {}, "用手机扫描二维码，仅授权你信任的服务进程。"),
+              h("div", { class: "stack" }, h("strong", {}, "Telegram → 设置 → 设备 → 连接桌面设备"), h("p", { class: "qr-steps" }, "用手机扫描二维码，仅授权你信任的服务进程。"),
                 h("span", { class: "telegram-countdown" }, s.countdown))]
             : s.panel?.kind === "password" ? [
-              h("label", { class: "inline grow" }, "两步验证密码", h("input", { type: "password", autocomplete: "off", spellcheck: "false", "aria-label": "两步验证密码", value: s.password,
+              h("label", { class: "inline grow" }, "两步验证密码", h("input", { class: cn(inputClass, "password-input"), type: "password", autocomplete: "off", spellcheck: "false", "aria-label": "两步验证密码", value: s.password,
                 ref: (el: Element | null) => { if (el) c.passwordEl = el as HTMLInputElement; },
                 onInput: (e: Event) => { s.password = (e.target as HTMLInputElement).value; tick.value++; },
                 onKeydown: (e: KeyboardEvent) => { if (e.key === "Enter") { e.preventDefault(); c.submitPassword(); tick.value++; } } })),
-              h("button", { type: "button", disabled: !s.password, onClick: () => { c.submitPassword(); tick.value++; } }, "提交密码"),
+              h(Button, { disabled: !s.password, onClick: () => { c.submitPassword(); tick.value++; } }, "提交密码"),
             ] : [];
           return h("div", { class: "model account telegram-account", key: index },
-            h("div", { class: "model-toolbar" },
-              h("label", { class: "inline grow" }, "账号 ID", h("input", { type: "text", value: accountId, "aria-label": `Telegram 账号 ${index + 1} ID`, placeholder: "personal", autocomplete: "off", spellcheck: "false",
+            h("div", { class: "telegram-account-head" },
+              h("label", { class: "inline grow" }, "账号 ID", h(Input, { type: "text", value: accountId, "aria-label": `Telegram 账号 ${index + 1} ID`, placeholder: "personal", autocomplete: "off", spellcheck: "false",
                 onInput: (e: Event) => { (r.accounts as string[])[index] = (e.target as HTMLInputElement).value; touch(); } })),
-              h("span", { class: `telegram-status ${saved ? "saved" : s.local === "本机登录无效" ? "invalid" : ""}`, "aria-live": "polite" }, s.local),
-              h("div", { class: "model-toolbar" }, login, clearLogin),
-              h("button", { type: "button", class: "danger small", "data-armed": armedKey.value === `remove:${index}` ? "1" : undefined,
-                onClick: () => armed(`remove:${index}`, "移除账号", () => {
+              h("span", { class: `telegram-status ${saved ? "saved" : s.local === "本机登录无效" ? "invalid" : ""}`, "aria-live": "polite" }, s.local)),
+            h("div", { class: "telegram-account-actions" },
+              login, clearLogin,
+              h(Button, { variant: armedKey.value === `remove:${index}` ? "destructive" : "outline", size: "sm", class: "delete-button", "data-armed": armedKey.value === `remove:${index}` ? "1" : undefined,
+                onClick: () => armed(`remove:${index}`, () => {
                   const nextAccounts = [...accounts]; nextAccounts.splice(index, 1);
                   if (!nextAccounts.length) set(["telegramAccounts"], undefined);
                   else set(["telegramAccounts", "accounts"], nextAccounts);
@@ -294,19 +300,22 @@ export default defineComponent({
             h("p", { class: `telegram-notice${s.noticeFailed ? " error-text" : ""}`, "aria-live": "polite" }, s.notice),
             h("div", { class: "telegram-login" }, panel));
         }),
-        h("button", { type: "button", class: "ghost", onClick: () => { (r.accounts as string[]).push(""); refreshMain(); touch(); } }, "添加 Telegram 账号")) : h("button", { type: "button", class: "ghost", onClick: () => { set(["telegramAccounts"], { apiHash: "", accounts: [""] }); refreshMain(); touch(); } }, "添加 Telegram 账号");
+        h(Button, { variant: "ghost", size: "sm", class: "add-button", onClick: () => { (r.accounts as string[]).push(""); refreshMain(); touch(); } }, h(Icon, { name: "plus" }), "添加 Telegram 账号")) : h(Button, { variant: "ghost", size: "sm", class: "add-button", onClick: () => { set(["telegramAccounts"], { apiHash: "", accounts: [""] }); refreshMain(); touch(); } }, h(Icon, { name: "plus" }), "添加 Telegram 账号");
 
+      const reset = () => { set(["telegramAccounts"], undefined); refreshMain(); touch(); };
       const body = invalid()
         ? h("p", { class: "hint warn" }, "配置结构无效。请在 JSON 源码中修正，或重置后重新添加。")
         : api;
       return h("div", null,
-        h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "Telegram Accounts"), h("p", { class: "intro" }, "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。"))),
+        h(PageHead, { title: "Telegram Accounts", intro: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。" }),
         h("details", { class: "card collapsible", open: true },
-          h("summary", {}, h("h3", {}, "应用凭据与账号"), h("p", { class: "card-desc" }, "从 my.telegram.org 获取应用凭据。代理使用服务进程的 ALL_PROXY、HTTPS_PROXY 或 HTTP_PROXY 设置（按此顺序）；修改后需重启服务。")),
-          h("div", { class: "field wide stack" },
-            h("div", { class: "field-head" }, h("label", {}, "应用凭据与账号"),
-              invalid() ? h("button", { type: "button", class: "link", title: "清除此项，恢复继承或默认值", onClick: () => { set(["telegramAccounts"], undefined); refreshMain(); touch(); } }, "重置") : null),
-            body)));
+          h("summary", {},
+            h("span", { class: "section-chevron", "aria-hidden": "true" }, h(Icon, { name: "chevron-right", size: 15 })),
+            h("div", { class: "card-title-block" },
+              h("h3", {}, "应用配置"),
+              h("p", { class: "card-desc" }, "从 my.telegram.org 获取应用凭据。代理使用服务进程的 ALL_PROXY、HTTPS_PROXY 或 HTTP_PROXY 设置（按此顺序）；修改后需重启服务。"))),
+          h("div", { class: "card-body" },
+            FieldFrame({ label: "应用凭据与账号", wide: true, own: invalid(), reset }, [body]))));
     };
   },
 });

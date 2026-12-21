@@ -5,6 +5,11 @@ import { state, chrome, touch, refreshMain, isObj, uniqueName } from "./runtime.
 import { ListEditor, KvList } from "./fields.ts";
 import { ValueEditor } from "./accounts.ts";
 import type { FormCtx } from "./form.ts";
+import { Button } from "./components/ui/button.ts";
+import { Input } from "./components/ui/input.ts";
+import { Textarea } from "./components/ui/textarea.ts";
+import { NativeSelect } from "./components/ui/native-select.ts";
+import Icon from "./icons.ts";
 
 const L = globalThis.AutocompactLogic;
 
@@ -30,7 +35,7 @@ export const ModelsField = defineComponent({
       const ctx = props.ctx;
       const value = ctx.layer.models;
       const mode = value === undefined ? "auto" : Array.isArray(value) ? "list" : "object";
-      const picker = h("select", { value: mode, onChange: (e: Event) => {
+      const picker = h(NativeSelect, { "aria-label": "模型配置方式", value: mode, onChange: (e: Event) => {
         const next = (e.target as HTMLSelectElement).value, current = ctx.layer.models;
         if (next === "auto") ctx.set(["models"], undefined);
         else if (next === "list") ctx.set(["models"], isObj(current) ? Object.entries(current).map(([k, v]) => (v as PageObject)?.id ?? k) : []);
@@ -79,11 +84,11 @@ const ObjectModels = defineComponent({
       function modelCard(alias: string, model: PageObject): VNode {
         const cur = () => models()[alias];
         const text = (label: string, path: string[], placeholder: string) => h("label", { class: "inline grow" }, label,
-          h("input", { type: "text", value: L.getPath(model, path) ?? "", placeholder, spellcheck: "false", onInput: (e: Event) => { L.setPath(cur(), path, (e.target as HTMLInputElement).value || undefined); sync(); } }));
+          h(Input, { type: "text", value: L.getPath(model, path) ?? "", placeholder, spellcheck: "false", onInput: (e: Event) => { L.setPath(cur(), path, (e.target as HTMLInputElement).value || undefined); sync(); } }));
         const num = (label: string, path: string[], step = "1") => h("label", { class: "inline" }, label,
-          h("input", { type: "number", min: "0", step, value: L.getPath(model, path) ?? "", onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; L.setPath(cur(), path, raw.trim() === "" ? undefined : Number(raw)); sync(); } }));
+          h(Input, { type: "number", min: "0", step, value: L.getPath(model, path) ?? "", onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; L.setPath(cur(), path, raw.trim() === "" ? undefined : Number(raw)); sync(); } }));
         const tri = (label: string, key: string, fallback: boolean) => h("label", { class: "inline" }, label,
-          h("select", { value: model[key] === undefined ? "" : String(model[key]), onChange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; L.setPath(cur(), [key], v === "" ? undefined : v === "true"); sync(); } },
+          h(NativeSelect, { value: model[key] === undefined ? "" : String(model[key]), onChange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; L.setPath(cur(), [key], v === "" ? undefined : v === "true"); sync(); } },
             h("option", { value: "" }, `默认（${fallback ? "是" : "否"}）`),
             h("option", { value: "true" }, "是"),
             h("option", { value: "false" }, "否")));
@@ -111,7 +116,7 @@ const ObjectModels = defineComponent({
         };
         const variants = h("div", { class: "stack" },
           h("span", { class: "inline-title" }, "推理档位（variants）"),
-          h("select", { "aria-label": `${alias} 添加推理档位`, value: "", onChange: (e: Event) => {
+          h(NativeSelect, { "aria-label": `${alias} 添加推理档位`, value: "", onChange: (e: Event) => {
             const level = (e.target as HTMLSelectElement).value;
             if (!level) return;
             const current = isObj(cur().variants) ? cur().variants as PageObject : {};
@@ -128,12 +133,12 @@ const ObjectModels = defineComponent({
           for (const key of Object.keys(cur())) if (!Object.hasOwn(KNOWN_FIELDS, key)) delete cur()[key];
           models()[alias] = { ...cur(), ...(value as PageObject) }; sync();
         }, label: `${alias} 其他元数据` });
-        const label = h("label", { class: "inline grow" }, "别名", h("input", { type: "text", value: alias, spellcheck: "false", onChange: (e: Event) => {
+        const label = h("label", { class: "inline grow" }, "别名", h(Input, { type: "text", value: alias, spellcheck: "false", onChange: (e: Event) => {
           const to = (e.target as HTMLInputElement).value.trim();
           if (!to || (to !== alias && Object.hasOwn(models(), to))) { (e.target as HTMLInputElement).value = alias; chrome.statusText = !to ? "别名不能为空" : `别名 ${to} 已存在`; chrome.statusClass = "error"; return; }
           if (to !== alias) { L.renameKey(models(), alias, to); refreshMain(); touch(); }
         } }));
-        const json = h("textarea", { rows: 10, spellcheck: "false", value: JSON.stringify(model, null, 2), class: "mono", "aria-label": `${alias} 完整 JSON`,
+        const json = h(Textarea, { rows: 10, spellcheck: "false", value: JSON.stringify(model, null, 2), class: "mono", "aria-label": `${alias} 完整 JSON`,
           onChange: (e: Event) => {
             try { const parsed = JSON.parse((e.target as HTMLTextAreaElement).value); if (!isObj(parsed)) throw new Error("必须是对象"); models()[alias] = parsed; refreshMain(); touch(); }
             catch (error) { chrome.statusText = `模型 ${alias} 的 JSON 无效：${(error as Error).message}`; chrome.statusClass = "error"; }
@@ -154,7 +159,7 @@ const ObjectModels = defineComponent({
           h("div", { class: "stack" }, h("span", { class: "inline-title" }, "选项（options）"), h("p", { class: "hint warn" }, "模型选项、档位和其他元数据对 Magpie 可见，密钥请填账号或请求头。"), options),
           h("details", {}, h("summary", {}, "其他元数据"), extraFields),
           h("div", { class: "row model-actions" },
-            h("button", { type: "button", class: "secondary small", onClick: (e: MouseEvent) => run(e.currentTarget as HTMLButtonElement, () => {
+            h(Button, { variant: "outline", size: "sm", onClick: (e: MouseEvent) => run(e.currentTarget as HTMLButtonElement, () => {
               const found = lookup(loadCatalog(), alias);
               if (!found) { say(`catalog 中没有 ${cur().id ?? alias}，可尝试“供应商/模型 ID”。`, true); return; }
               const count = L.fillModel(cur(), found.meta, overwrite.value);
@@ -164,11 +169,11 @@ const ObjectModels = defineComponent({
       }
 
       // 删除按钮放在 summary 外的兄弟节点上，避免点击删除时触发折叠。
-      const removeCard = (alias: string) => h("div", { class: "model-remove" }, h("button", { type: "button", class: "icon", title: "移除模型", onClick: () => { delete models()[alias]; refreshMain(); touch(); } }, "✕"));
+      const removeCard = (alias: string) => h("div", { class: "model-remove" }, h(Button, { variant: "ghost", size: "icon-sm", class: "ghost-icon", title: "移除模型", "aria-label": `移除模型 ${alias}`, onClick: () => { delete models()[alias]; refreshMain(); touch(); } }, h(Icon, { name: "trash" })));
       return h("div", { class: "models" },
         h("p", { class: noteBad.value ? "hint warn" : "hint", role: "status" }, note.value),
         h("div", { class: "model-toolbar" },
-          h("button", { type: "button", class: "secondary small", onClick: (e: MouseEvent) => run(e.currentTarget as HTMLButtonElement, () => {
+          h(Button, { variant: "outline", size: "sm", onClick: (e: MouseEvent) => run(e.currentTarget as HTMLButtonElement, () => {
             const catalog = loadCatalog(), aliases = Object.keys(models()), missing: string[] = [];
             let changed = 0, matched = 0;
             for (const alias of aliases) {
@@ -182,9 +187,9 @@ const ObjectModels = defineComponent({
           h("span", { class: "hint grow" }, `默认只补空白字段，数据为 pi catalog ${globalThis.PiCatalog?.generatedAt ?? ""} 快照。`)),
         ...Object.entries(models()).map(([alias, model]) => h("div", { class: "model-cell" }, modelCard(alias, model), removeCard(alias))),
         h("div", { class: "model-toolbar add" },
-          h("button", { type: "button", class: "ghost", onClick: () => { const id = uniqueName("model", models()); models()[id] = { name: id }; refreshMain(); touch(); } }, "添加模型"),
-          h("input", { type: "text", placeholder: "catalog 模型 ID，如 gpt-5", spellcheck: "false", "aria-label": "catalog 模型 ID", value: newId.value, onInput: (e: Event) => { newId.value = (e.target as HTMLInputElement).value; } }),
-          h("button", { type: "button", class: "secondary small", onClick: (e: MouseEvent) => run(e.currentTarget as HTMLButtonElement, () => {
+          h(Button, { variant: "ghost", size: "sm", class: "add-button", onClick: () => { const id = uniqueName("model", models()); models()[id] = { name: id }; refreshMain(); touch(); } }, "添加模型"),
+          h(Input, { type: "text", placeholder: "catalog 模型 ID，如 gpt-5", spellcheck: "false", "aria-label": "catalog 模型 ID", value: newId.value, onInput: (e: Event) => { newId.value = (e.target as HTMLInputElement).value; } }),
+          h(Button, { variant: "outline", size: "sm", onClick: (e: MouseEvent) => run(e.currentTarget as HTMLButtonElement, () => {
             const id = newId.value.trim();
             if (!id) { say("请先输入模型 ID", true); return; }
             const catalog = loadCatalog(), alias = uniqueName(id, models());
@@ -200,4 +205,3 @@ const ObjectModels = defineComponent({
 });
 
 export { catalogIds };
-

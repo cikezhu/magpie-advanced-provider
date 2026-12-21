@@ -13,7 +13,9 @@ export type ClassicPageScript = "logic" | "checkin-cron" | "service-bridge";
 export const classicPageScripts: ClassicPageScript[] = ["logic", "checkin-cron", "service-bridge"];
 
 /** 仅用于运行时构建配置页的依赖：源码安装需要它们，发布打包时剥离并由预构建产物替代。 */
-export const pageBuildDependencies = ["echarts", "esbuild", "vue", "vue-echarts"];
+export const pageBuildDependencies = [
+  "@lucide/vue", "class-variance-authority", "clsx", "echarts", "esbuild", "reka-ui", "tailwind-merge", "vue", "vue-echarts",
+];
 
 const sourceRoot = new URL("../page/", import.meta.url);
 const prebuiltRoot = new URL("../../page/editor/", import.meta.url);
@@ -41,13 +43,23 @@ export function stripPageBuildDependencies(manifest: { dependencies?: Record<str
   if (!Object.keys(manifest.dependencies).length) delete manifest.dependencies;
 }
 
+async function editorSourceFiles(dir: URL, prefix = ""): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) files.push(...await editorSourceFiles(new URL(`${entry.name}/`, dir), name));
+    else if (entry.name.endsWith(".ts") || entry.name.endsWith(".css")) files.push(name);
+  }
+  return files;
+}
+
 /** 计算配置页源码摘要，与 page/editor/manifest.json 中的 hash 比对。 */
 export async function pageSourceHash(): Promise<string> {
   const hash = createHash("sha256");
-  const editorDir = fileURLToPath(new URL("editor/", sourceRoot));
-  const editorNames = (await readdir(editorDir)).filter((name) => name.endsWith(".ts")).sort();
-  for (const name of editorNames) {
-    hash.update(`editor/${name}\0${await readFile(new URL(`editor/${name}`, sourceRoot), "utf8")}\0`);
+  const editorDir = new URL("editor/", sourceRoot);
+  for (const name of (await editorSourceFiles(editorDir)).sort()) {
+    hash.update(`editor/${name}\0${await readFile(new URL(name, editorDir), "utf8")}\0`);
   }
   for (const name of classicPageScripts) {
     hash.update(`classic/${name}\0${await readFile(new URL(`${name}.ts`, sourceRoot), "utf8")}\0`);

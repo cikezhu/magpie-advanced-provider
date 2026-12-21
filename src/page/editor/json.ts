@@ -2,6 +2,8 @@
 import { defineComponent, ref, type PropType } from "vue";
 import { h } from "./vnode.ts";
 import { state, hooks, showStatus, touch } from "./runtime.ts";
+import { PageHead } from "./components/page-shell.ts";
+import { Button } from "./components/ui/button.ts";
 
 const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
 export function escapeHtml(text: string): string {
@@ -107,20 +109,21 @@ export default defineComponent({
     return () => {
       const text = state.jsonText;
       return h("div", null,
-        h("div", { class: "page-head" },
-          h("div", {}, h("h2", {}, "JSON 源码"), h("p", { class: "intro" }, "直接编辑完整配置，仅支持严格 JSON（不含注释）。")),
-          h("div", { class: "actions" }, h("button", { type: "button", class: "secondary", onClick: () => {
+        h(PageHead, {
+          title: "JSON 源码",
+          intro: "直接编辑完整配置，仅支持严格 JSON（不含注释）。",
+          actions: [h(Button, { variant: "outline", size: "sm", onClick: () => {
             if (apply()) { state.jsonText = JSON.stringify(state.options, null, 2); showStatus("已载入表单。"); touch(); }
-          } }, "应用"))),
-        h("details", { class: "card collapsible", open: true },
-          h("summary", {}, h("h3", {}, "JSON 源码")),
-          h("div", { class: "json-editor" },
-            h("pre", { class: "json-hl mono", "aria-hidden": "true", ref: pre, innerHTML: highlight(text) }),
-            h("textarea", {
-              id: "json", class: "mono json-input", spellcheck: "false", wrap: "off", "aria-label": "JSON 源码", value: text, ref: area,
-              onInput, onScroll: () => scrollSync(pre.value, area.value),
-            }))));
+          } }, "应用")],
+        }),
+        h("div", { class: "card json-card" },
+          h("div", { class: "card-body json-card-body" },
+            h("div", { class: "json-editor" },
+              h("pre", { class: "json-hl mono", "aria-hidden": "true", ref: pre, innerHTML: highlight(text) }),
+              h("textarea", {
+                id: "json", class: "mono json-input", spellcheck: "false", wrap: "off", "aria-label": "JSON 源码", value: text, ref: area,
+                onInput, onScroll: () => scrollSync(pre.value, area.value),
+              })))));
     };
   },
 });
-

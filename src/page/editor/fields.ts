@@ -3,6 +3,10 @@ import { computed, defineComponent, ref, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import Icon from "./icons.ts";
 import { refreshMain, touch } from "./runtime.ts";
+import { Button } from "./components/ui/button.ts";
+import { Input } from "./components/ui/input.ts";
+import { NativeSelect } from "./components/ui/native-select.ts";
+import { cn } from "./lib/utils.ts";
 
 const L = globalThis.AutocompactLogic;
 
@@ -20,10 +24,12 @@ export interface FieldFrameProps {
 /** 字段外壳：标题、重置按钮、控件、提示与错误文本。 */
 export function FieldFrame(props: FieldFrameProps, children: (VNode | null | undefined | false)[]): VNode {
   const invalid = !!props.error && props.error.length > 0;
-  return h("div", { class: `field${props.wide ? " wide" : ""}${props.disabled ? " disabled" : ""}${invalid ? " invalid" : ""}` },
+  return h("div", { class: cn("field", props.wide && "wide", props.disabled && "disabled", invalid && "invalid") },
     h("div", { class: "field-head" },
       h("label", {}, props.label),
-      props.own && !props.noReset && props.reset ? h("button", { type: "button", class: "link", title: "清除此项，恢复继承或默认值", onClick: props.reset }, "重置") : null),
+      props.own && !props.noReset && props.reset
+        ? h(Button, { variant: "ghost", size: "xs", class: "field-reset", title: "清除此项，恢复继承或默认值", onClick: props.reset }, "重置")
+        : null),
     ...children.filter((child): child is VNode => child !== null && child !== undefined && child !== false),
     props.hint ? h("p", { class: "hint" }, props.hint) : null,
     h("span", { class: "error-text", role: "alert" }, props.error));
@@ -40,15 +46,18 @@ export const SecretInput = defineComponent({
   },
   setup(props) {
     const visible = ref(false);
-    return () => h("label", { class: "inline grow" }, props.caption ?? props.label,
-      h("div", { class: "row" },
-        h("input", {
+    return () => h("label", { class: "inline grow" },
+      h("span", { class: "inline-label" }, props.caption ?? props.label),
+      h("div", { class: "input-affix" },
+        h(Input, {
           type: visible.value ? "text" : "password", value: props.modelValue ?? "", placeholder: props.placeholder, autocomplete: "off", spellcheck: "false",
           "aria-label": props.label,
           onInput: (event: Event) => props.onInput((event.target as HTMLInputElement).value),
         }),
-        h("button", { type: "button", class: "icon", title: `显示/隐藏${props.label}`, "aria-label": `显示/隐藏${props.label}`, onClick: () => { visible.value = !visible.value; } },
-          h(Icon, { name: visible.value ? "eye-off" : "eye" }))));
+        h(Button, {
+          variant: "ghost", size: "icon-sm", class: "affix-button", title: `显示/隐藏${props.label}`, "aria-label": `显示/隐藏${props.label}`,
+          onClick: () => { visible.value = !visible.value; },
+        }, h(Icon, { name: visible.value ? "eye-off" : "eye" }))));
   },
 });
 
@@ -68,14 +77,20 @@ export const ListEditor = defineComponent({
     const write = (next: string[]) => { props.onChange(next); touch(); };
     return () => h("div", { class: "list" },
       ...list().map((item, index) => h("div", { class: "row" },
-        h("input", {
+        h(Input, {
           type: props.secret && !visible.value[index] ? "password" : "text", value: item, autocomplete: "off", spellcheck: "false", placeholder: props.placeholder ?? "",
           ...(props.secret ? { "aria-label": index === 0 ? (props.ariaLabel ?? "密钥") : `${props.ariaLabel ?? "密钥"} ${index + 1}` } : {}),
           onInput: (event: Event) => { const next = list(); next[index] = (event.target as HTMLInputElement).value; write(next); },
         }),
-        props.secret ? h("button", { type: "button", class: "icon", title: "显示/隐藏", onClick: () => { visible.value = { ...visible.value, [index]: !visible.value[index] }; } }, h(Icon, { name: visible.value[index] ? "eye-off" : "eye" })) : null,
-        h("button", { type: "button", class: "icon", title: "移除", onClick: () => { const next = list(); next.splice(index, 1); write(next); } }, h(Icon, { name: "close" })))),
-      h("button", { type: "button", class: "ghost", onClick: () => { const next = list(); next.push(""); write(next); } }, props.addLabel));
+        props.secret ? h(Button, {
+          variant: "ghost", size: "icon-sm", class: "ghost-icon", title: "显示/隐藏", "aria-label": "显示/隐藏",
+          onClick: () => { visible.value = { ...visible.value, [index]: !visible.value[index] }; },
+        }, h(Icon, { name: visible.value[index] ? "eye-off" : "eye" })) : null,
+        h(Button, {
+          variant: "ghost", size: "icon-sm", class: "ghost-icon", title: "移除", "aria-label": "移除",
+          onClick: () => { const next = list(); next.splice(index, 1); write(next); },
+        }, h(Icon, { name: "close" })))),
+      h(Button, { variant: "ghost", size: "sm", class: "add-button", onClick: () => { const next = list(); next.push(""); write(next); } }, props.addLabel));
   },
 });
 
@@ -91,10 +106,22 @@ export const KvList = defineComponent({
     const write = (next: [string, unknown][]) => { props.onChange(next); touch(); };
     return () => h("div", { class: "list" },
       ...props.entries.map(([name, value], index) => h("div", { class: "row" },
-        h("input", { type: "text", value: name, placeholder: "名称", spellcheck: "false", "aria-label": "名称", onChange: (event: Event) => { const next = copy(); next[index][0] = (event.target as HTMLInputElement).value; write(next); } }),
-        h("input", { type: "text", value: String(value ?? ""), placeholder: "值", spellcheck: "false", "aria-label": "值", onInput: (event: Event) => { const next = copy(); next[index][1] = (event.target as HTMLInputElement).value; write(next); } }),
-        h("button", { type: "button", class: "icon", title: "移除", onClick: () => { const next = copy(); next.splice(index, 1); write(next); } }, h(Icon, { name: "close" })))),
-      h("button", { type: "button", class: "ghost", onClick: () => { const next = copy(); let name = "x-header", k = 2; while (next.some(([n]) => n === name)) name = `x-header-${k++}`; next.push([name, ""]); write(next); } }, props.addLabel));
+        h(Input, {
+          type: "text", value: name, placeholder: "名称", spellcheck: "false", "aria-label": "名称",
+          onChange: (event: Event) => { const next = copy(); next[index][0] = (event.target as HTMLInputElement).value; write(next); },
+        }),
+        h(Input, {
+          type: "text", value: String(value ?? ""), placeholder: "值", spellcheck: "false", "aria-label": "值",
+          onInput: (event: Event) => { const next = copy(); next[index][1] = (event.target as HTMLInputElement).value; write(next); },
+        }),
+        h(Button, {
+          variant: "ghost", size: "icon-sm", class: "ghost-icon", title: "移除", "aria-label": "移除",
+          onClick: () => { const next = copy(); next.splice(index, 1); write(next); },
+        }, h(Icon, { name: "close" })))),
+      h(Button, {
+        variant: "ghost", size: "sm", class: "add-button",
+        onClick: () => { const next = copy(); let name = "x-header", k = 2; while (next.some(([n]) => n === name)) name = `x-header-${k++}`; next.push([name, ""]); write(next); },
+      }, props.addLabel));
   },
 });
 
@@ -151,8 +178,8 @@ export const CronEditor = defineComponent({
       const current = active.value;
       const part = parsed ? parsed.fields[current] : "";
       return h("div", { class: "stack" },
-        h("input", {
-          type: "text", class: "mono", "aria-label": "签到 Cron", spellcheck: "false", value: props.value ?? "", placeholder: props.placeholder,
+        h(Input, {
+          type: "text", class: "mono cron-input", "aria-label": "签到 Cron", spellcheck: "false", value: props.value ?? "", placeholder: props.placeholder,
           onInput: (event: Event) => { const raw = (event.target as HTMLInputElement).value; props.commit(raw === "" ? undefined : raw); },
         }),
         h("div", { class: "cron-graphic", hidden: !parsed },
@@ -169,15 +196,15 @@ export const CronEditor = defineComponent({
             const strideValue = stride > 1 && stride < count ? String(stride) : "";
             return [
               h("div", { class: "cron-tools" },
-                h("button", { type: "button", class: "secondary small", onClick: () => replace("*", current) }, "不限"),
-                current === 4 ? null : h("select", {
+                h(Button, { variant: "outline", size: "xs", onClick: () => replace("*", current) }, "不限"),
+                current === 4 ? null : h(NativeSelect, {
                   "aria-label": `${name}步长`, value: strideValue,
                   onChange: (event: Event) => replace(`*/${(event.target as HTMLSelectElement).value}`, current),
                 }, h("option", { value: "", disabled: true }, "选择步长"),
                   Array.from({ length: count - 2 }, (_, i) => h("option", { value: String(i + 2) }, `每 ${i + 2} ${weekdayEvery[current]}`))),
                 current === 4 ? [
-                  h("button", { type: "button", class: "secondary small", onClick: () => replace("1-5", current) }, "周一至周五"),
-                  h("button", { type: "button", class: "secondary small", onClick: () => replace("0,6", current) }, "周末"),
+                  h(Button, { variant: "outline", size: "xs", onClick: () => replace("1-5", current) }, "周一至周五"),
+                  h(Button, { variant: "outline", size: "xs", onClick: () => replace("0,6", current) }, "周末"),
                 ] : null,
                 h("span", { class: "hint" }, "可多选，取消最后一项恢复不限")),
               h("div", { class: `cron-values cron-values-${current}`, role: "group", "aria-label": name },

@@ -1,11 +1,13 @@
 // 供应商签到字段：签到方式（继承/关闭/预设/自定义）、预设选择、自定义代码与上传、超时等。
 import { defineComponent, ref, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
-import { state, touch, refreshMain, isObj, showStatus } from "./runtime.ts";
-import { FieldFrame, SecretInput } from "./fields.ts";
+import { touch, refreshMain, isObj, showStatus } from "./runtime.ts";
+import { FieldFrame } from "./fields.ts";
 import { CodeEditor } from "./json.ts";
 import type { FormCtx } from "./form.ts";
 import type { SectionField } from "./sections.ts";
+import { Input } from "./components/ui/input.ts";
+import { NativeSelect } from "./components/ui/native-select.ts";
 
 const L = globalThis.AutocompactLogic;
 
@@ -22,7 +24,11 @@ function modeLabel(value: PageObject | false | undefined): string {
 
 export const CheckinField = defineComponent({
   name: "CheckinField",
-  props: { ctx: { type: Object as PropType<FormCtx>, required: true }, def: { type: Object as PropType<SectionField>, required: true } },
+  props: {
+    ctx: { type: Object as PropType<FormCtx>, required: true },
+    def: { type: Object as PropType<SectionField>, required: true },
+    error: { type: String, default: "" },
+  },
   setup(props) {
     const stashMode = ref<string>("");
     const uploadRequest = ref(0);
@@ -57,7 +63,7 @@ export const CheckinField = defineComponent({
       const code = effective?.type === "code";
       const legacy = effective?.type === "module";
       const selectedPreset = preset ? L.PRESETS.get(effective.preset as string) : undefined;
-      const picker = h("select", { "aria-label": "签到方式", value: mode, onChange: (e: Event) => switchMode(ctx, (e.target as HTMLSelectElement).value) },
+      const picker = h(NativeSelect, { "aria-label": "签到方式", value: mode, onChange: (e: Event) => switchMode(ctx, (e.target as HTMLSelectElement).value) },
         h("option", { value: "" }, ctx.kind !== "global" ? `继承（${modeLabel(inherited)}）` : `默认（${modeLabel(inherited)}）`),
         h("option", { value: "disabled" }, "关闭"),
         h("option", { value: "preset", disabled: !L.PRESETS.size }, L.PRESETS.size ? "预设" : "预设（暂无可用预设）"),
@@ -72,7 +78,7 @@ export const CheckinField = defineComponent({
         placeholder: code ? "const response = await ctx.fetch(\"checkin\", { method: \"POST\", headers: ctx.headers });\nreturn { outcome: response.ok ? \"done\" : \"failed\" };" : "export default async function(ctx) {\n  return { outcome: \"done\" };\n}",
         onChange: (value: string) => { uploadRequest.value++; ctx.set(["checkin", "source"], value); touch(); },
       }) : null;
-      const fileInput = custom ? h("input", { type: "file", accept: ".js,.mjs,text/javascript,application/javascript", "aria-label": "上传签到文件",
+      const fileInput = custom ? h(Input, { type: "file", accept: ".js,.mjs,text/javascript,application/javascript", "aria-label": "上传签到文件",
         onChange: async (e: Event) => {
           const file = (e.target as HTMLInputElement).files?.[0];
           const request = ++uploadRequest.value;
@@ -94,24 +100,26 @@ export const CheckinField = defineComponent({
         } }) : null;
 
       const parts: VNode[] = [
-        FieldFrame({ label: def.label, wide: true, hint: def.hint, own: own !== undefined, reset: own !== undefined ? () => { ctx.set(["checkin"], undefined); refreshMain(); touch(); } : undefined }, [picker]),
+        FieldFrame({
+          label: def.label, wide: true, hint: def.hint, own: own !== undefined,
+          reset: own !== undefined ? () => { ctx.set(["checkin"], undefined); refreshMain(); touch(); } : undefined,
+        }, [picker]),
       ];
       if (preset) {
-        const presetFieldDef = { path: ["checkin", "preset"], label: "签到预设", hint: selectedPreset?.ui.hint };
-        parts.push(FieldFrame({ label: "签到预设", wide: true, hint: presetFieldDef.hint }, [
-          h("select", { "aria-label": "签到预设", value: selectedPreset ? selectedPreset.id : String(effective.preset ?? ""), onChange: (e: Event) => { ctx.set(["checkin", "preset"], (e.target as HTMLSelectElement).value); refreshMain(); touch(); } },
+        parts.push(FieldFrame({ label: "签到预设", wide: true, hint: selectedPreset?.ui.hint }, [
+          h(NativeSelect, { "aria-label": "签到预设", value: selectedPreset ? selectedPreset.id : String(effective.preset ?? ""), onChange: (e: Event) => { ctx.set(["checkin", "preset"], (e.target as HTMLSelectElement).value); refreshMain(); touch(); } },
             Array.from(L.PRESETS.values(), (entry) => h("option", { value: entry.id }, presetTitle(entry))),
             !selectedPreset ? h("option", { value: String(effective.preset ?? "") }, "请选择有效预设") : null),
         ]));
       }
       if (custom) {
         parts.push(FieldFrame({ label: "自定义方式", wide: true, hint: "函数体与模块共用 source，切换后请按对应格式检查代码。" }, [
-          h("select", { "aria-label": "自定义方式", value: legacy ? "legacy" : code ? "code" : "upload", onChange: (e: Event) => switchMode(ctx, (e.target as HTMLSelectElement).value) },
+          h(NativeSelect, { "aria-label": "自定义方式", value: legacy ? "legacy" : code ? "code" : "upload", onChange: (e: Event) => switchMode(ctx, (e.target as HTMLSelectElement).value) },
             h("option", { value: "code" }, "异步函数体"),
             h("option", { value: "upload" }, "模块代码（支持上传）"),
             legacy ? h("option", { value: "legacy", disabled: true }, "旧配置（请上传文件替换）") : null),
         ]));
-        parts.push(h("div", { class: "stack" },
+        parts.push(h("div", { class: "stack upload-block" },
           h("label", { class: "inline" }, "上传签到文件", fileInput),
           h("p", { class: "hint" }, "选择 .js / .mjs 文件会替换 source 并切换为模块代码；仅在浏览器读取，保存配置后由独立服务执行。"),
           legacy ? h("p", { class: "hint warn" }, "当前配置仍引用旧本地模块，未修改时继续兼容。页面不再编辑文件路径，请上传文件替换，或切换到代码方式。") : null));
@@ -124,7 +132,7 @@ export const CheckinField = defineComponent({
           parts.push(FieldFrame({ label: "刷新令牌（refreshToken）", wide: true, hint: "可选；脚本通过 ctx.refreshToken 读取（未配置时为空字符串），自定义签到不会自动刷新令牌。清空输入会显式覆盖继承，重置恢复继承。",
             own: own !== undefined && isObj(own) && Object.hasOwn(own, "refreshToken"),
             reset: () => { ctx.set(["checkin", "refreshToken"], undefined); refreshMain(); touch(); } }, [
-            h("input", { type: "password", "aria-label": "刷新令牌（refreshToken）", autocomplete: "off", spellcheck: "false", value: effective.refreshToken ?? "", placeholder: "可选网页刷新令牌",
+            h(Input, { type: "password", "aria-label": "刷新令牌（refreshToken）", autocomplete: "off", spellcheck: "false", value: effective.refreshToken ?? "", placeholder: "可选网页刷新令牌",
               onInput: (e: Event) => { ctx.set(["checkin", "refreshToken"], (e.target as HTMLInputElement).value); touch(); } }),
           ]));
         }
@@ -135,19 +143,20 @@ export const CheckinField = defineComponent({
         const timeout = isObj(own) && own.timeoutMs !== undefined ? String(own.timeoutMs) : "";
         parts.push(FieldFrame({ label: "签到超时（ms）", hint: "至少 100 的整数，默认 15000；0 不允许。留空继承或使用默认值。", own: timeout !== "",
           reset: () => { ctx.set(["checkin", "timeoutMs"], undefined); refreshMain(); touch(); } }, [
-          h("input", { type: "number", value: timeout, placeholder: "继承或默认 15000", min: 100, step: 1, onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; ctx.set(["checkin", "timeoutMs"], raw.trim() === "" ? undefined : Number(raw)); touch(); } }),
+          h(Input, { type: "number", value: timeout, placeholder: "继承或默认 15000", min: 100, step: 1, onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; ctx.set(["checkin", "timeoutMs"], raw.trim() === "" ? undefined : Number(raw)); touch(); } }),
         ]));
       }
       if (custom) {
-        parts.push(h("details", {}, h("summary", {}, "ctx 与返回结果约定"), h("div", { class: "stack" },
+        parts.push(h("details", { class: "ctx-details" }, h("summary", {}, "ctx 与返回结果约定"), h("div", { class: "stack" },
           h("p", { class: "hint" }, "ctx 包含 id、baseURL、baseURLs、protocol、key、keys、credential、refreshToken、headers（Headers）、provider（宿主描述）、signal 和 fetch。ctx.credential 是当前 API key 对象的 cred，ctx.refreshToken 来自可选 checkin.refreshToken；未配置时为空字符串，不会自动用作请求认证，自定义签到不会自动刷新。"),
           h("p", { class: "hint" }, "ctx.fetch 将相对路径解析到首个 API 根地址，沿用超时、http1Only 和 TLS 设置，redirect 为 error。它不会自动添加认证；如需认证，请显式传入 headers: ctx.headers。"),
           h("p", { class: "hint" }, "只有 cred 去除首尾空白后精确匹配全局 ID 才有 ctx.telegram，ctx.credential 仍为原文。sendMessage(peer, text) 发送纯文本；getMessages(peer, limit) 从新到旧读取 1–100 条消息，默认 10 条。"),
           h("p", { class: "hint" }, "waitForReply(peer, afterId) 等待该对话中 ID 更大的第一条非本人消息；clickButton(peer, messageId, text) 仅点击文字完全匹配且唯一的回调按钮，返回应答文字。"),
           h("p", { class: "hint" }, "返回 { outcome: \"done\" } 等结果。Magpie outcome：claimed、done、ineligible、inactive、captcha、failed。错误默认返回安全提示，不回显凭据。"))));
-        void state; void SecretInput;
       }
-      return h("div", { class: "field wide stack" }, ...parts);
+      return h("div", { class: "field wide stack checkin-field" },
+        ...parts,
+        props.error ? h("p", { class: "error-text", role: "alert" }, props.error) : null);
     };
   },
 });

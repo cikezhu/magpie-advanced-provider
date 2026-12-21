@@ -1,0 +1,19 @@
+{
+  "$schema": "https://shadcn-vue.com/schema.json",
+  "style": "new-york",
+  "typescript": true,
+  "tailwind": {
+    "config": "",
+    "css": "src/page/editor/styles.css",
+    "baseColor": "slate",
+    "cssVariables": true
+  },
+  "iconLibrary": "lucide",
+  "aliases": {
+    "components": "src/page/editor/components",
+    "ui": "src/page/editor/components/ui",
+    "utils": "src/page/editor/lib/utils",
+    "lib": "src/page/editor/lib",
+    "composables": "src/page/editor/composables"
+  }
+}

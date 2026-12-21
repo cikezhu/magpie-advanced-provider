@@ -1,10 +1,11 @@
 // 概览页：按账号显示请求统计（vue-echarts 双折线）、余额与签到状态。
-import { computed, defineComponent, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { h } from "./vnode.ts";
-
+import VChart from "vue-echarts";
 import Icon from "./icons.ts";
 import { pageFetch, state, showStatus, chrome, isObj } from "./runtime.ts";
-import VChart from "vue-echarts";
+import { PageHead, EmptyState } from "./components/page-shell.ts";
+import { Button } from "./components/ui/button.ts";
 
 type Range = "today" | "7d" | "30d";
 const ranges: [Range, string][] = [["today", "当天"], ["7d", "7天"], ["30d", "30天"]];
@@ -32,6 +33,10 @@ interface AccountCard {
   lastCheckin: string;
   balanceLines: { kind: "window" | "error" | "text"; text: string; error?: BalanceError }[];
   checkinEligible: boolean;
+}
+
+function cssColor(name: string, fallback: string): string {
+  try { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback; } catch { return fallback; }
 }
 
 /** 把历史采样补齐为 30 分钟桶并生成 ECharts 折线配置。 */
@@ -68,13 +73,25 @@ function buildChart(account: Account, range: Range) {
   const failures = failureSeries.reduce((sum, count) => sum + count, 0);
   const period = range === "today" ? "当天" : range === "7d" ? "近7天" : "近30天";
   const label = `${period}（每点30分钟）：成功 ${successes} 次，失败 ${failures} 次`;
+  const successColor = cssColor("--chart-success", "#0d9488");
+  const failureColor = cssColor("--chart-failure", "#e11d48");
+  const mutedColor = cssColor("--muted-foreground", "#64748b");
+  const gridColor = cssColor("--border", "#dbe3ec");
   const option = {
     animation: false,
-    color: ["#2e7d32", "#c62828"],
-    grid: { left: 30, right: 6, top: 8, bottom: 20 },
+    color: [successColor, failureColor],
+    grid: { left: 32, right: 8, top: 10, bottom: 22 },
     tooltip: { trigger: "axis", confine: true },
-    xAxis: { type: "category", data: labels, boundaryGap: false, axisLabel: { fontSize: 10, interval: Math.floor(bucketCount / 4) } },
-    yAxis: { type: "value", minInterval: 1, splitNumber: 3, axisLabel: { fontSize: 10 } },
+    xAxis: {
+      type: "category", data: labels, boundaryGap: false,
+      axisLine: { lineStyle: { color: gridColor } }, axisTick: { show: false },
+      axisLabel: { fontSize: 10, color: mutedColor, interval: Math.floor(bucketCount / 4) },
+    },
+    yAxis: {
+      type: "value", minInterval: 1, splitNumber: 3,
+      splitLine: { lineStyle: { color: gridColor, type: "dashed" } },
+      axisLabel: { fontSize: 10, color: mutedColor },
+    },
     series: [
       { name: "成功", type: "line", data: successSeries, showSymbol: false, lineStyle: { width: 1.8 }, smooth: false },
       { name: "失败", type: "line", data: failureSeries, showSymbol: false, lineStyle: { width: 1.8 }, smooth: false },
@@ -117,8 +134,30 @@ export default defineComponent({
     const refreshing = ref(false);
     const errorDetail = ref<BalanceError | null>(null);
     const dialogOpen = ref(false);
+    const dialogEl = ref<HTMLDialogElement | null>(null);
     let timer: ReturnType<typeof setInterval> | undefined;
     let version = 0;
+
+    function syncDialog(open: boolean): void {
+      const dialog = dialogEl.value;
+      if (!dialog) return;
+      if (open) {
+        if (dialog.open) return;
+        try {
+          if (typeof dialog.showModal === "function") { dialog.showModal(); return; }
+        } catch { /* 非模态环境回退到 open 属性 */ }
+        dialog.open = true;
+        dialog.setAttribute("open", "");
+      } else {
+        if (!dialog.open) return;
+        try {
+          if (typeof dialog.close === "function") dialog.close();
+          else dialog.open = false;
+        } catch { dialog.open = false; }
+        dialog.removeAttribute("open");
+      }
+    }
+    watch(dialogOpen, syncDialog, { flush: "post" });
 
     async function refresh(): Promise<void> {
       if (refreshing.value) return;
@@ -146,8 +185,7 @@ export default defineComponent({
         const response = await pageFetch("api/usage/refresh", { revision: chrome.revision, providerId: card.account.providerId, keyId: card.account.keyId });
         const result = await response.json();
         if (!response.ok || !isObj(result)) throw new Error(isObj(result) && typeof result.error === "string" ? result.error : "余额刷新失败");
-        if (card.account.usage) card.account.usage = result;
-        else card.account.usage = result;
+        card.account.usage = result;
       } catch (error) {
         showStatus(`余额刷新失败：${(error as Error).message}`, "error");
       } finally {
@@ -201,21 +239,23 @@ export default defineComponent({
     });
 
     return () => h("div", { class: "overview-content" },
-      h("div", { class: "page-head" },
-        h("div", {}, h("h2", {}, "概览"), h("p", { class: "intro" }, "按账号查看请求数、余额与签到状态。请求统计按30分钟聚合并保存在本机 SQLite。")),
-        h("div", { class: "overview-ranges", role: "group", "aria-label": "请求统计时间范围" },
+      h(PageHead, {
+        title: "概览",
+        intro: "按账号查看请求数、余额与签到状态。请求统计按30分钟聚合并保存在本机 SQLite。",
+        actions: [h("div", { class: "overview-ranges", role: "group", "aria-label": "请求统计时间范围" },
           ranges.map(([value, label]) => h("button", {
             type: "button", class: `overview-range${range.value === value ? " active" : ""}`, "aria-pressed": String(range.value === value),
             onClick: () => { if (range.value === value) return; range.value = value; void refresh(); },
-          }, label)))),
-      accounts.value === null && !failed.value ? h("div", { class: "overview-empty" }, "正在读取账号状态…") : null,
-      failed.value ? h("p", { class: "error-text" }, failed.value) : null,
-      accounts.value && accounts.value.length === 0 ? h("div", { class: "card overview-empty" },
-        h("h3", {}, "还没有可监控的账号"), h("p", { class: "hint" }, "先添加并启用供应商账号；状态会在请求经过插件后自动记录。")) : null,
+          }, label)))],
+      }),
+      accounts.value === null && !failed.value ? h("div", { class: "loading-state" }, h("span", { class: "spinner", "aria-hidden": "true" }), "正在读取账号状态…") : null,
+      failed.value ? h("p", { class: "error-text", role: "alert" }, failed.value) : null,
+      accounts.value && accounts.value.length === 0 ? h("div", { class: "overview-empty" },
+        h(EmptyState, { title: "还没有可监控的账号", hint: "先添加并启用供应商账号；状态会在请求经过插件后自动记录。", icon: h(Icon, { name: "activity", size: 20 }) })) : null,
       accounts.value && accounts.value.length ? h("div", { class: "overview-grid" }, cards.value.map((card) => h("article", { class: "overview-account" },
         h("div", { class: "overview-account-head" },
           h("div", {}, h("h3", {}, card.account.accountName ?? card.account.keyId), h("p", { class: "hint" }, `${card.account.providerName ?? card.account.providerId} · ${card.account.keyId}`)),
-          h("span", { class: "account-state" }, card.successes + card.failures ? `${card.period}有请求` : `${card.period}无请求`)),
+          h("span", { class: `account-state${card.successes + card.failures ? " good" : ""}` }, card.successes + card.failures ? `${card.period}有请求` : `${card.period}无请求`)),
         h("div", { class: "health-chart", role: "img", "aria-label": card.chartLabel,
           ref: (el: Element | null) => { if (el) (el as Element & { __chartOption?: unknown }).__chartOption = card.option; } },
           h(VChart, { option: card.option, autoresize: true, style: "width:100%;height:100%" })),
@@ -223,7 +263,7 @@ export default defineComponent({
           h("span", { class: "success" }, `成功 ${card.successes}`), h("span", { class: "failure" }, `失败 ${card.failures}`)),
         h("div", { class: "overview-meta" },
           h("div", { class: "overview-checkin" }, h("strong", {}, "签到状态"), h("p", { class: "hint" }, card.lastCheckin),
-            h("button", { type: "button", class: "secondary small", disabled: !card.checkinEligible, "aria-label": `${card.account.accountName} 立即签到`, onClick: (event: MouseEvent) => void runCheckin(card, event.currentTarget as HTMLButtonElement) }, "立即签到")),
+            h(Button, { variant: "outline", size: "sm", disabled: !card.checkinEligible, "aria-label": `${card.account.accountName} 立即签到`, onClick: (event: MouseEvent) => void runCheckin(card, event.currentTarget as HTMLButtonElement) }, "立即签到")),
           h("div", { class: "overview-balance" },
             h("div", { class: "overview-balance-head" }, h("strong", {}, "余额"),
               h("button", { type: "button", class: "icon-button", title: `刷新 ${card.account.accountName} 余额`, "aria-label": `刷新 ${card.account.accountName} 余额`,
@@ -232,12 +272,17 @@ export default defineComponent({
               ? h("p", { class: "hint" }, line.text)
               : line.kind === "error" ? h("div", { class: "overview-balance-error" },
                 h("p", { class: "error-text" }, line.text),
-                h("button", { type: "button", class: "link overview-error-expand", onClick: () => { errorDetail.value = line.error ?? null; dialogOpen.value = true; } }, "展开详情"))
+                h(Button, { variant: "link", size: "xs", class: "overview-error-expand", onClick: () => { errorDetail.value = line.error ?? null; dialogOpen.value = true; } }, "展开详情"))
               : h("p", { class: /失败|error/.test(line.text) ? "error-text" : "hint" }, line.text)))))))) : null,
-      h("dialog", { class: "overview-error-dialog", "aria-labelledby": "overview-error-title", open: dialogOpen.value || undefined, ref: (dialog: Element | null) => { if (dialog) (dialog as HTMLDialogElement).open = dialogOpen.value; } },
+      h("dialog", {
+        class: "overview-error-dialog", "aria-labelledby": "overview-error-title",
+        ref: (dialog: Element | null) => { dialogEl.value = dialog as HTMLDialogElement | null; if (dialog) syncDialog(dialogOpen.value); },
+        onCancel: (event: Event) => { event.preventDefault(); dialogOpen.value = false; },
+        onClose: () => { dialogOpen.value = false; },
+      },
         h("div", { class: "overview-error-dialog-head" },
           h("h3", { id: "overview-error-title" }, typeof errorDetail.value?.message === "string" ? errorDetail.value.message : "余额查询失败"),
-          h("button", { type: "button", class: "secondary small", onClick: () => { dialogOpen.value = false; } }, "关闭")),
+          h(Button, { variant: "outline", size: "sm", onClick: () => { dialogOpen.value = false; } }, "关闭")),
         h("pre", { class: "overview-error-content" }, typeof errorDetail.value?.responseContent === "string" && errorDetail.value.responseContent ? errorDetail.value.responseContent : "（上游没有返回响应内容）")));
   },
 });
