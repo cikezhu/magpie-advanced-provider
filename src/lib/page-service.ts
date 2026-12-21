@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { readFile, rm } from "node:fs/promises";
-import * as nodeModule from "node:module";
 import { join } from "node:path";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -13,6 +12,7 @@ import { ConfigurationError, createServiceState, type ServiceState } from "./ser
 import { handleServiceRequest, handleServiceWebSocket } from "./service-api.ts";
 import { acceptKey, decodeFrames, encodeFrame } from "./websocket-frames.ts";
 import { pageAssets as assets } from "./service-contract.ts";
+import { classicScript, editorScript, type ClassicPageScript } from "./page-build.ts";
 import { ensurePrivateDirectory } from "./private-files.ts";
 import { PrivateWriteError, SessionLocks, writePrivateFile } from "./session-store.ts";
 import { BODY_LIMIT, headersFrom } from "./session-http.ts";
@@ -122,19 +122,10 @@ async function usageRequest(req: IncomingMessage, res: ServerResponse, state: Se
   catch { fail(res, 502, "余额查询失败，请检查上游服务"); }
 }
 
-// The boot page is static. The editor's classic scripts are served directly from TS sources.
-const scripts = new Map<string, string>();
-async function editorScript(path: string) {
-  const cached = scripts.get(path);
-  if (cached !== undefined) return cached;
-  const source = await readFile(new URL(`../page${path.slice(0, -3)}.ts`, import.meta.url), "utf8");
-  const Transpiler = globalThis.Bun?.Transpiler;
-  const code = Transpiler ? new Transpiler({ loader: "ts", target: "browser" }).transformSync(source)
-    : nodeModule.stripTypeScriptTypes(source);
-  scripts.set(path, code);
-  return code;
-}
-
+// The Vue editor bundle and classic scripts are built from src/page sources at runtime; static pages load from page/.
+const classicAssets: Record<string, ClassicPageScript> = {
+  "/logic.js": "logic", "/checkin-cron.js": "checkin-cron", "/service-bridge.js": "service-bridge",
+};
 function internalHeaders(headers: IncomingMessage["headers"]) {
   const result = new Headers();
   for (const [name, raw] of Object.entries(headers)) {
@@ -307,7 +298,8 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
         const metadata = Array.from(presets.values(), (preset) => preset.metadata);
         return res.end(`globalThis.CheckinPresets = ${JSON.stringify(metadata)};`);
       }
-      if (path.endsWith(".js") && path !== "/catalog.js" && path !== "/telegram-config.js") return res.end(await editorScript(path));
+      if (path === "/editor/app.js") return res.end(await editorScript());
+      if (Object.hasOwn(classicAssets, path)) return res.end(await classicScript(classicAssets[path]));
       const data = await readFile(new URL(`../../page${path}`, import.meta.url));
       res.end(path === "/index.html" ? data.toString().replace('name="page-token" content=""', `name="page-token" content="${token}"`) : data);
     } catch (error) {

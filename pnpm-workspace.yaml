@@ -1,0 +1,5 @@
+allowBuilds:
+  esbuild: true
+
+minimumReleaseAgeExclude:
+  - wafer-ts@0.1.0

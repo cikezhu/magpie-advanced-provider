@@ -251,7 +251,7 @@ async function connectionFixture(t: TestContext) {
       if (await handler?.(req, res)) return;
       if (req.url === "/internal/health") {
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ service: "advanced-provider", version: 4 }));
+        res.end(JSON.stringify({ service: "advanced-provider", version: 5 }));
       } else if (req.headers["x-service-token"] !== token) {
         res.writeHead(403).end();
       } else if (req.url === "/internal/restart" || req.url === "/internal/lease") {
@@ -320,7 +320,7 @@ test("connectService rechecks when discovery disappears after a ready response",
     if (++checks === 1) await rm(fixture.file);
     else await fixture.publish();
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ service: "advanced-provider", version: 4 }));
+    res.end(JSON.stringify({ service: "advanced-provider", version: 5 }));
     return true;
   });
   const client = await connectService(fixture.port);
@@ -374,7 +374,7 @@ test("connectService rejects discovery at another live port without retiring eit
   const other = createServer((req, res) => {
     otherRequests.push(req.url!);
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ service: "advanced-provider", version: 4 }));
+    res.end(JSON.stringify({ service: "advanced-provider", version: 5 }));
   });
   // Keep teardown inside the fixture's cleanup, before its isolated home is removed.
   fixture.onCleanup(() => closeListener(other));
@@ -501,7 +501,7 @@ test("503 then refused starts a managed replacement whose lease outlives the tot
   await delay(50);
   const health = await directControl(fixture.port, "/internal/health");
   assert.equal(health.status, 200);
-  assert.deepEqual(JSON.parse(health.body), { service: "advanced-provider", version: 4 });
+  assert.deepEqual(JSON.parse(health.body), { service: "advanced-provider", version: 5 });
   const response = await client.request(new Request(client.origin + "/internal/manifest"));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), client.manifest);

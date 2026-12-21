@@ -73,7 +73,7 @@ test("host-assigned page port relays the editor and APIs without exposing intern
   t.after(() => close(server));
   const relay = `http://127.0.0.1:${port}`;
   const token = await pageToken(relay);
-  assert.equal((await fetch(relay + "/app.js")).status, 200);
+  assert.equal((await fetch(relay + "/editor/app.js")).status, 200);
   for (const origin of ["null", relay, "https://other.example"]) {
     const response = await fetch(relay + "/api/config/get", {
       method: "POST", headers: { Origin: origin, "X-Page-Token": token, "Content-Type": "application/json" }, body: "{}",
@@ -105,9 +105,14 @@ test("editor serves only relative, typed assets under a restricted policy and a 
   assert.ok(!html.includes(binding.apiHash));
   assert.notEqual((await fixture(t)).token, token);
   const paths = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((match) => match[1]);
-  assert.ok(paths.includes("service-bridge.js") && paths.includes("app.js") && paths.includes("style.css"));
+  assert.ok(paths.includes("service-bridge.js") && paths.includes("editor/app.js") && paths.includes("style.css"));
+  for (const path of ["logic.js", "checkin-cron.js", "presets.js", "catalog.js", "telegram-config.js"]) {
+    const asset = await fetch(base + path, { headers: { Origin: "null" } });
+    assert.equal(asset.status, 200, path);
+    assert.match(asset.headers.get("content-type"), /^text\/javascript/);
+  }
   for (const path of paths) {
-    assert.match(path, /^[a-z.-]+\.(css|js)$/);
+    assert.match(path, /^[a-z.-]+\.(css|js)$|^editor\/[a-z.-]+\.js$/);
     const asset = await fetch(base + path, { headers: { Origin: "null" } });
     assert.equal(asset.status, 200);
     assert.match(asset.headers.get("content-type"), path.endsWith("css") ? /^text\/css/ : /^text\/javascript/);

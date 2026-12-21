@@ -516,7 +516,7 @@ async function waitService(signal?: AbortSignal) {
       secrets.add(connection.token);
       const response = await fetch(serviceURL + "/internal/health", { redirect: "error", signal: AbortSignal.any([AbortSignal.timeout(500), ...(signal ? [signal] : [])]) });
       if (response.status === 200) {
-        assert.deepEqual(await response.json(), { service: "advanced-provider", version: 4 });
+        assert.deepEqual(await response.json(), { service: "advanced-provider", version: 5 });
         return;
       }
       await response.body?.cancel();
@@ -554,7 +554,7 @@ async function stopService() {
   try {
     const health = await fetch(publishedURL + "/internal/health", { redirect: "error", signal: AbortSignal.timeout(500) });
     assert.equal(health.status, 200);
-    assert.deepEqual(await health.json(), { service: "advanced-provider", version: 4 });
+    assert.deepEqual(await health.json(), { service: "advanced-provider", version: 5 });
   } catch (error) {
     if (((error as Error).cause as NodeJS.ErrnoException)?.code !== "ECONNREFUSED") throw error;
     listening = false;
@@ -1242,9 +1242,9 @@ async function checkTelegramPage(binding: { id: string; apiId: number; apiHash: 
   if (previousToken) assert.equal(token, previousToken, "gateway restart does not restart the service or rotate its page token");
   secrets.add(token);
   const scripts = Array.from(html.matchAll(/<script src="([^"]+)"/g), (match) => match[1]);
-  for (const name of ["service-bridge.js", "telegram-config.js", "app.js"]) assert.ok(scripts.includes(name), `missing ${name}`);
+  for (const name of ["service-bridge.js", "telegram-config.js", "editor/app.js"]) assert.ok(scripts.includes(name), `missing ${name}`);
   await Promise.all(scripts.map(async (name) => {
-    assert.match(name, /^[\w.-]+\.js$/);
+    assert.match(name, /^(?:[\w.-]+\/)?[\w.-]+\.js$/);
     const script = await fetch(url + name, init);
     assert.equal(script.status, 200, name);
     assert.match(script.headers.get("content-type") ?? "", /javascript/i);

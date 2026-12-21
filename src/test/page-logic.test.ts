@@ -8,6 +8,7 @@ import { accountModels } from "../lib/provider-plugin.ts";
 import { providerAccounts, type ModelConfig } from "../lib/provider-config.ts";
 import { presets } from "../lib/checkin/registry.ts";
 import { runInNewContext } from "node:vm";
+import { loadPage as pageDom } from "./page-dom.ts";
 import "../page/checkin-cron.ts";
 import "../../page/telegram-config.js";
 
@@ -18,7 +19,6 @@ await import(new URL("../page/logic.ts", import.meta.url).href);
 function pageScript(name: string) {
   return stripTypeScriptTypes(readFileSync(new URL(`../page/${name}.ts`, import.meta.url), "utf8"));
 }
-const scripts = ["kit", "shell", "fields", "credentials", "telegram", "model-editor", "json-source", "routes", "form", "save", "app"].map((name) => [name, pageScript(name)] as const);
 
 const L = globalThis.AutocompactLogic;
 const base = { baseURL: "https://example.test/v1", key: "k" };
@@ -365,105 +365,8 @@ test("Telegram Accounts 仅全局合法，无供应商、禁用项和未引用�
   }
 });
 
-// 最小 DOM 驱动真实 app.js 的控件事件；不加载或执行用户签到代码。
-async function loadPage(options: TestOptions, runtime?: PageObject) {
-  type Handler = (event: { target: Element; currentTarget: Element }) => unknown;
-  class Element {
-    declare html?: string;
-    declare hidden?: boolean;
-    declare disabled?: boolean;
-    declare selected?: boolean;
-    declare open?: boolean;
-    declare parentElement?: Element;
-    declare value?: string | number;
-    declare type?: string;
-    declare files?: Pick<File, "name" | "text">[];
-    children: Element[] = [];
-    attrs: Record<string, string> = {};
-    events: Record<string, Handler> = {};
-    text = "";
-    className = "";
-    scrollTop = 0;
-    dataset: Record<string, string> = {};
-    classList = { toggle() {}, add() {}, remove() {} };
-
-    tag: string;
-    constructor(tag: string) { this.tag = tag; }
-    showModal() { this.open = true; }
-    close() { this.open = false; }
-    set innerHTML(value: string) { this.html = String(value); this.children = []; }
-    get innerHTML() { return this.html ?? ""; }
-    append(...nodes: Element[]) { for (const node of nodes) { node.parentElement = this; this.children.push(node); } }
-    replaceChildren(...nodes: Element[]) { this.children = []; this.text = ""; this.append(...nodes); }
-    setAttribute(name: string, value: unknown) { this.attrs[name] = String(value); }
-    addEventListener(name: string, handler: Handler) { this.events[name] = handler; }
-    set textContent(value: string) { this.text = String(value); this.children = []; }
-    get textContent(): string { return this.text + this.children.map((node) => node.textContent).join(""); }
-    fire(name: string, value?: string) { if (value !== undefined) this.value = value; return this.events[name]?.({ target: this, currentTarget: this }); }
-  }
-  const roots = Object.fromEntries(["sidebar", "main", "status", "save", "revert", "migrate", "restart"].map((id) => [id, new Element("div")]));
-  let saved: TestOptions | undefined;
-  let version = 0, revision = "fixture-revision-0", staleNextSave = false;
-  const requests: { action: string; body: PageObject }[] = [];
-  const fetch = async (url: string, init: RequestInit = {}) => {
-    if (url.startsWith("api/config/")) {
-      assert.equal(init.method, "POST");
-      assert.equal(init.credentials, "omit");
-      assert.equal(init.redirect, "error");
-      assert.equal(new Headers(init.headers).get("x-page-token"), runtime?.token ?? "page-token-fixture");
-      if (runtime?.staleToken) return Response.json({ error: "配置页已失效，请刷新页面" }, { status: 403 });
-      const body = JSON.parse(String(init.body));
-      const action = url.slice("api/config/".length);
-      requests.push({ action, body });
-      if (action === "get") {
-        assert.deepEqual(body, {});
-        return runtime?.loadResponse ?? Response.json({ options: L.clone(options), revision });
-      }
-      assert.equal(action, "set");
-      assert.deepEqual(Object.keys(body).sort(), ["options", "revision"]);
-      if (runtime?.beforeSave) await runtime.beforeSave();
-      if (staleNextSave || body.revision !== revision) {
-        staleNextSave = false;
-        return Response.json({ error: "配置已被修改，请复制草稿后刷新页面" }, { status: 409 });
-      }
-      saved = L.clone(body.options);
-      revision = `fixture-revision-${++version}`;
-      return Response.json({ options: saved, revision, registrationChanged: runtime?.registrationChanged ?? false });
-    }
-    if (url === "api/overview" && !runtime?.overviewPage) return Response.json({ accounts: [] });
-    if (runtime?.fetch) return runtime.fetch(url, init);
-    if (url === "api/telegram/status") return Response.json({ state: "empty" });
-    throw new Error(`unexpected request: ${url}`);
-  };
-  const documentEvents: Record<string, () => void> = {};
-  const document = { hidden: false, querySelector: () => ({ content: "page-token-fixture" }),
-    addEventListener(name: string, callback: () => void) { documentEvents[name] = callback; },
-    getElementById: (id: string) => roots[id], createElement: (tag: string) => new Element(tag), createTextNode: (text: string) => { const el = new Element("#text"); el.textContent = text; return el; } };
-  const sandbox = { URL, Node: Element, AutocompactLogic: L, AutocompactTelegramConfig: globalThis.AutocompactTelegramConfig,
-    AutocompactHost: { reload: async () => false }, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
-    addEventListener() {}, window: { scrollTo() {}, location: { protocol: "http:" } }, ...runtime, fetch, document };
-  for (const [, code] of scripts) await runInNewContext(code, sandbox);
-  assert.doesNotMatch(roots.status.textContent, /初始化失败/);
-  const all = (root = roots.main): Element[] => [root, ...root.children.flatMap((child) => all(child))];
-  const byLabel = (label: string) => {
-    for (const card of all()) if (card.tag === "details" && card.className.includes("model collapsible") && !card.open && label.startsWith(`${card.children[0]?.children[0]?.textContent} `)) {
-      card.open = true;
-      card.fire("toggle");
-    }
-    return all().find((el) => el.attrs["aria-label"] === label);
-  };
-  const field = (label: string) => all().find((el) => el.children[0]?.className === "field-head" && el.children[0].children[0]?.textContent === label);
-  const nav = (name: string) => all(roots.sidebar).find((el) => el.tag === "button" && el.children.some((child) => child.className === "nav-label" && child.textContent === name));
-  const json = (): TestOptions => { nav("JSON 源码").fire("click"); return JSON.parse(all().find((el) => el.attrs.id === "json").value as string); };
-  if (!runtime?.overviewPage && Object.keys(options.providers).length) {
-    const [id, provider] = Object.entries(options.providers)[0];
-    nav(provider.name ?? id).fire("click");
-  }
-  return { roots, all, byLabel, field, nav, json, requests, saved: () => saved,
-    makeNextSaveStale() { staleNextSave = true; },
-    visibility(hidden: boolean) { document.hidden = hidden; documentEvents.visibilitychange?.(); } };
-}
-
+// happy-dom 挂载构建后的 Vue 配置页；不加载或执行用户签到代码。
+const loadPage = (options: TestOptions, runtime?: PageObject) => pageDom(options, runtime as never);
 
  test("Cron 始终显示并继承，旧调度开关保存时非变异清除", async () => {
   const cron = "5 0,12 * * *";
@@ -1006,6 +909,11 @@ test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON
   assert.equal(page.roots.save.disabled, true);
 });
 
+// vue-echarts 渲染为 canvas：图表包装元素保留最近一次传给 VChart 的 option，供断言折线数据。
+function chartOption(chart: { el: Element } | undefined) {
+  return (chart?.el as unknown as { __chartOption?: { series: { data: number[]; name: string }[]; xAxis: { data: string[] } } } | undefined)?.__chartOption;
+}
+
 test("概览默认显示30天双折线并补齐零值桶和坐标刻度", async () => {
   const page = await loadPage(wrap(base), { overviewPage: true, fetch(url: string) {
     if (url === "api/overview") {
@@ -1019,12 +927,12 @@ test("概览默认显示30天双折线并补齐零值桶和坐标刻度", async 
   await nextTurn();
   const chart = page.all().find(el => el.className === "health-chart");
   assert.equal(chart?.attrs["aria-label"], "近30天（每点30分钟）：成功 5 次，失败 3 次");
-  assert.match(chart?.innerHTML ?? "", /viewBox="0 0 300 112"/);
-  assert.match(chart?.innerHTML ?? "", /class="health-grid"/);
-  assert.match(chart?.innerHTML ?? "", /class="health-axis"/);
-  const successPoints = chart?.innerHTML.match(/class="health-line success" points="([^"]*)"/)?.[1].split(" ") ?? [];
-  assert.equal(successPoints.length, 1440, "30天曲线包含完整的1440个半小时区间");
-  assert.equal(successPoints[0].split(",")[1], "78.00", "空桶按零值绘制");
+  const option = chartOption(chart);
+  assert.equal(option?.series[0].data.length, 1440, "30天曲线包含完整的1440个半小时区间");
+  assert.equal(option?.series[0].data[0], 0, "空桶按零值绘制");
+  assert.equal(option?.series[1].data.length, 1440);
+  assert.deepEqual(option?.series.map((series) => series.name), ["成功", "失败"]);
+  assert.equal(option?.xAxis.data.length, 1440, "横轴补齐全部半小时刻度");
   assert.ok(page.all().some(el => el.className === "health-legend" && el.textContent === "成功 5失败 3"));
   const ranges = page.all().find(el => el.attrs["aria-label"] === "请求统计时间范围");
   assert.deepEqual(ranges?.children.map(el => [el.textContent, el.attrs["aria-pressed"]]), [["当天", "false"], ["7天", "false"], ["30天", "true"]]);
@@ -1041,13 +949,13 @@ test("概览可切换当天和7天并完整显示无记录的区间", async () =
   await nextTurn();
   let chart = page.all().find(el => el.className === "health-chart");
   assert.equal(chart?.attrs["aria-label"], "当天（每点30分钟）：成功 0 次，失败 0 次");
-  assert.equal(chart?.innerHTML.match(/class="health-line success" points="([^"]*)"/)?.[1].split(" ").length, 48);
+  assert.equal(chartOption(chart)?.series[0].data.length, 48);
   assert.equal(ranges()?.children[0].attrs["aria-pressed"], "true");
   await ranges()?.children[1].fire("click");
   await nextTurn();
   chart = page.all().find(el => el.className === "health-chart");
   assert.equal(chart?.attrs["aria-label"], "近7天（每点30分钟）：成功 0 次，失败 0 次");
-  assert.equal(chart?.innerHTML.match(/class="health-line failure" points="([^"]*)"/)?.[1].split(" ").length, 336);
+  assert.equal(chartOption(chart)?.series[1].data.length, 336);
 });
 test("概览对余额错误提供脱敏完整响应的展开模态窗", async () => {
   const content = "{\"error\":\"余额不足\"}";
@@ -1080,7 +988,7 @@ test("余额小标题旁的刷新图标仅刷新所选账号", async () => {
   await nextTurn();
   assert.match(page.roots.main.textContent, /额度: 1/);
   const refresh = page.byLabel("刷新 账号一 余额");
-  assert.equal(refresh?.textContent, "↻");
+  assert.ok(refresh?.children.find((child) => child.tag === "svg"), "刷新按钮带刷新图标");
   await refresh?.fire("click");
   assert.deepEqual(requests.at(-1), { url: "api/usage/refresh", body: { revision: "fixture-revision-0", providerId: "main", keyId: "key-1" } });
   assert.match(page.roots.main.textContent, /额度: 2/);
@@ -1713,7 +1621,7 @@ test("renameKey 保持顺序", () => {
   assert.deepEqual(Object.keys(o), ["a", "x", "c"]);
 });
 
-test("插件与配置页使用高级供应商名称，顶栏随页面滚动", () => {
+test("插件与配置页使用高级供应商名称，顶栏随页面滚动", async () => {
   const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
   const html = readFileSync(new URL("../../page/index.html", import.meta.url), "utf8");
   const css = readFileSync(new URL("../../page/style.css", import.meta.url), "utf8");
@@ -1723,12 +1631,15 @@ test("插件与配置页使用高级供应商名称，顶栏随页面滚动", ()
   assert.equal(pkg.magpie.page.titles.zh, "高级供应商");
   assert.equal(pkg.magpie.page.titles.en, "Advanced Provider");
   assert.match(html, /<title>高级供应商<\/title>/);
-  assert.match(html, /<h1>高级供应商<\/h1>/);
+  assert.match(html, /<div id="app"><\/div>/);
+  assert.match(html, /<script type="module" src="editor\/app\.js"><\/script>/);
   for (const rule of css.matchAll(/\.topbar\s*\{([^}]+)\}/g)) {
     assert.doesNotMatch(rule[1], /position\s*:\s*(sticky|fixed)|\btop\s*:|z-index\s*:/);
   }
   assert.match(css, /\.sidebar\s*\{[^}]*top:\s*0;[^}]*max-height:\s*100vh;/);
-  for (const id of ["status", "save", "revert", "migrate", "restart"]) assert.ok(html.includes(`id="${id}"`));
+  const page = await loadPage(wrap(base));
+  assert.equal(page.document.querySelector(".topbar h1")?.textContent, "高级供应商");
+  for (const id of ["status", "save", "revert", "migrate", "restart"]) assert.ok(page.document.getElementById(id), `missing #${id}`);
 });
 
 test("插件图标引用随包发布的 logo.svg", () => {

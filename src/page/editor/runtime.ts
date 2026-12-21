@@ -1,0 +1,429 @@
+// 配置页编辑器的运行时：令牌与 API、页面状态、校验与保存、侧边栏操作与宿主同步。
+// 纯逻辑（合并、校验、编解码）由 src/page/logic.ts 提供；本模块只管理页面状态与副作用。
+import { reactive } from "vue";
+
+// ---------- 请求与令牌 ----------
+export const reopenPage = "配置页已失效，请刷新页面";
+export const connectionError = "无法连接配置服务，请刷新页面";
+
+let pageToken: string | undefined = (document.querySelector?.<HTMLMetaElement>('meta[name="page-token"]')?.content) || undefined;
+
+function delay(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+}
+
+async function fetchPageToken(): Promise<string | undefined> {
+  try {
+    const response = await fetch("index.html", { credentials: "omit", redirect: "error", cache: "no-store" });
+    if (!response.ok) { await response.body?.cancel(); return undefined; }
+    const html = await response.text();
+    return /<meta\b[^>]*\bname="page-token"[^>]*\bcontent="([^"]*)"/.exec(html)?.[1] || undefined;
+  } catch { return undefined; }
+}
+
+async function refreshPageToken(): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const next = await fetchPageToken();
+    if (next) { pageToken = next; return; }
+    if (attempt < 2) await delay(150);
+  }
+}
+
+export function token(): string | undefined {
+  return pageToken;
+}
+
+// 主动重启后等待新服务发布新页面令牌，最多 20 秒。
+async function waitForService(): Promise<boolean> {
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const next = await fetchPageToken();
+    if (next && next !== pageToken) { pageToken = next; return true; }
+    if (Date.now() >= deadline) return false;
+    await delay(150);
+  }
+}
+
+export async function pageFetch(path: string, body: unknown, options: { keepalive?: boolean } = {}): Promise<Response> {
+  const send = () => fetch(path, {
+    method: "POST", credentials: "omit", redirect: "error", ...(options.keepalive ? { keepalive: true } : {}),
+    headers: { "Content-Type": "application/json", "X-Page-Token": pageToken ?? "" }, body: JSON.stringify(body),
+  });
+  const response = await send();
+  if (response.status !== 403) return response;
+  let error: unknown;
+  try { error = (await response.clone().json())?.error; } catch { error = undefined; }
+  if (error !== reopenPage) return response;
+  await refreshPageToken();
+  return send();
+}
+
+export async function configRequest(
+  action: "get" | "set", body: PageObject,
+): Promise<{ options: PageObject; revision: string; registrationChanged: boolean }> {
+  if (!pageToken) await refreshPageToken();
+  if (!pageToken) throw new Error(reopenPage);
+  let response: Response;
+  let reply: unknown;
+  try {
+    response = await pageFetch(`api/config/${action}`, body);
+    reply = await response.json();
+  } catch { throw new Error(connectionError); }
+  if (!response.ok) throw new Error(isObj(reply) && typeof reply.error === "string" ? reply.error : connectionError);
+  if (!isObj(reply) || !isObj(reply.options) || typeof reply.revision !== "string" || !reply.revision) throw new Error(connectionError);
+  if (action === "set" && typeof reply.registrationChanged !== "boolean") throw new Error(connectionError);
+  return { options: reply.options, revision: reply.revision, registrationChanged: reply.registrationChanged === true };
+}
+
+// ---------- 逻辑与状态 ----------
+const L = globalThis.AutocompactLogic;
+
+export type Selection =
+  | { kind: "overview" }
+  | { kind: "failures" }
+  | { kind: "global" }
+  | { kind: "routes" }
+  | { kind: "telegram" }
+  | { kind: "json" }
+  | { kind: "template"; name: string }
+  | { kind: "provider"; name: string };
+export type FormSelection = { kind: "global" } | { kind: "template"; name: string } | { kind: "provider"; name: string };
+export type EntryKind = "provider" | "template";
+export type Scope = "global" | "root" | `template:${string}` | `provider:${string}`;
+export interface ValidationError { scope: Scope; field: string; message: string }
+
+export interface PageState {
+  options: PageObject;
+  saved: string;
+  sel: Selection;
+  errors: ValidationError[];
+  jsonText: string;
+  open: Map<string, boolean>;
+}
+
+export const state: PageState = reactive({
+  options: { providers: {} } as PageObject,
+  saved: "",
+  sel: { kind: "overview" } as Selection,
+  errors: [] as ValidationError[],
+  jsonText: "",
+  open: new Map<string, boolean>(),
+});
+
+export const chrome = reactive({
+  statusText: "",
+  statusClass: "",
+  revision: undefined as string | undefined,
+  saving: false,
+  pendingSync: false,
+  renderVersion: 0,
+  discoveredCatalog: {} as Record<string, { providers: string[]; protocols: string[] }>,
+});
+
+export const portWarning = "pagePort 仅用于启动服务和连接插件，未写入私有配置。";
+
+export function showStatus(message: string, kind = ""): void {
+  chrome.statusText = message;
+  chrome.statusClass = kind;
+}
+
+export function isObj(value: unknown): value is PageObject {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function scopeOf(sel: Selection): Scope {
+  if (sel.kind === "global" || sel.kind === "routes" || sel.kind === "telegram" || sel.kind === "overview" || sel.kind === "failures") return "global";
+  if (sel.kind === "template") return `template:${sel.name}`;
+  if (sel.kind === "provider") return `provider:${sel.name}`;
+  return "root";
+}
+
+export function layerOf(sel: Selection): PageObject | undefined {
+  const o = state.options;
+  if (sel.kind === "global" || sel.kind === "telegram") return (o.global ??= {});
+  if (sel.kind === "template") return o.templates?.[sel.name] as PageObject | undefined;
+  if (sel.kind === "provider") return o.providers?.[sel.name] as PageObject | undefined;
+  return undefined;
+}
+
+export function errorsFor(scope: Scope): ValidationError[] {
+  return state.errors.filter((e) => e.scope === scope);
+}
+
+export function ensureSelection(): void {
+  if (state.sel.kind !== "json" && state.sel.kind !== "routes" && state.sel.kind !== "telegram"
+    && state.sel.kind !== "overview" && state.sel.kind !== "failures" && !layerOf(state.sel)) state.sel = { kind: "global" };
+}
+
+export function touch(): void {
+  state.errors = L.validateAll(state.options);
+  if (!dirtyNow() && !chrome.pendingSync && chrome.statusClass === "") showStatus("");
+}
+
+export function dirtyNow(): boolean {
+  if (!chrome.revision) return false;
+  let draft: PageObject = state.options;
+  if (state.sel.kind === "json") {
+    try { draft = JSON.parse(state.jsonText); } catch { return true; }
+    if (!isObj(draft)) return true;
+  }
+  return Object.hasOwn(draft, "pagePort") || JSON.stringify(L.pruned(draft)) !== state.saved;
+}
+
+export function uniqueName(base: string, taken: object): string {
+  if (!Object.hasOwn(taken, base)) return base;
+  for (let i = 2; ; i++) if (!Object.hasOwn(taken, `${base}-${i}`)) return `${base}-${i}`;
+}
+
+/** 主视图在选中项切换、保存或还原后递增，用于重建表单。 */
+export function refreshMain(): void {
+  chrome.renderVersion++;
+  ensureSelection();
+  touch();
+}
+
+export function select(sel: Selection): void {
+  if (state.sel.kind === "json" && sel.kind !== "json" && !hooks.applyJson()) return;
+  state.sel = sel;
+  if (sel.kind === "json") state.jsonText = JSON.stringify(state.options, null, 2);
+  refreshMain();
+  if (sel.kind === "routes") void refreshDiscovered();
+  window.scrollTo(0, 0);
+}
+
+export const hooks = { applyJson: (): boolean => true };
+
+// ---------- 宿主目录 ----------
+export async function refreshDiscovered(): Promise<void> {
+  try {
+    const response = await pageFetch("api/takeover/catalog", {});
+    if (!response.ok) return;
+    const reply = await response.json();
+    if (!isObj(reply) || !isObj(reply.models)) return;
+    const next: typeof chrome.discoveredCatalog = {};
+    for (const [alias, info] of Object.entries(reply.models)) {
+      if (!isObj(info) || !Array.isArray(info.providers) || !Array.isArray(info.protocols)) continue;
+      next[alias] = {
+        providers: info.providers.filter((id: unknown): id is string => typeof id === "string"),
+        protocols: info.protocols.filter((protocol: unknown): protocol is string => typeof protocol === "string"),
+      };
+    }
+    if (JSON.stringify(next) !== JSON.stringify(chrome.discoveredCatalog)) {
+      chrome.discoveredCatalog = next;
+      if (state.sel.kind === "routes") refreshMain();
+    }
+  } catch { /* 页面仍可使用静态模型声明编辑覆盖。 */ }
+}
+
+// ---------- 侧边栏条目 ----------
+export function sidebarTemplates(): string[] {
+  const templates = state.options.templates;
+  return Object.keys(isObj(templates) ? templates : {});
+}
+
+export function sidebarProviders(): [string, PageObject][] {
+  const providers = state.options.providers;
+  return Object.entries(isObj(providers) ? providers : {}) as [string, PageObject][];
+}
+
+export function navCount(sel: Selection, scope?: Scope): number {
+  return sel.kind === "json" ? 0 : errorsFor(scope ?? scopeOf(sel)).length;
+}
+
+// ---------- 新建 / 重命名 / 删除 ----------
+export function addTemplate(): void {
+  state.options.templates = isObj(state.options.templates) ? state.options.templates : {};
+  const name = uniqueName("template", state.options.templates);
+  state.options.templates[name] = {};
+  select({ kind: "template", name });
+}
+
+export function addProvider(): void {
+  state.options.providers = isObj(state.options.providers) ? state.options.providers : {};
+  if (Object.keys(state.options.providers).length >= L.MAX_PROVIDERS) return showStatus(`最多支持 ${L.MAX_PROVIDERS} 个供应商`, "error");
+  const id = uniqueName("provider", state.options.providers);
+  state.options.providers[id] = { name: "新供应商" };
+  select({ kind: "provider", name: id });
+}
+
+export function duplicateProvider(id: string): void {
+  const providers = state.options.providers!;
+  const id2 = uniqueName(`${id}-copy`, providers);
+  providers[id2] = L.clone(providers[id]);
+  select({ kind: "provider", name: id2 });
+}
+
+export function removeEntry(kind: EntryKind, name: string): void {
+  if (kind === "provider") {
+    delete state.options.providers![name];
+    for (const cfg of Object.values(state.options.providers!) as PageObject[]) if (isObj(cfg?.summary) && cfg.summary.provider === name) delete cfg.summary.provider;
+  } else {
+    delete state.options.templates![name];
+    for (const cfg of Object.values(state.options.providers ?? {}) as PageObject[]) {
+      if (Array.isArray(cfg?.templates)) {
+        cfg.templates = cfg.templates.filter((t) => t !== name);
+        if (!cfg.templates.length) delete cfg.templates;
+      }
+    }
+  }
+  select({ kind: "global" });
+}
+
+export function renameEntry(kind: EntryKind, from: string, to: string): boolean {
+  to = to.trim();
+  const bucket = (kind === "provider" ? state.options.providers : state.options.templates)!;
+  if (to === from) return true;
+  if (!to || (kind === "provider" && !L.ID_RE.test(to)) || Object.hasOwn(bucket, to)) {
+    showStatus(!to ? "名称不能为空" : Object.hasOwn(bucket, to) ? `“${to}” 已存在` : "ID 只能用小写字母、数字、_ 或 -，且以字母或数字开头", "error");
+    return false;
+  }
+  L.renameKey(bucket, from, to);
+  for (const cfg of Object.values(state.options.providers ?? {}) as PageObject[]) {
+    if (kind === "template" && Array.isArray(cfg?.templates)) cfg.templates = cfg.templates.map((t) => (t === from ? to : t));
+    if (kind === "provider" && isObj(cfg?.summary) && cfg.summary.provider === from) cfg.summary.provider = to;
+  }
+  state.sel = { kind, name: to };
+  showStatus("");
+  refreshMain();
+  return true;
+}
+
+// ---------- 保存 / 还原 / 迁移 / 重启 ----------
+async function syncHost(): Promise<void> {
+  showStatus("服务已即时应用，正在同步当前 Magpie…");
+  try {
+    const reloaded = await globalThis.AutocompactHost.reload();
+    chrome.pendingSync = false;
+    showStatus(reloaded ? "服务已即时应用，当前 Magpie 已同步。" : "服务已保存；请手动重新加载 Magpie。", "ok");
+  } catch (error) {
+    chrome.pendingSync = true;
+    showStatus(`服务已保存并即时应用；宿主同步失败：${(error as Error).message ?? error}。请重试宿主同步。`, "error");
+  }
+}
+
+export async function save(): Promise<void> {
+  if (!chrome.revision || chrome.saving) return;
+  if (chrome.pendingSync) {
+    chrome.saving = true;
+    touch();
+    try { await syncHost(); } finally { chrome.saving = false; touch(); }
+    return;
+  }
+  if (state.sel.kind === "json" && !hooks.applyJson()) return;
+  touch();
+  if (state.errors.length) {
+    const first = state.errors[0];
+    showStatus(`有 ${state.errors.length} 个问题，无法保存：${first.scope === "root" ? "" : first.scope.replace(/^[a-z]+:?/, "") + " · "}${first.field ? first.field + " " : ""}${first.message}`, "error");
+    const cut = first.scope.indexOf(":"), kind = cut < 0 ? first.scope : first.scope.slice(0, cut), name = cut < 0 ? "" : first.scope.slice(cut + 1);
+    if (kind !== "root" && state.sel.kind !== "json" && scopeOf(state.sel) !== first.scope) {
+      select(kind === "global" ? { kind: "global" } : kind === "template" ? { kind: "template", name } : { kind: "provider", name });
+    }
+    return;
+  }
+  const payload = L.pruned(state.options);
+  const draft = JSON.stringify(state.options);
+  const jsonDraft = state.sel.kind === "json" ? state.jsonText : undefined;
+  const importedPort = Object.hasOwn(state.options, "pagePort");
+  chrome.saving = true;
+  touch();
+  showStatus("正在保存…");
+  try {
+    const saved = await configRequest("set", { options: payload, revision: chrome.revision });
+    chrome.revision = saved.revision;
+    state.saved = JSON.stringify(L.pruned(saved.options));
+    const edited = JSON.stringify(state.options) !== draft || (state.sel.kind === "json" && state.jsonText !== jsonDraft);
+    if (!edited) {
+      state.options = L.clone(saved.options);
+      ensureSelection();
+      if (state.sel.kind === "json") state.jsonText = JSON.stringify(L.pruned(state.options), null, 2);
+      refreshMain();
+    }
+    if (saved.registrationChanged) {
+      chrome.pendingSync = true;
+      touch();
+      await syncHost();
+    } else showStatus("服务已保存并即时应用。", "ok");
+    if (edited || importedPort) showStatus(`${chrome.statusText}${edited ? "当前新草稿尚未保存。" : ""}${importedPort ? portWarning : ""}`, chrome.statusClass);
+  } catch (error) {
+    showStatus(`保存失败：${(error as Error).message ?? error}`, "error");
+  } finally {
+    chrome.saving = false;
+    touch();
+  }
+}
+
+export async function migrateAndSave(): Promise<void> {
+  if (!chrome.revision || chrome.saving) return;
+  if (state.sel.kind === "json" && !hooks.applyJson()) return;
+  try {
+    const result = L.migrateLegacyCheckinCredentials(state.options);
+    state.options = result.options;
+    if (state.sel.kind === "json") state.jsonText = JSON.stringify(state.options, null, 2);
+    refreshMain();
+    showStatus(`已迁移 ${result.accounts} 个 API key 账号的签到凭据，正在保存…`);
+    await save();
+  } catch (error) {
+    showStatus(`迁移失败：${(error as Error).message ?? error}`, "error");
+  }
+}
+
+export function revert(): void {
+  state.options = JSON.parse(state.saved);
+  if (state.sel.kind === "json") state.jsonText = JSON.stringify(state.options, null, 2);
+  showStatus(chrome.pendingSync ? "服务已保存，仍需重试宿主同步。" : "", chrome.pendingSync ? "error" : "");
+  refreshMain();
+}
+
+export async function restartService(): Promise<void> {
+  if (!chrome.revision || chrome.saving) return;
+  chrome.saving = true;
+  touch();
+  showStatus("正在重启服务…");
+  try {
+    const response = await pageFetch("api/service/restart", {});
+    if (!response.ok) {
+      let message: unknown;
+      try { message = (await response.json())?.error; } catch { message = undefined; }
+      throw new Error(typeof message === "string" && message ? message : `服务重启失败（HTTP ${response.status}）`);
+    }
+    await response.body?.cancel();
+    if (!(await waitForService())) throw new Error("服务重启超时，请稍后刷新页面");
+    const clean = !dirtyNow();
+    const loaded = await configRequest("get", {});
+    chrome.revision = loaded.revision;
+    state.saved = JSON.stringify(L.pruned(loaded.options));
+    if (clean) {
+      state.options = L.clone(loaded.options);
+      ensureSelection();
+      if (state.sel.kind === "json") state.jsonText = JSON.stringify(L.pruned(state.options), null, 2);
+      refreshMain();
+    }
+    showStatus("服务已重启。", "ok");
+  } catch (error) {
+    showStatus(`重启服务失败：${(error as Error).message ?? error}`, "error");
+  } finally {
+    chrome.saving = false;
+    touch();
+  }
+}
+
+// ---------- 初始化 ----------
+export async function initialize(): Promise<boolean> {
+  try {
+    const loaded = await configRequest("get", {});
+    state.options = L.clone(loaded.options);
+    chrome.revision = loaded.revision;
+    state.saved = JSON.stringify(L.pruned(state.options));
+    return true;
+  } catch (error) {
+    showStatus(`读取配置失败：${(error as Error).message ?? error}`, "error");
+    return false;
+  }
+}
+
+// 页面级 hooks 供 Telegram 页面注册（隐藏/离开时暂停或停止扫码会话）。
+declare global {
+  var AutocompactEditor: { portWarning?: string; pauseTelegram?: () => void; stopTelegram?: () => void } | undefined;
+}

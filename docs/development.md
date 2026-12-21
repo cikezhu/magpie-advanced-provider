@@ -4,8 +4,8 @@
 
 - Node.js 22.13+ 与 npm。
 - Magpie 使用 Bun 宿主直接加载 `src/autocompact.provider.ts`。
-- 配置页服务按需把 `src/page/` 下的脚本转换为浏览器可执行的 JavaScript。
-- 静态启动页与离线模型目录位于 `page/`。
+- 配置页前端是用 Vue 3 + vue-echarts 编写的单页应用，源码在 `src/page/editor/`。页面服务优先使用 `page/editor/` 下的预构建产物（NPM/Artifact 安装自带）；源码安装没有预构建时在运行时构建（Magpie 的 Bun 宿主用 `Bun.build`，Node 宿主回退到 `esbuild`），`logic.js`、`checkin-cron.js`、`service-bridge.js` 由 `src/page/*.ts` 运行时去类型。仓库不提交 `page/editor/` 构建产物；纯逻辑仍在 `src/page/logic.ts`。
+- 静态启动页、离线模型目录与配置页资源位于 `page/`。
 
 本地安装：
 
@@ -27,12 +27,14 @@ npm test
 npm pack
 ```
 
+- `npm run build:page` 生成 `page/editor/` 预构建产物（esbuild + 去类型）。构建依赖 `vue`、`vue-echarts`、`echarts`、`esbuild` 在 `devDependencies`，NPM/Artifact 安装包内置预构建产物，不需要它们在运行时或构建时存在。
+- 没有 `page/editor/` 预构建产物时（源码安装），`src/lib/page-build.ts` 在首次请求时构建并缓存：Bun 宿主用 `Bun.build`，Node 宿主回退 `esbuild`；无需本机安装 Bun。
 - `npm run update:catalog` 更新离线模型目录。
 - `npm run test:integration` 需要已安装 Magpie。
   - `--images-only`：同一供应商的生图与文本模型。
   - `--fallback-only`：多地址与密钥 fallback。
   - `--checkin-only`：供应商签到。
-- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 检查类型、测试并打包。推送与 `package.json` 版本一致的标签后发布到 npm。
+- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 安装 pnpm 依赖、检查类型、测试、执行 `build:page` 生成预构建产物后打包。推送与 `package.json` 版本一致的标签后发布到 npm。
 
 ## 配置文件
 
@@ -65,7 +67,7 @@ npm run service -- --stop           # 停止当前用户服务
 - 服务已在其他端口运行时报错，不会启动第二个服务。
 - 导入 JSON 中的顶层 `pagePort` 会被移除，不写入私有业务配置。
 - 其他程序占用端口、服务版本不匹配或启动失败会明确报错，不退回进程内供应商。
-- 内部服务协议为 v3；旧 v2 服务需先停止再加载新版插件。
+- 内部服务协议为 v5；旧版本服务需先停止再加载新版插件。
 
 ## 配置参考
 

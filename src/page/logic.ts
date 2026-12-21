@@ -31,7 +31,12 @@ interface PiModelMetadata {
   limit: { context: number; output: number };
   variants: Record<string, PageObject>;
 }
+type LogicBalanceStyle = "openai" | "sub2api" | "newapi" | "anyrouter" | "none";
+interface BalanceSpec { name: string; tag: string; summary: string; hint: string }
 interface PageLogic {
+  BALANCE_SPECS: Record<LogicBalanceStyle, BalanceSpec>;
+  balanceChoice(value: unknown): LogicBalanceStyle | undefined;
+  mergedCheckin(inherited: unknown, own: unknown): PageObject | undefined;
   ID_RE: RegExp;
   MAX_PROVIDERS: number;
   PROTOCOLS: PageProtocol[];
@@ -720,7 +725,22 @@ declare var AutocompactLogic: PageLogic;
     return errors;
   }
 
-  globalThis.AutocompactLogic = { ID_RE, MAX_PROVIDERS, PROTOCOLS, PRESETS, CATALOG_URL, LEVELS, isObj, clone, mergeConfig, mergedFor, getPath, setPath, renameKey, asList,
+  const BALANCE_SPECS = {
+    openai: { name: "OpenAI style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key 查询余额；仅在余额接口需要专用令牌时填写。" },
+    sub2api: { name: "Sub2API style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key（Bearer）查询 usage；仅在需要专用令牌时填写。" },
+    newapi: { name: "NewAPI style", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。站点提示 New-Api-User 错误时再填写用户 ID，保存为 JSON 字符串。" },
+    anyrouter: { name: "AnyRouter", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。查询时自动获取动态 Cookie，无需填写登录凭据。" },
+    none: { name: "不获取", tag: "未使用", summary: "不查询余额，无需填写 balance_key。", hint: "余额查询已关闭，该值暂不使用。" },
+  } as const;
+  function balanceChoice(value: unknown) {
+    if (typeof value === "boolean") return value ? "openai" : "none";
+    if (typeof value === "string" && Object.hasOwn(BALANCE_SPECS, value)) return value as keyof typeof BALANCE_SPECS;
+    return undefined;
+  }
+  function mergedCheckin(inherited: unknown, own: unknown) {
+    return mergeConfig({ checkin: clone(inherited) }, own === undefined ? {} : { checkin: own }).checkin as PageObject | undefined;
+  }
+  globalThis.AutocompactLogic = { BALANCE_SPECS, balanceChoice, mergedCheckin, ID_RE, MAX_PROVIDERS, PROTOCOLS, PRESETS, CATALOG_URL, LEVELS, isObj, clone, mergeConfig, mergedFor, getPath, setPath, renameKey, asList,
     checkinCron, pruned, checkinAccount,
     hasLegacyCheckinCredentials, migrateLegacyCheckinCredentials, checkinForMode, modelProblems, findCatalogModel, catalogMetadata, fillModel, validateLayer, validateAll,
     takeoverProblems, effectiveRouteOrder, takeoverDerived };

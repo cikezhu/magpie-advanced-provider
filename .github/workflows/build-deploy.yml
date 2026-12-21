@@ -33,7 +33,7 @@ jobs:
           commits=$(
             jq -r '.commits[].id' "$GITHUB_EVENT_PATH" |
             git diff-tree --stdin --root --diff-merges=first-parent -r --name-only --format='commit %H' -- \
-              src/ presets/ page/ test/fixtures/ examples/ logo.svg package.json package-lock.json 'tsconfig*.json' |
+              src/ presets/ page/ test/fixtures/ examples/ logo.svg package.json pnpm-lock.yaml pnpm-workspace.yaml 'tsconfig*.json' |
             sed -n 's/^commit //p' | jq -Rnc '[inputs]'
           )
           echo "commits=$commits" >> "$GITHUB_OUTPUT"
@@ -53,10 +53,11 @@ jobs:
         with:
           ref: ${{ matrix.commit }}
           persist-credentials: false
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: npm
+          cache: pnpm
       - name: Check release version
         if: github.ref_type == 'tag'
         id: release
@@ -71,9 +72,10 @@ jobs:
           else
             echo 'dist-tag=latest' >> "$GITHUB_OUTPUT"
           fi
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm test
+      - run: pnpm run build:page
       - run: npm pack --ignore-scripts
       - uses: actions/upload-artifact@v6
         with:

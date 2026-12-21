@@ -4,5 +4,5 @@
     "strict": false
   },
   "include": ["src/test/**/*.ts", "src/page/**/*.ts", "src/bun.d.ts"],
-  "exclude": []
+  "exclude": ["src/page/editor"]
 }

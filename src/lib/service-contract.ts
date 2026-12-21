@@ -24,15 +24,13 @@ export interface ServiceClient {
 }
 
 export const pageAssets: Record<string, string> = {
-  "/index.html": "text/html", "/style.css": "text/css", "/service-bridge.js": "text/javascript",
+  "/index.html": "text/html", "/style.css": "text/css",
   "/presets.js": "text/javascript", "/checkin-cron.js": "text/javascript", "/telegram-config.js": "text/javascript",
-  "/logic.js": "text/javascript", "/catalog.js": "text/javascript", "/kit.js": "text/javascript",
-  "/fields.js": "text/javascript", "/credentials.js": "text/javascript", "/telegram.js": "text/javascript",
-  "/model-editor.js": "text/javascript", "/json-source.js": "text/javascript", "/routes.js": "text/javascript",
-  "/form.js": "text/javascript", "/save.js": "text/javascript", "/shell.js": "text/javascript", "/app.js": "text/javascript",
+  "/logic.js": "text/javascript", "/catalog.js": "text/javascript",
+  "/service-bridge.js": "text/javascript", "/editor/app.js": "text/javascript",
 };
 
-export const serviceVersion = 4;
+export const serviceVersion = 5;
 export const modelHeader = "x-advanced-provider-model";
 export const staleMessage = "供应商注册已变更，请重新加载插件";
 export const unavailableMessage = "高级供应商服务不可用，请重新加载插件";

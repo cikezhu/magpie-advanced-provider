@@ -25,6 +25,7 @@
     "page/boot.html",
     "page/index.html",
     "page/style.css",
+    "page/editor",
     "logo.svg",
     "examples",
     "README.md",
@@ -32,9 +33,10 @@
   ],
   "scripts": {
     "service": "bun src/service.ts",
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && tsc -p tsconfig.editor.json",
     "test": "node --experimental-strip-types --test src/test/*.test.ts",
     "test:integration": "node --experimental-strip-types src/scripts/integration.ts",
+    "build:page": "node --experimental-strip-types src/scripts/build-page.ts",
     "update:catalog": "node --experimental-strip-types src/scripts/update-catalog.ts"
   },
   "engines": {
@@ -67,7 +69,12 @@
   "devDependencies": {
     "@types/node": "^22.20.8",
     "@types/qrcode": "1.5.6",
-    "typescript": "~5.9.3"
+    "echarts": "^6.1.0",
+    "esbuild": "^0.28.2",
+    "happy-dom": "21.0.4",
+    "typescript": "~5.9.3",
+    "vue": "^3.5.48",
+    "vue-echarts": "^8.4.0"
   },
   "dependencies": {
     "qrcode": "1.5.4",

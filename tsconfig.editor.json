@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strict": false,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": false,
+    "module": "ESNext",
+    "moduleResolution": "Bundler"
+  },
+  "include": [
+    "src/page/editor/**/*.ts",
+    "src/page/logic.ts",
+    "src/page/checkin-cron.ts",
+    "src/page/globals.d.ts"
+  ],
+  "exclude": [
+    "src/page/editor/**/*.d.ts"
+  ]
+}
