@@ -1,0 +1,16 @@
+{
+  "id": "newapi",
+  "name": "NewAPI通用",
+  "description": "每日签到",
+  "order": 64,
+  "credential": {
+    "scope": "account",
+    "mode": "token",
+    "label": "NewAPI access_token",
+    "placeholder": "access_token",
+    "hint": "自动续期可填写 JSON：{\"access_token\":\"…\",\"new_api_refresh\":\"…\"}，new_api_refresh 为可选 Cookie 值。"
+  },
+  "ui": {
+    "hint": "Base URL 使用 HTTPS。访问令牌失效时使用可选的 new_api_refresh 续期；轮换后的令牌保存在私有签到状态。"
+  }
+}
