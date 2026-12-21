@@ -1,7 +1,7 @@
 // 路由管理页：接管路由开关、供应商优先级拖动与公开模型声明覆盖。
 import { computed, defineComponent, ref, type VNode } from "vue";
 import { h } from "./vnode.ts";
-import { state, chrome, touch, refreshMain, isObj, showStatus } from "./runtime.ts";
+import { state, chrome, touch, refreshMain, isObj, showStatus, cardOpen, setCardOpen } from "./runtime.ts";
 import Icon from "./icons.ts";
 import { FieldFrame } from "./fields.ts";
 import { PageHead } from "./components/page-shell.ts";
@@ -239,7 +239,7 @@ export default defineComponent({
 
       return h("div", null,
         h(PageHead, { title: "路由管理", intro: "接管路由只向 Magpie 注册一个供应商：模型列表从所有启用上游推导，按供应商优先级和具体 key 调度，必要时转换协议。" }),
-        h("details", { class: "card collapsible", open: true },
+        h("details", { class: "card collapsible", open: cardOpen("global", "接管路由"), onToggle: (e: Event) => setCardOpen("global", "接管路由", (e.target as HTMLDetailsElement).open) },
           h("summary", {}, ...sectionHead("接管路由", "开启后只向 Magpie 注册固定 ID 为 advanced-provider 的一个供应商，由服务按下方优先级调度；关闭后恢复每个供应商独立注册。")),
           h("div", { class: "card-body" }, h("div", { class: "grid" }, FieldFrame({
             label: "启用接管路由", hint: "关闭后恢复每个供应商独立注册。开启后会话优先固定到具体 key，失败时回退并在成功后改绑。",
@@ -248,13 +248,13 @@ export default defineComponent({
               h("option", { value: "true" }, "开启"),
               h("option", { value: "false" }, "关闭")),
           ])))),
-        h("details", { class: "card collapsible", open: true },
+        h("details", { class: "card collapsible", open: cardOpen("global", "路由优先级"), onToggle: (e: Event) => setCardOpen("global", "路由优先级", (e.target as HTMLDetailsElement).open) },
           h("summary", {}, ...sectionHead("路由优先级", "拖动或使用按钮调整启用供应商的优先级。模型由多个供应商提供时按此顺序尝试；会话已绑定的 key 优先于这里的新顺序。调整只写 global.takeoverRouting.order，保存后生效。")),
           h("div", { class: "card-body" },
             h("p", { class: "hint", role: "status", "aria-live": "polite" }, announcement.value),
             rows.length ? h("div", { class: "stack route-list" }, rows) : h("p", { class: "hint" }, "暂无启用的供应商。"),
             disabledIds.length ? h("p", { class: "hint" }, `已禁用并跳过：${disabledIds.join("、")}`) : null)),
-        h("details", { class: "card collapsible", open: true },
+        h("details", { class: "card collapsible", open: cardOpen("global", "对外声明"), onToggle: (e: Event) => setCardOpen("global", "对外声明", (e.target as HTMLDetailsElement).open) },
           h("summary", {}, ...sectionHead("对外声明", "公开模型清单只来自各上游的模型别名，不在这里增删模型。以下字段仅覆盖向 Magpie 声明的元数据；留空或选择“推导”使用最高优先级候选上游的声明。没有候选上游的覆盖会保留但暂不生效。")),
           h("div", { class: "card-body" },
             h("div", { class: "grid" }, FieldFrame({ label: "公开供应商名称" }, [

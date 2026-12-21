@@ -21,15 +21,15 @@ import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.ts";
 
 function brandMark(): VNode {
   return h("svg", { viewBox: "0 0 64 64", fill: "none", "aria-hidden": "true", focusable: "false" },
-    h("rect", { x: "4", y: "4", width: "56", height: "56", rx: "14", fill: "#0F172A" }),
-    h("rect", { x: "4.75", y: "4.75", width: "54.5", height: "54.5", rx: "13.25", stroke: "#1E293B", "stroke-width": "1.5" }),
-    h("path", { d: "M14 48L28 34L32 38L18 50C16.5 51.2 14.2 50.5 14 48Z", fill: "#0EA5E9" }),
-    h("path", { d: "M17 51L30 37L33 40L21 52C19.5 53 17.5 52.5 17 51Z", fill: "#2DD4BF", opacity: "0.85" }),
-    h("path", { d: "M24 38C24 28 31 20 41 18L47 16L45 21C47 23 47 27 44 31C40 36 33 40 24 38Z", fill: "#F8FAFC" }),
-    h("path", { d: "M35 20C37.5 16.5 41.5 15 45.5 16.5L51 18.5L46.5 21C45.5 24 42.5 26 39 26C36.5 26 34.5 23.5 35 20Z", fill: "#1E293B", stroke: "#F8FAFC", "stroke-width": "1.5", "stroke-linejoin": "round" }),
-    h("path", { d: "M25 37C27 29 33 24 40 24C38 29 33 35 25 37Z", fill: "#334155" }),
-    h("circle", { cx: "43.5", cy: "19", r: "1.2", fill: "#38BDF8" }),
-    h("circle", { cx: "17", cy: "17", r: "6", fill: "#0284C7" }),
+    h("rect", { x: "4", y: "4", width: "56", height: "56", rx: "14", fill: "#2B2420" }),
+    h("rect", { x: "4.75", y: "4.75", width: "54.5", height: "54.5", rx: "13.25", stroke: "#1C1712", "stroke-width": "1.5" }),
+    h("path", { d: "M14 48L28 34L32 38L18 50C16.5 51.2 14.2 50.5 14 48Z", fill: "#C96442" }),
+    h("path", { d: "M17 51L30 37L33 40L21 52C19.5 53 17.5 52.5 17 51Z", fill: "#E6AD8E", opacity: "0.85" }),
+    h("path", { d: "M24 38C24 28 31 20 41 18L47 16L45 21C47 23 47 27 44 31C40 36 33 40 24 38Z", fill: "#FBF4EB" }),
+    h("path", { d: "M35 20C37.5 16.5 41.5 15 45.5 16.5L51 18.5L46.5 21C45.5 24 42.5 26 39 26C36.5 26 34.5 23.5 35 20Z", fill: "#2B2420", stroke: "#FBF4EB", "stroke-width": "1.5", "stroke-linejoin": "round" }),
+    h("path", { d: "M25 37C27 29 33 24 40 24C38 29 33 35 25 37Z", fill: "#4A4136" }),
+    h("circle", { cx: "43.5", cy: "19", r: "1.2", fill: "#F0B596" }),
+    h("circle", { cx: "17", cy: "17", r: "6", fill: "#A8502F" }),
     h("path", { d: "M17 13.5L17.9 16.1L20.5 17L17.9 17.9L17 20.5L16.1 17.9L13.5 17L16.1 16.1Z", fill: "#FFFFFF" }));
 }
 
@@ -125,7 +125,7 @@ export default defineComponent({
           initError.value ? h(Alert, { variant: "destructive" }, h(Icon, { name: "alert" }), h(AlertTitle, {}, "读取配置失败"), h(AlertDescription, {}, initError.value))
             : h("div", { class: "loading-state" }, h("span", { class: "spinner", "aria-hidden": "true" }), "正在读取配置…")))];
       }
-      const navItem = (sel: Selection, label: string, extra: { dot?: boolean; off?: boolean; tag?: string; scope?: string; icon?: IconName } = {}) => {
+      const navItem = (sel: Selection, label: string, extra: { dot?: boolean; off?: boolean; tag?: string; scope?: string; icon?: IconName; zh?: string } = {}) => {
         const count = navCount(sel, extra.scope as never);
         return h(Button, {
           variant: "ghost", size: "sm", class: cn("nav-item", selected(sel) && "active", extra.off && "off"), onClick: () => go(sel),
@@ -134,14 +134,15 @@ export default defineComponent({
           extra.dot !== undefined ? h("span", { class: `dot${extra.dot ? " on" : ""}`, "aria-hidden": "true" }) : null,
           h("span", { class: "nav-label" }, label),
           extra.tag ? h(Badge, { variant: "secondary", class: "nav-tag" }, extra.tag) : null,
-          count ? h(Badge, { variant: "destructive", class: "nav-count", title: `${count} 个问题` }, String(count)) : null);
+          count ? h(Badge, { variant: "destructive", class: "nav-count", title: `${count} 个问题` }, String(count)) : null,
+          extra.zh ? h("span", { class: "nav-label-zh" }, extra.zh) : null);
       };
       const sidebar = h("nav", { class: cn("sidebar", navOpen.value && "open"), "aria-label": "配置导航" },
         navItem({ kind: "overview" }, "概览", { icon: "dashboard" }),
         navItem({ kind: "failures" }, "失败记录", { icon: "activity" }),
         navItem({ kind: "global" }, "全局设置", { icon: "settings" }),
         navItem({ kind: "routes" }, "路由管理", { icon: "route" }),
-        navItem({ kind: "telegram" }, "Telegram Accounts", { scope: "global", icon: "send", tag: isObj(state.options.global?.telegramAccounts) ? "已配置" : undefined }),
+        navItem({ kind: "telegram" }, "Telegram Accounts", { scope: "global", icon: "send", zh: "Telegram 账号", tag: isObj(state.options.global?.telegramAccounts) ? "已配置" : undefined }),
         h("div", { class: "nav-head" }, h("span", {}, "模板"), h(Button, { variant: "ghost", size: "icon-xs", class: "nav-add", title: "新建模板", "aria-label": "新建模板", onClick: addTemplate }, h(Icon, { name: "plus" }))),
         ...templateNames.value.map((name) => navItem({ kind: "template", name }, name, { icon: "copy" })),
         templateNames.value.length ? null : h("p", { class: "nav-empty" }, "暂无模板"),

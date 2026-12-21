@@ -101,6 +101,8 @@ export interface PageState {
   errors: ValidationError[];
   jsonText: string;
   open: Map<string, boolean>;
+  /** 每个 scope 下当前展开的单个卡片标题（手风琴：同一 scope 同时最多一张展开）。 */
+  activeSection: Map<string, string>;
 }
 
 export const state: PageState = reactive({
@@ -110,7 +112,17 @@ export const state: PageState = reactive({
   errors: [] as ValidationError[],
   jsonText: "",
   open: new Map<string, boolean>(),
+  activeSection: new Map<string, string>(),
 });
+
+/** 卡片手风琴：同一 scope 下展开新卡片会自动收起其余卡片；错误始终强制展开。 */
+export function cardOpen(scope: Scope, title: string, forceOpen = false): boolean {
+  return forceOpen || state.activeSection.get(scope) === title;
+}
+export function setCardOpen(scope: Scope, title: string, open: boolean): void {
+  if (open) state.activeSection.set(scope, title);
+  else if (state.activeSection.get(scope) === title) state.activeSection.delete(scope);
+}
 
 export const chrome = reactive({
   statusText: "",
@@ -187,6 +199,8 @@ export function refreshMain(): void {
 export function select(sel: Selection): void {
   if (state.sel.kind === "json" && sel.kind !== "json" && !hooks.applyJson()) return;
   state.sel = sel;
+  // 切换页面后卡片默认收起，由各页面的跳转链接或错误按需展开。
+  state.activeSection.clear();
   if (sel.kind === "json") state.jsonText = JSON.stringify(state.options, null, 2);
   refreshMain();
   if (sel.kind === "routes") void refreshDiscovered();

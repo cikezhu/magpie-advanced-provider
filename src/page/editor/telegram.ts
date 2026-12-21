@@ -1,7 +1,7 @@
 // Telegram Accounts 页：应用凭据与多账号扫码登录（二维码与两步验证只在当前页面存活，不写入配置或草稿）。
 import { defineComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { h } from "./vnode.ts";
-import { pageFetch, token, chrome, state, touch, refreshMain, dirtyNow, isObj, reopenPage } from "./runtime.ts";
+import { pageFetch, token, chrome, state, touch, refreshMain, dirtyNow, isObj, reopenPage, cardOpen, setCardOpen } from "./runtime.ts";
 import { FieldFrame, SecretInput } from "./fields.ts";
 import { PageHead } from "./components/page-shell.ts";
 import { Button } from "./components/ui/button.ts";
@@ -307,8 +307,8 @@ export default defineComponent({
         ? h("p", { class: "hint warn" }, "配置结构无效。请在 JSON 源码中修正，或重置后重新添加。")
         : api;
       return h("div", null,
-        h(PageHead, { title: "Telegram Accounts", intro: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。" }),
-        h("details", { class: "card collapsible", open: true },
+        h(PageHead, { title: "Telegram Accounts（Telegram 账号）", intro: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。" }),
+        h("details", { class: "card collapsible", open: cardOpen("global", "应用配置", invalid()), onToggle: (e: Event) => setCardOpen("global", "应用配置", (e.target as HTMLDetailsElement).open) },
           h("summary", {},
             h("span", { class: "section-chevron", "aria-hidden": "true" }, h(Icon, { name: "chevron-right", size: 15 })),
             h("div", { class: "card-title-block" },

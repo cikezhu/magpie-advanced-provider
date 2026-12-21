@@ -1633,9 +1633,28 @@ test("插件与配置页使用高级供应商名称，顶栏随页面滚动", as
   assert.match(html, /<title>高级供应商<\/title>/);
   assert.match(html, /<div id="app"><\/div>/);
   assert.match(html, /<script src="editor\/app\.js" defer><\/script>/);
-  for (const rule of css.matchAll(/\.topbar\s*\{([^}]+)\}/g)) {
+  // 桌面视口（min-width: 901px）下顶栏悬浮置顶是预期行为；此断言只保证窄屏/基础规则里顶栏不会意外变成 sticky/fixed。
+  // 用配对括号而非正则裁掉整个 @media 块（块内含 color-mix 的 @supports 回退，嵌套层级不固定，正则数不出来）。
+  const stripBalancedBlock = (source: string, startIndex: number) => {
+    const braceStart = source.indexOf("{", startIndex);
+    let depth = 0;
+    for (let i = braceStart; i < source.length; i++) {
+      if (source[i] === "{") depth++;
+      else if (source[i] === "}") {
+        depth--;
+        if (depth === 0) return source.slice(0, startIndex) + source.slice(i + 1);
+      }
+    }
+    return source;
+  };
+  let cssWithoutDesktopBreakpoint = css;
+  for (let idx = cssWithoutDesktopBreakpoint.search(/@media\s*\(min-width:\s*901px\)/); idx !== -1; idx = cssWithoutDesktopBreakpoint.search(/@media\s*\(min-width:\s*901px\)/)) {
+    cssWithoutDesktopBreakpoint = stripBalancedBlock(cssWithoutDesktopBreakpoint, idx);
+  }
+  for (const rule of cssWithoutDesktopBreakpoint.matchAll(/\.topbar\s*\{([^}]+)\}/g)) {
     assert.doesNotMatch(rule[1], /position\s*:\s*(sticky|fixed)|\btop\s*:|z-index\s*:/);
   }
+  assert.match(css, /@media\s*\(min-width:\s*901px\)\s*\{[\s\S]*?\.topbar\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*40;/);
   assert.match(css, /\.sidebar\s*\{[^}]*top:\s*0;[^}]*max-height:\s*100vh;/);
   const page = await loadPage(wrap(base));
   assert.equal(page.document.querySelector(".topbar h1")?.textContent, "高级供应商");

@@ -2,7 +2,7 @@
 import { defineComponent, ref, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import { buildSections, type Section, type SectionField } from "./sections.ts";
-import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, type Selection } from "./runtime.ts";
+import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, setCardOpen, type Selection } from "./runtime.ts";
 import { FieldFrame, ListEditor, KvList, CronEditor, resetField } from "./fields.ts";
 import { CredentialBinding, BalanceBinding, KeyConfigField, CheckinAction } from "./accounts.ts";
 import { ModelsField } from "./models.ts";
@@ -156,20 +156,14 @@ export default defineComponent({
         const key = f.path.join(".");
         return e.field === key || e.field.startsWith(`${key}.`);
       }));
-      const anyOwn = sections.some((section) => section.fields.some((f) => L.getPath(layer, f.path) !== undefined));
-      const anyExplicit = sections.some((section) => state.open.has(`${scope}:${section.title}`));
-      const defaultOpen = sections.find((section) => !section.collapsed)?.title;
-
       function sectionOpen(section: Section): boolean {
         if (sectionHasError(section)) return true;
-        const key = `${scope}:${section.title}`;
-        if (state.open.has(key)) return state.open.get(key)!;
         if (section.fields.some((f) => L.getPath(layer, f.path) !== undefined)) return true;
-        return !anyOwn && !anyExplicit && section.title === defaultOpen;
+        return state.activeSection.get(scope) === section.title;
       }
       function jump(index: number) {
         const section = sections[index];
-        state.open.set(`${scope}:${section.title}`, true);
+        state.activeSection.set(scope, section.title);
         const el = document.getElementById(ids[index]);
         if (!el) return;
         if (el.tagName === "DETAILS") (el as HTMLDetailsElement).open = true;
@@ -210,7 +204,7 @@ export default defineComponent({
         return h("details", {
           key: openKey,
           id: ids[index], class: "card collapsible", open: sectionOpen(section),
-          onToggle: (e: Event) => { state.open.set(openKey, (e.target as HTMLDetailsElement).open); },
+          onToggle: (e: Event) => setCardOpen(scope, section.title, (e.target as HTMLDetailsElement).open),
         },
           h("summary", {},
             h("span", { class: "section-chevron", "aria-hidden": "true" }, h(Icon, { name: "chevron-right", size: 15 })),

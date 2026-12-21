@@ -73,10 +73,10 @@ function buildChart(account: Account, range: Range) {
   const failures = failureSeries.reduce((sum, count) => sum + count, 0);
   const period = range === "today" ? "当天" : range === "7d" ? "近7天" : "近30天";
   const label = `${period}（每点30分钟）：成功 ${successes} 次，失败 ${failures} 次`;
-  const successColor = cssColor("--chart-success", "#0d9488");
-  const failureColor = cssColor("--chart-failure", "#e11d48");
-  const mutedColor = cssColor("--muted-foreground", "#64748b");
-  const gridColor = cssColor("--border", "#dbe3ec");
+  const successColor = cssColor("--chart-success", "#6f8b5a");
+  const failureColor = cssColor("--chart-failure", "#c0503a");
+  const mutedColor = cssColor("--muted-foreground", "#8a8378");
+  const gridColor = cssColor("--border", "#e4e0d6");
   const option = {
     animation: false,
     color: [successColor, failureColor],
