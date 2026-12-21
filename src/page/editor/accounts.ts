@@ -337,7 +337,7 @@ export const KeyConfigField = defineComponent({
             }), h(Button, { variant: "ghost", size: "sm", class: "add-button", onClick: () => { set("keys", [...poolKeys(), ""]); refreshMain(); touch(); } }, `添加 ${label} 池密钥`)) : h(SecretInput, { label: `${label} API key`, modelValue: isObj(entry) ? entry.key : entry, onInput: (value: string) => { if (isObj(get())) set("key", value); else update(index, value); } }),
             preset?.telegram ? h("label", { class: "inline" }, "Telegram 账号", h(NativeSelect, { "aria-label": `${label} Telegram 账号`, value: telegramAccount ?? "",
               onChange: (e: Event) => { set("telegramAccount", (e.target as HTMLSelectElement).value || undefined); touch(); } },
-              h("option", { value: "" }, telegramIds?.length ? "请选择账号" : "请先配置全局 Telegram Accounts"),
+              h("option", { value: "" }, telegramIds?.length ? "请选择账号" : "请先配置全局 Telegram 账号"),
               telegramAccount && !telegramIds?.includes(telegramAccount) ? h("option", { value: telegramAccount }, `${telegramAccount}（未配置）`) : null,
               telegramIds?.map((id) => h("option", { value: id }, id)))) : null,
             h(CredentialBinding, { get: () => bindingValue(get() as string | PageObject, "cred") as string | undefined, set: (value?: string) => set("cred", value), label: `${label} cred`, spec, telegramIds: custom ? telegramIds : undefined }),

@@ -142,7 +142,7 @@ export default defineComponent({
         navItem({ kind: "failures" }, "失败记录", { icon: "activity" }),
         navItem({ kind: "global" }, "全局设置", { icon: "settings" }),
         navItem({ kind: "routes" }, "路由管理", { icon: "route" }),
-        navItem({ kind: "telegram" }, "Telegram Accounts", { scope: "global", icon: "send", zh: "Telegram 账号", tag: isObj(state.options.global?.telegramAccounts) ? "已配置" : undefined }),
+        navItem({ kind: "telegram" }, "Telegram 账号", { scope: "global", icon: "send", tag: isObj(state.options.global?.telegramAccounts) ? "已配置" : undefined }),
         h("div", { class: "nav-head" }, h("span", {}, "模板"), h(Button, { variant: "ghost", size: "icon-xs", class: "nav-add", title: "新建模板", "aria-label": "新建模板", onClick: addTemplate }, h(Icon, { name: "plus" }))),
         ...templateNames.value.map((name) => navItem({ kind: "template", name }, name, { icon: "copy" })),
         templateNames.value.length ? null : h("p", { class: "nav-empty" }, "暂无模板"),

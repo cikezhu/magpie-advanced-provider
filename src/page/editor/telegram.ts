@@ -307,7 +307,7 @@ export default defineComponent({
         ? h("p", { class: "hint warn" }, "配置结构无效。请在 JSON 源码中修正，或重置后重新添加。")
         : api;
       return h("div", null,
-        h(PageHead, { title: "Telegram Accounts（Telegram 账号）", intro: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。" }),
+        h(PageHead, { title: "Telegram 账号", intro: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。" }),
         h("details", { class: "card collapsible", open: cardOpen("global", "应用配置", invalid()), onToggle: (e: Event) => setCardOpen("global", "应用配置", (e.target as HTMLDetailsElement).open) },
           h("summary", {},
             h("span", { class: "section-chevron", "aria-hidden": "true" }, h(Icon, { name: "chevron-right", size: 15 })),

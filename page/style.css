@@ -1281,26 +1281,25 @@ details.card.collapsible[open] > summary {
 details[open] > summary .section-chevron {
   transform: rotate(90deg);
 }
-@supports (interpolate-size: allow-keywords) {
-  details.card.collapsible > .card-body, .override-card > .override-card-body {
+@supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+  details.card.collapsible, .override-card, details.model.collapsible {
     interpolate-size: allow-keywords;
-    overflow: hidden;
-    transition: height 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, padding 0.24s ease;
   }
-  details.card.collapsible[open] > .card-body, .override-card[open] > .override-card-body {
-    height: auto;
-    opacity: 1;
-  }
-  details.card.collapsible:not([open]) > .card-body, .override-card:not([open]) > .override-card-body {
-    height: 0;
+  details.card.collapsible::details-content, .override-card::details-content, details.model.collapsible::details-content {
+    block-size: 0;
+    overflow: clip;
     opacity: 0;
-    padding-top: 0;
-    padding-bottom: 0;
-    transition-behavior: allow-discrete;
+    content-visibility: hidden;
+    transition: block-size 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, content-visibility 0.24s allow-discrete;
+  }
+  details.card.collapsible[open]::details-content, .override-card[open]::details-content, details.model.collapsible[open]::details-content {
+    block-size: auto;
+    opacity: 1;
+    content-visibility: visible;
   }
   @starting-style {
-    details.card.collapsible[open] > .card-body, .override-card[open] > .override-card-body {
-      height: 0;
+    details.card.collapsible[open]::details-content, .override-card[open]::details-content, details.model.collapsible[open]::details-content {
+      block-size: 0;
       opacity: 0;
     }
   }

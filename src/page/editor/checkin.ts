@@ -124,7 +124,7 @@ export const CheckinField = defineComponent({
           h("p", { class: "hint" }, "选择 .js / .mjs 文件会替换 source 并切换为模块代码；仅在浏览器读取，保存配置后由独立服务执行。"),
           legacy ? h("p", { class: "hint warn" }, "当前配置仍引用旧本地模块，未修改时继续兼容。页面不再编辑文件路径，请上传文件替换，或切换到代码方式。") : null));
         parts.push(h("p", { class: "hint warn" }, "仅运行你信任的代码：签到在独立服务进程执行，不是沙箱，可访问凭据及服务用户的本机资源。能打开配置页的用户可读取密钥并配置签到代码。配置页只做语法高亮，不导入或执行代码。"));
-        parts.push(h("p", { class: "hint" }, "在全局 Telegram Accounts 扫码登录后，将账号或密钥池外层的 cred 设为对应账号 ID。脚本可通过 ctx.telegram 操作该个人账号，连接和等待回复都计入签到总超时。"));
+        parts.push(h("p", { class: "hint" }, "在全局 Telegram 账号扫码登录后，将账号或密钥池外层的 cred 设为对应账号 ID。脚本可通过 ctx.telegram 操作该个人账号，连接和等待回复都计入签到总超时。"));
       }
       if (active) {
         parts.push(h("p", { class: "hint" }, "独立服务按 Cron 自动签到，退出 Magpie 后仍继续运行。账号或池外层填写非空 cred 即参与签到，也可保存后在账号卡片立即签到。预设需要填写对应账号的网页 refresh token、Cookie 或登录凭据。"));

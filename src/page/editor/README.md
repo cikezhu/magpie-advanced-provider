@@ -23,7 +23,7 @@
 | `form.ts` | 全局/模板/供应商表单（分区折叠卡片、继承与错误展示） |
 | `accounts.ts` | API key / 账号池、`cred` 与 `balance_key` 绑定、立即签到 |
 | `models.ts` | 模型字段：自动获取 / ID 列表 / 手动声明与 catalog 补全 |
-| `telegram.ts` | Telegram Accounts：应用凭据、账号行与扫码登录 |
+| `telegram.ts` | Telegram 账号：应用凭据、账号行与扫码登录 |
 | `routes.ts` | 路由管理：接管开关、优先级拖动与声明覆盖 |
 | `checkin.ts` | 供应商签到字段：预设 / 自定义 / 上传代码 |
 | `overview.ts` | 概览：账号统计（vue-echarts 折线图）、余额与签到 |
