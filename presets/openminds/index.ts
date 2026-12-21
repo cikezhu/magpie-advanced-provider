@@ -1,7 +1,5 @@
-import { definePanelPreset, panelResponse, type CheckinResult, type JsonObject, type PanelResponse } from "../../src/lib/checkin/sdk.ts";
+import { connectSub2ApiSession, definePanelPreset, type CheckinResult, type PanelReply } from "../../src/lib/checkin/sdk.ts";
 
-const object = (value: unknown): value is JsonObject => value !== null && typeof value === "object" && !Array.isArray(value);
-const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 const num = (value: unknown) => {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value === "string" && value.trim()) { const n = Number(value); return Number.isFinite(n) ? n : null; }
@@ -11,18 +9,7 @@ const truthyFlag = (value: unknown) => value === true || value === 1;
 const DAILY_MIN_AVAILABLE = 0.01;
 const SESSION_HINT = "官网会话无效或已过期，请重新登录 openminds.one 后更新对应 API key 的 cred";
 
-const tokenExpiry = (data: JsonObject, token: string) => {
-  const seconds = num(data.expires_in);
-  const at = num(data.expiresAt);
-  if (seconds !== null && seconds > 0) return Date.now() + seconds * 1000;
-  if (at !== null && at > 0) return at;
-  try {
-    const exp = num(JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8")).exp);
-    return exp !== null && exp > 0 ? exp * 1000 : null;
-  } catch { return null; }
-};
-
-function failure(response: PanelResponse, stage: string): CheckinResult {
+function failure(response: PanelReply, stage: string): CheckinResult {
   if (response.status === 401 || response.status === 403)
     return { outcome: "failed", message: `${stage}失败：${SESSION_HINT}` };
   return { outcome: "failed", message: `${stage}失败，请稍后重试` };
@@ -35,44 +22,18 @@ export default definePanelPreset(async (ctx, session) => {
   const configured = new URL(ctx.baseURL);
   if (configured.protocol !== "https:" || !["openminds.one", "www.openminds.one"].includes(configured.hostname))
     return { outcome: "failed", message: "OpenMinds 预设仅支持 https://openminds.one 作为首个 Base URL" };
-  const refreshToken = session.refreshToken;
-  let accessToken = session.accessToken;
-  let expiresAt = session.accessExpiresAt ?? NaN;
-  const panel = new URL("https://openminds.one/");
-
-  const request = async (path: string, method = "GET", body?: { refresh_token: string } | Record<string, never>) => {
-    ctx.signal.throwIfAborted();
-    const authenticated = body?.refresh_token === undefined;
-    const headers = new Headers({ accept: "application/json" });
-    if (authenticated && accessToken) headers.set("authorization", `Bearer ${accessToken}`);
-    if (body !== undefined) headers.set("content-type", "application/json");
-    const response = await ctx.fetch(new URL(path, panel), { method, redirect: "error", headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
-    let parsed: JsonObject | undefined;
-    try { parsed = await response.json(); } catch { /* Do not expose upstream response bodies. */ }
-    const data = object(parsed?.data) ? parsed.data : undefined;
-    const codeOk = object(parsed) ? parsed.code === undefined || parsed.code === 0 : false;
-    return panelResponse(response.status, response.ok && codeOk && data !== undefined, data,
-      typeof parsed?.message === "string" ? parsed.message : "", typeof parsed?.reason === "string" ? parsed.reason : "");
-  };
-
-  const refresh = async () => {
-    const response = await request("api/v1/auth/refresh", "POST", { refresh_token: refreshToken });
-    if (!response.ok || !text(response.data.access_token)
-      || response.data.refresh_token !== undefined && !text(response.data.refresh_token)) return false;
-    const token = text(response.data.access_token);
-    const nextExpiry = tokenExpiry(response.data, token);
-    const tokens = { accessToken: token, refreshToken: text(response.data.refresh_token) || refreshToken,
-      ...(nextExpiry !== null && nextExpiry <= 8640000000000000 ? { accessExpiresAt: nextExpiry } : {}) };
-    await session.save!(tokens);
-    accessToken = tokens.accessToken;
-    expiresAt = tokens.accessExpiresAt ?? NaN;
-    return true;
-  };
-
-  if (!refreshToken) return { outcome: "ineligible", message: "请在对应 API key 的 cred 字段填写 OpenMinds 官网 refresh token" };
-  if (!accessToken || !Number.isFinite(expiresAt) || expiresAt <= Date.now() + 30000) {
-    if (!await refresh()) return { outcome: "failed", message: "OpenMinds 官网 refresh token 换取 access token 失败，请检查 refresh token" };
-  }
+  if (!session.refreshToken)
+    return { outcome: "ineligible", message: "请在对应 API key 的 cred 字段填写 OpenMinds 官网 refresh token" };
+  const api = connectSub2ApiSession(ctx, session, {
+    panel: new URL("https://openminds.one/"),
+    refreshUrl: "api/v1/auth/refresh",
+    expires: true,
+    valid: tokens => tokens.accessToken !== "" && typeof tokens.accessExpiresAt === "number"
+      && tokens.accessExpiresAt > Date.now() + 30_000,
+  });
+  if (!await api.ensure())
+    return { outcome: "failed", message: "OpenMinds 官网 refresh token 换取 access token 失败，请检查 refresh token" };
+  const request = (path: string, method = "GET", body?: Record<string, never>) => api.call(path, method, body);
 
   const initial = await request("claim/api/status");
   const state = initial.ok ? initial.data : undefined;
@@ -93,7 +54,7 @@ export default definePanelPreset(async (ctx, session) => {
 
   // A timed-out or non-200 POST is ambiguous: the site may have committed it. Never resend;
   // re-read status read-only (a 401 after POST is not proof of non-execution either).
-  let claim: PanelResponse;
+  let claim: PanelReply;
   try {
     claim = await request("claim/api/daily", "POST", {});
   } catch (error) {
@@ -101,13 +62,13 @@ export default definePanelPreset(async (ctx, session) => {
     return { outcome: "failed", message: "OpenMinds 每日补满结果不明，请查看官网状态后再决定是否重试" };
   }
   if (claim.ok) {
-    const credit = num(claim.data.amount);
+    const credit = num(claim.data!.amount);
     return { outcome: "claimed", message: "OpenMinds 每日补满成功", ...(credit !== null && credit >= 0 ? { credit } : {}) };
   }
   try {
     const after = await request("claim/api/status");
-    if (after.ok && truthyFlag(after.data.claimed_today)) {
-      const credit = num(after.data.claimed_amount);
+    if (after.ok && truthyFlag(after.data!.claimed_today)) {
+      const credit = num(after.data!.claimed_amount);
       return { outcome: "claimed", message: "OpenMinds 每日补满成功", ...(credit !== null && credit >= 0 ? { credit } : {}) };
     }
   } catch (error) {

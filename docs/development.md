@@ -219,6 +219,8 @@ npm run service -- --stop           # 停止当前用户服务
 - `login` 可设 `credential.validateLogin: true` 在保存时检查用户名和口令。
 - `telegram: true` 启用独立的 Telegram 账号选择；`baseURLs` 可限定首个 API 根地址。
 - 入口默认导出带 `run(ctx)` 的对象，仅在签到时加载；可使用 [签到 SDK](../src/lib/checkin/sdk.ts) 的 `definePreset` 或 `definePanelPreset`。
+- Sub2API 面板登录（refresh token 换取并轮换 access token）使用 SDK 的 `openSub2ApiSession` / `connectSub2ApiSession`：首次签到刷新、401 时各刷新一次并重试一次，轮换后的令牌由宿主持久化。
+- NewAPI 账号口令登录（`api/status` 探测、Turnstile 拦截、`api/user/login?turnstile=`）使用 SDK 的 `newApiLogin`，凭据经 `parseNewApiAccount` 解析。
 - TypeScript 入口使用可擦除的类型语法；`npm run typecheck` 同时检查主体和预设，不生成文件。
 
 ### 签到 SDK 与旧字段

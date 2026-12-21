@@ -1,5 +1,4 @@
-import { openPanel } from "../../src/lib/checkin/panel.ts";
-import { definePanelPreset } from "../../src/lib/checkin/sdk.ts";
+import { connectSub2ApiSession, definePanelPreset } from "../../src/lib/checkin/sdk.ts";
 
 const bot = { username: "@iosiosai_bot", botId: "9206466789" };
 const panel = new URL("https://api.duduplus.cv/api/v1/");
@@ -36,8 +35,10 @@ function redemptionCode(text: string) {
 
 export default definePanelPreset(async (ctx, session) => {
   if (!ctx.telegram) return { outcome: "ineligible", message: "请为当前账号或密钥池选择已登录的 Telegram 账号（telegramAccount）" };
-  const call = await openPanel(ctx, session, panel, redeemHeaders);
-  if (typeof call !== "function") return call;
+  if (!session.refreshToken) return { outcome: "ineligible", message: "请在对应 API key 的 cred 字段填写网页 refresh token" };
+  const api = connectSub2ApiSession(ctx, session, { panel });
+  if (!await api.ensure()) return { outcome: "failed", message: "网页会话刷新失败，请更新对应 API key 的 cred 或重新登录站点" };
+  const call = (path: string, method = "GET", body?: { code: string }) => api.call(path, method, body, { headers: redeemHeaders });
 
   const sent = await ctx.telegram.sendMessage(bot, "/checkin");
   const reply = await ctx.telegram.waitForReply(bot, sent.id);
@@ -52,7 +53,7 @@ export default definePanelPreset(async (ctx, session) => {
     const result = await call("redeem", "POST", { code });
     if (result.status === 401 || result.status === 403)
       return { outcome: "failed", message: "iOSAI 网页认证失败，请更新 cred 并手动兑换本次签到码" };
-    if (result.ok && typeof result.data.type === "string" && result.data.type) {
+    if (result.ok && result.data && typeof result.data.type === "string" && result.data.type) {
       const { type, value } = result.data;
       return { outcome: "claimed", message: "iOSAI 签到并兑换成功",
         ...(type === "balance" && Number.isFinite(value) && value >= 0 ? { credit: value } : {}) };

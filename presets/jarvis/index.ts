@@ -1,8 +1,7 @@
-import { definePanelPreset, type CheckinResult, type JsonObject } from "../../src/lib/checkin/sdk.ts";
+import { connectSub2ApiSession, definePanelPreset, isObject as object, type CheckinResult, type JsonObject, type PanelReply } from "../../src/lib/checkin/sdk.ts";
 
 const ORIGIN = "https://jarvisai.to";
 
-const object = (value: unknown): value is JsonObject => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 const num = (value: unknown) => {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
@@ -10,16 +9,6 @@ const num = (value: unknown) => {
   return null;
 };
 const unwrap = (value: unknown) => object(value) && "data" in value ? value.data : value;
-const errText = (payload: unknown) => {
-  if (object(payload)) {
-    const code = text(payload.code);
-    const message = text(payload.message) || text(payload.error);
-    if (code && message) return `${code}: ${message}`;
-    if (message) return message;
-    if (code) return code;
-  }
-  return "";
-};
 
 function tokenPayload(token: string): JsonObject | undefined {
   try {
@@ -43,63 +32,45 @@ export default definePanelPreset(async (ctx, session) => {
   const configured = new URL(ctx.baseURL);
   if (configured.protocol !== "https:" || configured.hostname !== "jarvisai.to")
     return { outcome: "failed", message: "Jarvis 预设仅支持 https://jarvisai.to 作为首个 Base URL" };
-  let accessToken = session.accessToken;
-  let refreshToken = session.refreshToken;
-  if (!refreshToken)
+  if (!session.refreshToken)
     return { outcome: "ineligible", message: "请在对应 API key 的 cred 字段填写 Jarvis 网页 refresh token" };
 
-  const request = async (path: string, options: { method?: string; body?: JsonObject; token?: string } = {}) => {
-    ctx.signal.throwIfAborted();
-    const headers = new Headers({ accept: "application/json" });
-    if (options.token) headers.set("authorization", `Bearer ${options.token}`);
-    if (options.body !== undefined) headers.set("content-type", "application/json");
-    const response = await ctx.fetch(new URL(path, ORIGIN), {
-      method: options.method ?? "GET", redirect: "error", headers,
-      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-    });
-    let payload: unknown;
-    try { payload = await response.json(); } catch { /* Never expose upstream bodies. */ }
-    return { status: response.status, ok: response.ok, payload: object(payload) ? payload : undefined };
-  };
+  const api = connectSub2ApiSession(ctx, session, {
+    panel: new URL(ORIGIN + "/"),
+    refreshUrl: "/api/v1/auth/refresh",
+    // Persist the JWT expiry so a saved, unexpired token skips another refresh.
+    expires: true,
+    valid: tokens => tokens.accessToken !== "" && typeof tokens.accessExpiresAt === "number"
+      && !isExpired(tokens.accessToken),
+  });
+  const call = (path: string, method = "GET", body?: JsonObject) => api.call(path, method, body, { retry: false });
 
-  const saveTokens = async (nextAccess: string, nextRefresh: string) => {
-    const payload = tokenPayload(nextAccess);
-    const exp = num(payload?.exp);
-    await session.save?.({ accessToken: nextAccess, refreshToken: nextRefresh,
-      ...(exp !== null && exp > 0 ? { accessExpiresAt: exp * 1000 } : {}) });
-    accessToken = nextAccess;
-    refreshToken = nextRefresh;
-  };
+  if (!await api.ensure())
+    return { outcome: "failed", message: "Jarvis 面板令牌刷新失败：refresh_token 已失效，请重新登录 jarvisai.to 后更新对应 API key 的 cred" };
 
-  const refresh = async () => {
-    if (!refreshToken) return false;
-    const response = await request("/api/v1/auth/refresh", { method: "POST", body: { refresh_token: refreshToken } });
-    const data = unwrap(response.payload);
-    const nextAccess = text(object(data) ? data.access_token : undefined);
-    if (!response.ok || !nextAccess) return false;
-    const nextRefresh = text(object(data) ? data.refresh_token : undefined) || refreshToken;
-    await saveTokens(nextAccess, nextRefresh);
-    return true;
+  let refreshAttempted = false;
+  const retryOnce = async (path: string, method = "GET", response: PanelReply) => {
+    if (response.status !== 401 || refreshAttempted) return response;
+    refreshAttempted = true;
+    return (await api.refresh()) ? call(path, method) : response;
   };
-
-  if (!accessToken || isExpired(accessToken)) {
-    if (!await refresh())
-      return { outcome: "failed", message: "Jarvis 面板令牌刷新失败：refresh_token 已失效，请重新登录 jarvisai.to 后更新对应 API key 的 cred" };
-  }
+  const attempt = async (path: string, method = "GET") => {
+    const response = await call(path, method);
+    return retryOnce(path, method, response);
+  };
 
   const checkinStatus = async () => {
-    let perks = await request("/perks/api/status", { token: accessToken });
-    if (perks.status === 401 && await refresh()) perks = await request("/perks/api/status", { token: accessToken });
+    let perks = await attempt("/perks/api/status");
     if (perks.ok) {
-      const data = unwrap(perks.payload);
+      const data = unwrap(perks.data);
       return { kind: "perks" as const, data: object(data) ? data : undefined };
     }
-    if (perks.status !== 404) return { error: errText(perks.payload) || `HTTP ${perks.status}`, status: perks.status };
-    let ext = await request("/api/checkin/status", { token: accessToken });
-    if (ext.status === 401 && await refresh()) ext = await request("/api/checkin/status", { token: accessToken });
+    if (perks.status !== 404)
+      return { kind: "error" as const, error: perks.message || `HTTP ${perks.status}`, status: perks.status };
+    let ext = await attempt("/api/checkin/status");
     if (ext.status === 404) return { unsupported: true as const };
-    if (!ext.ok) return { error: errText(ext.payload) || `HTTP ${ext.status}`, status: ext.status };
-    const data = unwrap(ext.payload);
+    if (!ext.ok) return { kind: "error" as const, error: ext.message || `HTTP ${ext.status}`, status: ext.status };
+    const data = unwrap(ext.data);
     return { kind: "ext" as const, data: object(data) ? data : undefined };
   };
 
@@ -112,25 +83,25 @@ export default definePanelPreset(async (ctx, session) => {
   }
   const perks = status.kind === "perks";
   const data = status.data ?? {};
-  const state = perks && object(data.checkin) ? data.checkin : data;
+  const checkin = perks && object(data.checkin) ? data.checkin : data;
   if (perks && object(data.user) && data.user.banned === true) return { outcome: "ineligible", message: "账号已停用，无法签到" };
-  const done = perks ? state.done === true : data.checked === true || data.checked_in === true;
+  const done = perks ? checkin.done === true : data.checked === true || data.checked_in === true;
   if (done) {
-    const streak = num(state.streak) ?? num(data.streak);
+    const streak = num(checkin.streak) ?? num(data.streak);
     return { outcome: "done", message: streak !== null ? `今天已签到（连签 ${streak} 天）` : "今天已签到" };
   }
   if (!perks && data.enabled === false) return { outcome: "inactive", message: text(data.notice) || "该站签到未开启" };
 
-  const claim = await request(perks ? "/perks/api/checkin" : "/api/checkin", { method: "POST", token: accessToken });
+  const claim = await call(perks ? "/perks/api/checkin" : "/api/checkin", "POST");
   if (claim.status === 404) return { outcome: "inactive", message: "该站没有开启每日签到" };
   if (!claim.ok) {
-    const error = errText(claim.payload) || `HTTP ${claim.status}`;
+    const error = claim.message || `HTTP ${claim.status}`;
     if (/已签|already/i.test(error)) return { outcome: "done", message: "今天已签到" };
     if (claim.status === 401 || authFailure.test(error))
       return { outcome: "failed", message: "Jarvis 登录已过期，请重新登录 jarvisai.to 后更新对应 API key 的 cred" };
     return { outcome: "failed", message: `Jarvis 签到失败：${error}` };
   }
-  const body = unwrap(claim.payload);
+  const body = unwrap(claim.data);
   const amount = num(object(body) ? body.amount : undefined);
   const streak = num(object(body) ? body.streak : undefined);
   return {

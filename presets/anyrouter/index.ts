@@ -1,12 +1,13 @@
 import { anyRouterHeaders } from "../../src/lib/anyrouter.ts";
-import { accountCredential } from "../../src/lib/provider-config.ts";
+import { newApiHeaders, newApiLogin, parseNewApiAccount } from "../../src/lib/checkin/sdk.ts";
 import { definePreset, type PresetContext, type CheckinResult, type JsonObject } from "../../src/lib/checkin/sdk.ts";
 
 const ORIGIN = "https://anyrouter.top";
 const fail = (message: string, outcome: CheckinResult["outcome"] = "failed"): CheckinResult => ({ outcome, message: `AnyRouter：${message}` });
 
-async function run({ credential, http1Only, signal, fetch: fetchRequest }: PresetContext): Promise<CheckinResult> {
-  const account = accountCredential(credential);
+async function run(ctx: PresetContext): Promise<CheckinResult> {
+  const { credential, http1Only, signal, fetch: fetchRequest } = ctx;
+  const account = parseNewApiAccount(credential);
   if (!account) return fail("请填写用户名和登录口令", "ineligible");
   const verification = fail("站点要求额外验证", "captcha");
   const options = { signal, redirect: "error", cache: "no-store", ...(http1Only === true ? { protocol: "http1.1" } : {}) } as const;
@@ -39,24 +40,23 @@ async function run({ credential, http1Only, signal, fetch: fetchRequest }: Prese
     const unit = site.quota_per_unit;
     if (!Number.isFinite(unit) || unit < 1) return fail("额度换算比例无效");
 
-    const login = await request("/api/user/login", "POST", { username: account.username, password: account.secret });
-    if (!login) return fail("账号登录失败");
-    const token = typeof login.access_token === "string" && login.access_token.trim();
-    const id = login.user?.id;
-    if (!Number.isSafeInteger(id) || id <= 0 || !token)
-      return fail("登录未完成，请检查账号验证要求", "ineligible");
-    headers.set("authorization", `Bearer ${token}`);
-    headers.set("new-api-user", String(id));
+    const login = await newApiLogin(ctx, { username: account.username, password: account.secret, status: site,
+      headers: Object.fromEntries(headers) });
+    if (!login.ok) return fail(login.failure, login.captcha ? "captcha" : "failed");
+    if (!login.token || !login.userId) return fail("登录未完成，请检查账号验证要求", "ineligible");
+    const auth = newApiHeaders(login.token, login.userId);
+    headers.set("authorization", auth.authorization);
+    headers.set("new-api-user", auth["new-api-user"]);
 
     const state = await request("/api/user/checkin");
     if (state?.enabled === false) return fail("站点未开放签到", "inactive");
-    const checked = state?.stats?.checked_in_today;
+    const checked = (state?.stats as JsonObject | undefined)?.checked_in_today;
     if (state?.enabled !== true || typeof checked !== "boolean") return fail("未能确认今日签到状态");
     if (checked) return { outcome: "done", message: "AnyRouter：今日已签到" };
     const reward = await request("/api/user/checkin", "POST");
     const quota = reward?.quota_awarded;
-    if (!Number.isFinite(quota) || quota < 0) return fail("未能确认签到奖励");
-    return { outcome: "claimed", message: "AnyRouter：签到成功", credit: quota / unit };
+    if (!Number.isFinite(quota) || (quota as number) < 0) return fail("未能确认签到奖励");
+    return { outcome: "claimed", message: "AnyRouter：签到成功", credit: (quota as number) / unit };
   } catch (error) {
     if (error === verification) return verification;
     return fail(signal.aborted ? "请求超时" : "站点请求失败，未能确认结果");

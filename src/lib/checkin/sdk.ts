@@ -32,3 +32,10 @@ export function panelResponse(status: number, ok: boolean, data: JsonObject | un
   return ok && data !== undefined ? { status, ok: true, data, message, reason }
     : { status, ok: false, data, message, reason };
 }
+
+export { connectSub2ApiSession, openSub2ApiSession, panelRequest } from "./sub2api.ts";
+export type { JsonValue, Sub2ApiCallSession, Sub2ApiOptions, Sub2ApiSession } from "./sub2api.ts";
+export { newApiHeaders, newApiLogin, parseNewApiAccount } from "./newapi.ts";
+export type { NewApiLoginFailure, NewApiLoginOptions, NewApiLoginResult, NewApiLoginSuccess } from "./newapi.ts";
+export type { PanelReply } from "./panel-common.ts";
+export { isObject } from "./panel-common.ts";

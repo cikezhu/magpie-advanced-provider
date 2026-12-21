@@ -22,8 +22,7 @@
  * SOFTWARE.
  */
 import { setTimeout as delay } from "node:timers/promises";
-import { openPanel } from "../../src/lib/checkin/panel.ts";
-import { definePanelPreset, type CheckinResult } from "../../src/lib/checkin/sdk.ts";
+import { connectSub2ApiSession, definePanelPreset, type CheckinResult } from "../../src/lib/checkin/sdk.ts";
 
 const MAX_ACTIONS = 20;
 const count = (value: unknown) => (typeof value === "number" || typeof value === "string" && value.trim())
@@ -41,8 +40,13 @@ export default definePanelPreset(async (ctx, session) => {
   const panel = new URL(ctx.baseURL);
   panel.pathname = `${panel.pathname.replace(/\/+$/, "").replace(/\/v1$/, "")}/api/v1/`;
   panel.search = ""; panel.hash = "";
-  const call = await openPanel(ctx, session, panel);
-  if (typeof call !== "function") return call;
+  if (!session.refreshToken)
+    return { outcome: "ineligible", message: "请在对应 API key 的 cred 字段填写网页 refresh token" };
+  const userAgent = ctx.headers.get("user-agent");
+  const api = connectSub2ApiSession(ctx, session, { panel, ...(userAgent === null ? {} : { headers: { "user-agent": userAgent } }) });
+  const call = (path: string, method = "GET") => api.call(path, method);
+  if (!await api.ensure())
+    return { outcome: "failed", message: "网页会话刷新失败，请更新对应 API key 的 cred 或重新登录站点" };
   // Only the explicit BUSY rejection can be retried. Network/unknown failures
   // after a POST may have committed an action, so never replay them here.
   const action = async (path: string) => {
@@ -56,14 +60,14 @@ export default definePanelPreset(async (ctx, session) => {
 
   const state = await call("user/checkin");
   if (!state.ok) return failure("读取签到状态", state);
-  const status = state.data;
+  const status = state.data!;
   let result: CheckinResult;
   if (status.enabled === false) result = { outcome: "inactive", message: "站点当前没有开启每日签到活动" };
   else if (status.claimed_today === true) result = { outcome: "done", message: "今天已签到", streak: count(status.total_count) };
   else if (status.claimed_today === false) {
     const claim = await call("user/checkin", "POST");
-    if (claim.ok) result = { outcome: "claimed", credit: count(claim.data.amount ?? status.amount),
-      streak: count(claim.data.status?.total_count ?? status.total_count), message: "签到成功" };
+    if (claim.ok) result = { outcome: "claimed", credit: count(claim.data!.amount ?? status.amount),
+      streak: count(claim.data!.status?.total_count ?? status.total_count), message: "签到成功" };
     else if (claim.reason === "CHECKIN_ALREADY_CLAIMED") result = { outcome: "done", message: "今天已经签过到了" };
     else return failure("签到", claim);
   } else return { outcome: "failed", message: "签到状态返回异常" };
@@ -75,12 +79,12 @@ export default definePanelPreset(async (ctx, session) => {
     for (let step = 0; ; step++) {
       const wheel = await call("lottery");
       if (!wheel.ok) { problem = failure("读取抽奖状态", wheel); break; }
-      if (wheel.data.enabled === false) break;
-      const tickets = count(wheel.data.available_tickets), availableBoxes = count(wheel.data.available_blind_boxes);
+      if (wheel.data!.enabled === false) break;
+      const tickets = count(wheel.data!.available_tickets), availableBoxes = count(wheel.data!.available_blind_boxes);
       if (tickets === undefined || availableBoxes === undefined) { problem = { outcome: "failed", message: "抽奖状态返回异常" }; break; }
-      const dailyLimit = count(wheel.data.daily_limit) ?? 0;
-      const canDraw = tickets > 0 && !(count(wheel.data.remaining_today) === 0
-        || dailyLimit > 0 && (count(wheel.data.draws_today) ?? 0) >= dailyLimit);
+      const dailyLimit = count(wheel.data!.daily_limit) ?? 0;
+      const canDraw = tickets > 0 && !(count(wheel.data!.remaining_today) === 0
+        || dailyLimit > 0 && (count(wheel.data!.draws_today) ?? 0) >= dailyLimit);
       if (!canDraw && availableBoxes === 0) break;
       if (step >= MAX_ACTIONS) { problem = { outcome: "failed", message: `达到单次 ${MAX_ACTIONS} 次活动动作上限，剩余次数请稍后重试` }; break; }
       if (step) await delay(400, undefined, { signal: ctx.signal });
@@ -88,8 +92,8 @@ export default definePanelPreset(async (ctx, session) => {
       if (availableBoxes > 0) {
         const info = await call("lottery/blind-box");
         if (!info.ok) { problem = failure("读取盲盒状态", info); break; }
-        if (info.data.enabled !== false) {
-          const available = count(info.data.available);
+        if (info.data!.enabled !== false) {
+          const available = count(info.data!.available);
           if (available === undefined) { problem = { outcome: "failed", message: "盲盒状态返回异常" }; break; }
           if (available > 0) path = "lottery/blind-box/open";
         }
@@ -100,10 +104,10 @@ export default definePanelPreset(async (ctx, session) => {
         if (!["LOTTERY_NO_TICKET", "LOTTERY_DAILY_LIMIT", "BLIND_BOX_NO_CHANCE"].includes(reward.reason)) problem = failure("抽奖或开盲盒", reward);
         break;
       }
-      const amount = count(reward.data.prize_amount) ?? 0;
+      const amount = count(reward.data!.prize_amount) ?? 0;
       if (path.endsWith("/open")) boxes++; else draws++;
-      if (reward.data.prize_kind === "balance") balance += amount;
-      else if (reward.data.prize_kind === "dedicated") dedicated += amount;
+      if (reward.data!.prize_kind === "balance") balance += amount;
+      else if (reward.data!.prize_kind === "dedicated") dedicated += amount;
     }
   } catch (error) {
     if (ctx.signal.aborted) throw error;
