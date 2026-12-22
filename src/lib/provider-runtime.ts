@@ -251,7 +251,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
       // get a subdirectory named by their key/pool id.
       if (account.authKey !== id) settings.stateDir = join(settings.stateDir, account.keyId);
       return { account, settings, upstream: createUpstreamFallback(account.config, id), transport: undefined as Promise<SessionTransport> | undefined,
-        keyTransports: new Map<string, Promise<SessionTransport>>(), webSocket: undefined as UpstreamWebSocket | undefined };
+        keyTransports: new Map<string, Promise<SessionTransport>>() };
     });
     return { config, id, accounts };
   });
@@ -297,6 +297,12 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
   }
   const upstreams = new Map<string, UpstreamFallback>();
   for (const entry of prepared) if (entry) upstreams.set(entry.id, entry.accounts[0].upstream);
+  // One pool per provider: connections are laned by credential, so accounts,
+  // forced keys and summary routes to that provider share it safely.
+  const webSockets = new Map<string, UpstreamWebSocket>();
+  for (const entry of prepared) {
+    if (entry?.config.enableWebSocket === true && protocolOf(entry.config) === "responses") webSockets.set(entry.id, createUpstreamWebSocket());
+  }
   const providers = new Map<string, RuntimeProvider>();
   const runtimeProviders = prepared.map((entry) => entry ? prepareProvider(entry, scheduledCheckinResults.get(entry.id) ?? new Map()) : null);
   runtimeProviders.forEach((provider) => { if (provider) providers.set(provider.descriptor.id, provider); });
@@ -431,18 +437,10 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
       const token = key.replace(/^Bearer\s+/i, "");
       return overviewAccounts.find((item) => providerCredentials(item.config, item.config.id).includes(token))?.keyId ?? "unknown";
     };
-    const webSocketFor = async (held: typeof first) => {
-      const config = settingsFor(held).config;
-      if (config.enableWebSocket !== true || protocolOf(config) !== "responses") return undefined;
-      held.webSocket ??= await createUpstreamWebSocket(held.account.config, id);
-      return held.webSocket;
-    };
     const transportDependencies = async (held: typeof first, forcedKey?: string) => {
       const settings = settingsFor(held), scoped = new Map(upstreams);
       scoped.set(id, forcedKey ? createUpstreamFallback({ ...held.account.config, key: forcedKey, apiKey: undefined }, id) : held.upstream);
-      const webSocket = forcedKey ? undefined : await webSocketFor(held);
-      return { stateDir: settings.stateDir, summaryProviders, upstreams: scoped,
-        ...(webSocket ? { upstreamWebSockets: new Map([[id, webSocket]]) } : {}),
+      return { stateDir: settings.stateDir, summaryProviders, upstreams: scoped, upstreamWebSockets: webSockets,
         ...(requestHistory ? { failureSink: requestHistory } : {}), failureAccountId: failureAccount,
         redact: failureRedaction };
     };
@@ -691,8 +689,8 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
           for (const pending of held.keyTransports.values()) {
             try { await (await pending).close(); } catch { /* 失败的惰性传输无需关闭 */ }
           }
-          if (held.webSocket) await held.webSocket.close();
         }
+        for (const webSocket of webSockets.values()) await webSocket.close();
         await takeoverRouter?.retire();
         await requestHistory?.close();
       })();

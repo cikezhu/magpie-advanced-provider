@@ -103,7 +103,11 @@ npm run service -- --stop           # 停止当前用户服务
 | `diagnostics` | 默认关闭；输出请求结构与耗时，不记录正文或凭据 |
 
 - `responses` 与 `chat` 供应商可提供生图模型：将 `modalities.output` 设为 `["image"]`，再在 Magpie「设置 → 模型 → 生图模型」选择。
-- `enableWebSocket` 仅用于 `responses` 上游，默认 `false`：开启后 `/responses` 推理经 Responses WebSocket（文本帧 `response.create`）转发，仍由回退策略完成 key/URL 轮换；压缩、摘要、模型发现与管理路由继续走 HTTP/SSE。宿主侧下游 WebSocket 经 `auth.loader.webSocket` 暴露，服务端在 `/internal/providers/<id>/accounts/<keyId>/v1/responses` 接受升级。
+- `enableWebSocket` 仅用于 `responses` 上游，默认 `false`。开启后，该上游所有 `POST …/responses` 请求（推理、原生压缩 `compaction_trigger`、指向该供应商的摘要）都通过 Responses WebSocket 发送，每个请求对应一个 `response.create` 文本帧；`/responses/compact`、conversations、响应查询和模型发现继续走 HTTP。
+  - 连接按目标 URL、凭据与 `session-id` 分组复用：请求收到终止事件后连接回到空闲池，同一会话的下一轮复用它以保留上游连接内的 `previous_response_id` 状态；并发请求各自建连。空闲 5 分钟或存在 55 分钟后关闭，中途取消的连接直接关闭。
+  - 重试与回退：在任何响应事件之前到达的 `error` 事件按其 `status`（缺省时按 `error.code`/`type`）映射为 HTTP 状态，与 HTTP 错误一样参与 `retry` 的原地重试和 key 池切换；握手失败（超时 30 秒、非 101、代理或 TLS 错误）时同一次尝试改走 HTTP，并记录 `WEBSOCKET_UNAVAILABLE` 失败，该连接组随后 60 秒内直接走 HTTP。复用的连接在首个事件前断开时自动换新连接重发一次。
+  - 握手遵循 `rejectUnauthorized`，并像 HTTP 请求一样读取 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`（仅支持 HTTP CONNECT 代理）。`stream: false` 请求读到终止事件后返回其中的 response JSON。
+  - 宿主侧下游 WebSocket 经 `auth.loader.webSocket` 暴露，服务端在 `/internal/providers/<id>/accounts/<keyId>/v1/responses` 接受升级。
 - `retry` 字段：`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
 - `headers` 随推理、同供应商摘要、原生压缩、alpha 搜索、模型发现（`GET /models`）和余额查询发送；`global` < 模板 < 供应商按名称逐项覆盖，认证仍由 `key` 提供。
 

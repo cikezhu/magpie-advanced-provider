@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, request as httpRequest, type Server } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
+import { connect as netConnect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { startService, type StartedService } from "../lib/page-service.ts";
 import { connectService } from "../lib/service-client.ts";
 import { serviceDirectory } from "../lib/service-contract.ts";
-import { acceptKey, decodeFrames, encodeFrame } from "../lib/websocket-frames.ts";
+import { acceptKey, createFrameDecoder, encodeFrame, type DecodedFrame } from "../lib/websocket-frames.ts";
 import { prepareRuntime } from "../lib/provider-runtime.ts";
+import { createUpstreamWebSocket, WebSocketUnavailableError } from "../lib/upstream-websocket.ts";
 
 // A minimal RFC 6455 client against a raw `http.createServer` mock upstream
 // that accepts upgrades with a configurable handshake policy.
@@ -37,18 +41,15 @@ function upgradeClient(port: number, path: string, headers: Record<string, strin
         return resolve({ status: res.statusCode ?? 0, messages: [], waitFor: () => Promise.reject(new Error("not upgraded")) });
       }
       const messages: string[] = [];
-      let rest: Uint8Array = head.length ? new Uint8Array(head) : new Uint8Array(0);
+      const decoder = createFrameDecoder();
       const waiters: { predicate: (text: string) => boolean; resolve: (text: string) => void }[] = [];
       const deliver = (text: string) => {
         messages.push(text);
         for (const waiter of [...waiters]) if (waiter.predicate(text)) { waiters.splice(waiters.indexOf(waiter), 1); waiter.resolve(text); }
       };
-      socket.on("data", (chunk: Buffer) => {
-        const combined = Buffer.concat([rest, chunk]);
-        const { frames, rest: remaining } = decodeFrames(combined);
-        rest = remaining;
-        for (const frame of frames) if (frame.opcode === 0x1) deliver(frame.text);
-      });
+      const receive = (chunk: Uint8Array) => { for (const frame of decoder.push(chunk)) if (frame.opcode === 0x1) deliver(frame.text); };
+      socket.on("data", receive);
+      if (head.length) receive(head);
       socket.on("error", () => {});
       socket.once("close", () => socket.destroy());
       resolve({
@@ -74,10 +75,20 @@ function upgradeClient(port: number, path: string, headers: Record<string, strin
 
 interface MockUpstream { port: number; server: Server; handshakes: { url?: string; authorization?: string }[]; frames: Record<string, unknown>[]; httpRequests: string[] }
 
-async function mockUpstream(t: test.TestContext, options: { respond?: (frame: Record<string, unknown>, socket: MockSocket) => void; reject?: (key: string) => number | undefined; redirect?: number } = {}): Promise<MockUpstream> {
+interface MockOptions {
+  respond?: (frame: Record<string, unknown>, socket: MockSocket, index: number, authorization?: string) => void;
+  reject?: (key: string) => number | undefined;
+  redirect?: number;
+  onPong?: (frame: DecodedFrame, socket: MockSocket) => void;
+  tls?: boolean;
+}
+
+const tlsFixture = { key: readFileSync(new URL("../../test/fixtures/tls-key.pem", import.meta.url)), cert: readFileSync(new URL("../../test/fixtures/tls-cert.pem", import.meta.url)) };
+
+async function mockUpstream(t: test.TestContext, options: MockOptions = {}): Promise<MockUpstream> {
   const handshakes: MockUpstream["handshakes"] = [], frames: Record<string, unknown>[] = [], httpRequests: string[] = [];
   const upgraded = new Set<import("node:stream").Duplex>();
-  const server = createServer(async (req, res) => {
+  const handler = async (req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) => {
     httpRequests.push(`${req.method} ${req.url}`);
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -91,7 +102,8 @@ async function mockUpstream(t: test.TestContext, options: { respond?: (frame: Re
     }
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ id: "r", object: "response", status: "completed", output: [] }));
-  });
+  };
+  const server: Server = options.tls ? createHttpsServer(tlsFixture, handler) : createServer(handler);
   server.on("upgrade", (req, socket, head) => {
     upgraded.add(socket);
     socket.once("close", () => upgraded.delete(socket));
@@ -110,16 +122,15 @@ async function mockUpstream(t: test.TestContext, options: { respond?: (frame: Re
     socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
       `Sec-WebSocket-Accept: ${acceptKey(String(req.headers["sec-websocket-key"]))}\r\n\r\n`);
     const mock: MockSocket = { socket, send(text) { socket.write(Buffer.from(encodeFrame(text, false))); } };
-    let rest: Uint8Array = new Uint8Array(0);
+    const decoder = createFrameDecoder();
     socket.on("data", (chunk: Buffer) => {
-      const combined = Buffer.concat([rest, chunk]);
-      const { frames: decoded, rest: remaining } = decodeFrames(combined);
-      rest = remaining;
-      for (const decodedFrame of decoded) {
+      for (const decodedFrame of decoder.push(chunk)) {
+        if (decodedFrame.opcode === 0x8) { socket.end(Buffer.from([0x88, 0])); continue; }
+        if (decodedFrame.opcode === 0xa) { options.onPong?.(decodedFrame, mock); continue; }
         if (decodedFrame.opcode !== 0x1) continue;
         const frame = JSON.parse(decodedFrame.text);
         frames.push(frame);
-        if (options.respond) options.respond(frame, mock);
+        if (options.respond) options.respond(frame, mock, frames.length, req.headers.authorization);
         else {
           const id = "resp-" + frames.length;
           mock.send(JSON.stringify({ type: "response.created", response: { id, status: "in_progress", output: [] } }));
@@ -290,4 +301,232 @@ test("下游服务端升级：错误 token 拒绝，正确 token 101 并回发�
   assert.equal(upstream.frames.length, 1);
   assert.equal(upstream.frames[0].type, "response.create");
   assert.deepEqual(upstream.frames[0].input, [{ role: "user", content: "hi" }]);
+});
+
+const created = (id: string) => JSON.stringify({ type: "response.created", response: { id, status: "in_progress", output: [] } });
+const completed = (id: string) => JSON.stringify({ type: "response.completed", response: { id, status: "completed",
+  output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "hi" }] }] } });
+
+async function wsRuntime(t: test.TestContext, port: number, config: Record<string, unknown> = {}) {
+  const stateDir = await mkdtemp(join(tmpdir(), "ws-case-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const runtime = prepareRuntime({ providers: { a: {
+    baseURL: `http://127.0.0.1:${port}/v1`, key: "good", models: ["m"], enableWebSocket: true, protocol: "responses", stateDir, ...config,
+  } } });
+  t.after(() => runtime.retire());
+  return (body: Record<string, unknown>, headers: Record<string, string> = {}, keyId = "key-1") => runtime.forward("a", keyId, new Request(
+    `http://127.0.0.1/internal/providers/a/accounts/${keyId}/v1/responses`,
+    { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ model: "m", input: "hi", ...body }) }));
+}
+
+test("上游 ping 收到带掩码且回显负载的 pong，请求继续完成", async (t) => {
+  const pongs: DecodedFrame[] = [];
+  const upstream = await mockUpstream(t, {
+    respond: (_frame, socket) => { socket.socket.write(Buffer.from([0x89, 4, ...Buffer.from("beat")])); },
+    onPong: (frame, socket) => { pongs.push(frame); socket.send(created("r1")); socket.send(completed("r1")); },
+  });
+  const post = await wsRuntime(t, upstream.port);
+  const response = await post({ stream: true });
+  assert.match(await response.text(), /response\.completed/);
+  assert.equal(pongs.length, 1);
+  assert.equal(pongs[0].masked, true);
+  assert.equal(pongs[0].text, "beat");
+});
+
+test("分片消息跨多次 TCP 写入时完整重组", async (t) => {
+  const upstream = await mockUpstream(t, { respond: (_frame, socket) => {
+    socket.send(created("r1"));
+    const done = Buffer.from(completed("r1")), half = done.length >> 1;
+    socket.socket.write(Buffer.concat([Buffer.from([0x01, half]), done.subarray(0, half)]));
+    setTimeout(() => socket.socket.write(Buffer.concat([Buffer.from([0x80, done.length - half]), done.subarray(half)])), 30);
+  } });
+  const post = await wsRuntime(t, upstream.port);
+  const response = await post({ stream: true });
+  assert.match(await response.text(), /"type":"response\.completed"/);
+});
+
+test("stream:false 经 WebSocket 返回终止事件中的 JSON 响应对象", async (t) => {
+  const upstream = await mockUpstream(t);
+  const post = await wsRuntime(t, upstream.port);
+  const response = await post({ stream: false });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /application\/json/);
+  const reply = await response.json() as Record<string, unknown>;
+  assert.equal(reply.id, "resp-1");
+  assert.equal(reply.status, "completed");
+  assert.equal(upstream.handshakes.length, 1);
+  assert.deepEqual(upstream.httpRequests, []);
+});
+
+test("同一会话的连续请求复用同一条 WebSocket，不同会话各自建连", async (t) => {
+  const upstream = await mockUpstream(t);
+  const post = await wsRuntime(t, upstream.port);
+  for (let turn = 0; turn < 3; turn++) await (await post({ stream: true }, { "session-id": "s1" })).text();
+  assert.equal(upstream.handshakes.length, 1);
+  assert.equal(upstream.frames.length, 3);
+  await (await post({ stream: true }, { "session-id": "s2" })).text();
+  assert.equal(upstream.handshakes.length, 2);
+});
+
+test("并发请求不排队，各自使用独立连接", async (t) => {
+  const pending: MockSocket[] = [];
+  const upstream = await mockUpstream(t, { respond: (_frame, socket) => {
+    pending.push(socket);
+    if (pending.length === 2) for (const [index, item] of pending.entries()) { item.send(created(`r${index}`)); item.send(completed(`r${index}`)); }
+  } });
+  const post = await wsRuntime(t, upstream.port);
+  const replies = await Promise.all([post({ stream: true }), post({ stream: true })]);
+  for (const reply of replies) assert.match(await reply.text(), /response\.completed/);
+  assert.equal(upstream.handshakes.length, 2);
+});
+
+test("首事件 error(429) 按 key 池切换 key 重试，仍走 WebSocket", async (t) => {
+  const upstream = await mockUpstream(t, { respond: (_frame, socket, index, authorization) => {
+    if (authorization === "Bearer k1") { socket.send(JSON.stringify({ type: "error", status: 429, error: { type: "rate_limit_error", code: "rate_limit_exceeded", message: "slow down" } })); return; }
+    socket.send(created(`r${index}`)); socket.send(completed(`r${index}`));
+  } });
+  const post = await wsRuntime(t, upstream.port, { key: { id: "pool", keys: ["k1", "k2"] }, retry: { initialDelayMs: 0 } });
+  const response = await post({ stream: true }, {}, "pool");
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /response\.completed/);
+  assert.deepEqual(upstream.handshakes.map((item) => item.authorization), ["Bearer k1", "Bearer k2"]);
+  assert.deepEqual(upstream.httpRequests, []);
+});
+
+test("首事件 error(5xx) 按 maxRetries 在原连接上重试", async (t) => {
+  const upstream = await mockUpstream(t, { respond: (_frame, socket, index) => {
+    if (index === 1) { socket.send(JSON.stringify({ type: "error", error: { type: "server_error", message: "boom" } })); return; }
+    socket.send(created(`r${index}`)); socket.send(completed(`r${index}`));
+  } });
+  const post = await wsRuntime(t, upstream.port, { retry: { maxRetries: 1, initialDelayMs: 0 } });
+  const response = await post({ stream: true });
+  assert.match(await response.text(), /response\.completed/);
+  assert.equal(upstream.frames.length, 2);
+  assert.equal(upstream.handshakes.length, 1);
+});
+
+test("首事件 error(400) 不重试，以对应 HTTP 状态返回错误", async (t) => {
+  const upstream = await mockUpstream(t, { respond: (_frame, socket) => {
+    socket.send(JSON.stringify({ type: "error", status: 400, error: { type: "invalid_request_error", code: "previous_response_not_found", message: "missing" } }));
+  } });
+  const post = await wsRuntime(t, upstream.port, { retry: { maxRetries: 2, initialDelayMs: 0 } });
+  const response = await post({ stream: true });
+  assert.equal(response.status, 400);
+  assert.match(await response.text(), /previous_response_not_found/);
+  assert.equal(upstream.frames.length, 1);
+  assert.deepEqual(upstream.httpRequests, []);
+});
+
+test("复用的连接在首事件前断开时换新连接重发", async (t) => {
+  const upstream = await mockUpstream(t, { respond: (_frame, socket, index) => {
+    if (index === 2) { socket.socket.destroy(); return; }
+    socket.send(created(`r${index}`)); socket.send(completed(`r${index}`));
+  } });
+  const post = await wsRuntime(t, upstream.port);
+  await (await post({ stream: true })).text();
+  const response = await post({ stream: true });
+  assert.match(await response.text(), /"id":"r3"/);
+  assert.equal(upstream.handshakes.length, 2);
+  assert.deepEqual(upstream.httpRequests, []);
+});
+
+test("握手失败后进入冷却期，期间直接走 HTTP 不再握手", async (t) => {
+  const upstream = await mockUpstream(t, { reject: () => 503 });
+  const post = await wsRuntime(t, upstream.port);
+  for (let turn = 0; turn < 2; turn++) assert.match(await (await post({ stream: true })).text(), /http-resp/);
+  assert.equal(upstream.handshakes.length, 1);
+  assert.deepEqual(upstream.httpRequests, ["POST /v1/responses", "POST /v1/responses"]);
+});
+
+test("客户端中途取消后连接关闭且不回池", async (t) => {
+  const closed: number[] = [];
+  const upstream = await mockUpstream(t, { respond: (_frame, socket, index) => {
+    socket.socket.once("close", () => closed.push(index));
+    socket.send(created(`r${index}`));
+    if (index > 1) socket.send(completed(`r${index}`));
+  } });
+  const post = await wsRuntime(t, upstream.port);
+  const first = await post({ stream: true });
+  const reader = first.body!.getReader();
+  await reader.read();
+  await reader.cancel();
+  await (await post({ stream: true })).text();
+  assert.equal(upstream.handshakes.length, 2);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(closed, [1]);
+});
+
+test("握手超时抛出 WebSocketUnavailableError", async (t) => {
+  const server = createServer();
+  const held: import("node:stream").Duplex[] = [];
+  server.on("upgrade", (_req, socket) => { held.push(socket); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { for (const socket of held) socket.destroy(); server.close(); });
+  const webSocket = createUpstreamWebSocket({ handshakeTimeoutMs: 100 });
+  t.after(() => webSocket.close());
+  await assert.rejects(webSocket.fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/responses`,
+    { method: "POST", headers: {}, body: JSON.stringify({ model: "m" }) }),
+  (error: unknown) => error instanceof WebSocketUnavailableError && /timed out/.test(error.message));
+});
+
+test("自签证书上游在 rejectUnauthorized:false 时走 wss", async (t) => {
+  const upstream = await mockUpstream(t, { tls: true });
+  const post = await wsRuntime(t, upstream.port, { baseURL: `https://127.0.0.1:${upstream.port}/v1`, rejectUnauthorized: false });
+  assert.match(await (await post({ stream: true })).text(), /"id":"resp-1"/);
+  assert.equal(upstream.handshakes.length, 1);
+  assert.deepEqual(upstream.httpRequests, []);
+});
+
+test("HTTPS_PROXY 经 CONNECT 隧道建立 wss，NO_PROXY 命中时直连", async (t) => {
+  const upstream = await mockUpstream(t, { tls: true });
+  const tunnels: string[] = [];
+  const proxy = createServer();
+  proxy.on("connect", (req, client, head) => {
+    tunnels.push(req.url ?? "");
+    const [host, port] = (req.url ?? "").split(":");
+    const target = netConnect(Number(port), host, () => {
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) target.write(head);
+      target.pipe(client); client.pipe(target);
+    });
+    target.on("error", () => client.destroy());
+    client.on("error", () => target.destroy());
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => { proxy.closeAllConnections(); proxy.close(); });
+  const proxyURL = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
+  const target = `https://127.0.0.1:${upstream.port}/v1/responses`;
+  const send = async (env: Record<string, string>) => {
+    const webSocket = createUpstreamWebSocket({ env });
+    t.after(() => webSocket.close());
+    const response = await webSocket.fetch(target, { method: "POST", headers: { authorization: "Bearer good" },
+      body: JSON.stringify({ model: "m", stream: true }), tls: { rejectUnauthorized: false } });
+    return response.text();
+  };
+  assert.match(await send({ HTTPS_PROXY: proxyURL }), /response\.completed/);
+  assert.deepEqual(tunnels, [`127.0.0.1:${upstream.port}`]);
+  assert.match(await send({ HTTPS_PROXY: proxyURL, NO_PROXY: "127.0.0.1" }), /response\.completed/);
+  assert.equal(tunnels.length, 1);
+  assert.equal(upstream.handshakes.length, 2);
+});
+
+test("原生压缩的 compaction_trigger 与随后的推理都走 WebSocket", async (t) => {
+  const upstream = await mockUpstream(t, { respond: (frame, socket, index) => {
+    const input = frame.input as Record<string, unknown>[];
+    if (input.at(-1)?.type === "compaction_trigger") {
+      socket.send(JSON.stringify({ type: "response.completed", response: { id: `cmp-${index}`, status: "completed",
+        output: [{ type: "compaction", id: "cmp", encrypted_content: "sealed" }] } }));
+      return;
+    }
+    socket.send(created(`r${index}`)); socket.send(completed(`r${index}`));
+  } });
+  const post = await wsRuntime(t, upstream.port, { maxMessages: 4 });
+  const history = Array.from({ length: 8 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", content: `turn ${index}` }));
+  const response = await post({ stream: true, input: history });
+  assert.match(await response.text(), /response\.completed/);
+  assert.equal((upstream.frames[0].input as Record<string, unknown>[]).at(-1)?.type, "compaction_trigger");
+  assert.ok((upstream.frames[1].input as Record<string, unknown>[]).some((item) => item.type === "compaction"));
+  assert.deepEqual(upstream.httpRequests, []);
 });

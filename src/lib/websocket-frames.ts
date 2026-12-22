@@ -49,57 +49,69 @@ export function closeFrame(code: number, reason = "", mask: boolean): Uint8Array
   return frame(0x8, body, mask);
 }
 
-// Server->client control frames are unmasked and tiny.
-export function pongFrame(): Uint8Array {
-  return frame(0xa, Buffer.alloc(0), false);
+// A pong echoes the ping payload. Client->server frames must be masked
+// (RFC 6455 5.3); server->client frames must not be.
+export function pongFrame(payload: Uint8Array, mask: boolean): Uint8Array {
+  return frame(0xa, Buffer.from(payload), mask);
 }
 
-// Parses complete frames from a stream chunk. Text fragments (FIN=0 ... FIN=1)
-// are reassembled and returned once complete; control frames are returned with
-// their opcode and raw payload text.
-export function decodeFrames(buffer: Uint8Array): { frames: { text: string; opcode: number }[]; rest: Uint8Array } {
-  const frames: { text: string; opcode: number }[] = [];
-  const view = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-  let offset = 0, fragmentOpcode: number | undefined;
-  const fragments: Buffer[] = [];
-  while (view.length - offset >= 2) {
-    const first = view[offset], second = view[offset + 1];
-    const fin = (first & 0x80) !== 0, opcode = first & 0x0f, masked = (second & 0x80) !== 0;
-    let length = second & 0x7f, cursor = offset + 2;
-    if (length === 126) {
-      if (view.length - cursor < 2) break;
-      length = view.readUInt16BE(cursor); cursor += 2;
-    } else if (length === 127) {
-      if (view.length - cursor < 8) break;
-      const high = view.readUInt32BE(cursor), low = view.readUInt32BE(cursor + 4);
-      length = high * 2 ** 32 + low; cursor += 8;
-    }
-    const maskOffset = cursor;
-    if (masked) {
-      if (view.length - cursor < 4) break;
-      cursor += 4;
-    }
-    if (view.length - cursor < length) break;
-    const payload = Buffer.from(view.subarray(cursor, cursor + length));
-    if (masked) for (let i = 0; i < payload.length; i++) payload[i] ^= view[maskOffset + (i % 4)];
-    offset = cursor + length;
-    if (opcode >= 0x8) {
-      frames.push({ text: payload.toString("utf8"), opcode });
-      continue;
-    }
-    if (opcode === 0x1 || opcode === 0x2) {
-      if (fin) frames.push({ text: payload.toString("utf8"), opcode });
-      else { fragmentOpcode = opcode; fragments.length = 0; fragments.push(payload); }
-      continue;
-    }
-    if (opcode === 0x0 && fragmentOpcode !== undefined) {
-      fragments.push(payload);
-      if (fin) {
-        frames.push({ text: Buffer.concat(fragments).toString("utf8"), opcode: fragmentOpcode });
-        fragmentOpcode = undefined;
-        fragments.length = 0;
+export interface DecodedFrame {
+  opcode: number;
+  text: string;
+  payload: Buffer;
+  masked: boolean;
+  code?: number;
+}
+
+// Incremental frame decoder. Unconsumed bytes and an unfinished fragmented
+// message survive across `push` calls, so frames and fragments may span any
+// number of TCP chunks. Text/binary messages are returned once complete;
+// control frames (close/ping/pong) are returned immediately.
+export function createFrameDecoder() {
+  let rest: Buffer = Buffer.alloc(0);
+  let fragmentOpcode: number | undefined;
+  let fragments: Buffer[] = [];
+  return {
+    push(chunk: Uint8Array): DecodedFrame[] {
+      const view = rest.length ? Buffer.concat([rest, chunk]) : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      const frames: DecodedFrame[] = [];
+      let offset = 0;
+      while (view.length - offset >= 2) {
+        const first = view[offset], second = view[offset + 1];
+        const fin = (first & 0x80) !== 0, opcode = first & 0x0f, masked = (second & 0x80) !== 0;
+        let length = second & 0x7f, cursor = offset + 2;
+        if (length === 126) {
+          if (view.length - cursor < 2) break;
+          length = view.readUInt16BE(cursor); cursor += 2;
+        } else if (length === 127) {
+          if (view.length - cursor < 8) break;
+          length = view.readUInt32BE(cursor) * 2 ** 32 + view.readUInt32BE(cursor + 4); cursor += 8;
+        }
+        const maskOffset = cursor;
+        if (masked) cursor += 4;
+        if (view.length - cursor < length) break;
+        const payload = Buffer.from(view.subarray(cursor, cursor + length));
+        if (masked) for (let i = 0; i < payload.length; i++) payload[i] ^= view[maskOffset + (i % 4)];
+        offset = cursor + length;
+        if (opcode >= 0x8) {
+          const close = opcode === 0x8 && payload.length >= 2;
+          frames.push({ opcode, payload, masked, text: (close ? payload.subarray(2) : payload).toString("utf8"),
+            ...(close ? { code: payload.readUInt16BE(0) } : {}) });
+        } else if (opcode === 0x1 || opcode === 0x2) {
+          if (fin) frames.push({ opcode, payload, masked, text: payload.toString("utf8") });
+          else { fragmentOpcode = opcode; fragments = [payload]; }
+        } else if (opcode === 0x0 && fragmentOpcode !== undefined) {
+          fragments.push(payload);
+          if (fin) {
+            const message = Buffer.concat(fragments);
+            frames.push({ opcode: fragmentOpcode, payload: message, masked, text: message.toString("utf8") });
+            fragmentOpcode = undefined;
+            fragments = [];
+          }
+        }
       }
-    }
-  }
-  return { frames, rest: new Uint8Array(view.subarray(offset)) };
+      rest = Buffer.from(view.subarray(offset));
+      return frames;
+    },
+  };
 }

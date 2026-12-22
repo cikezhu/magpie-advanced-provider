@@ -155,6 +155,11 @@
       // Anthropic：声明搜索能力，注册 searches: true；实际搜索通过工具调用实现。
       "enableSearch": false,
 
+      // 仅 Responses，默认 false。true 时 POST /responses（推理、原生压缩、摘要）走 Responses WebSocket，
+      // 同一会话复用连接；首事件 error 按 HTTP 状态参与 retry 与 key 切换，握手失败改走 HTTP。
+      // 握手遵循 rejectUnauthorized 与 HTTPS_PROXY/HTTP_PROXY/NO_PROXY。
+      "enableWebSocket": false,
+
       // Magpie 原生余额获取方式："openai"（默认）/ "sub2api" / "newapi" / "anyrouter" / "none"（不获取，返回空余额窗口）。
       // 兼容旧布尔配置：true = "openai"，false = "none"；支持全局、模板及供应商覆盖。
       // OpenAI style：查询 /v1/dashboard/billing/subscription 与 usage，兼容根路径 /dashboard/billing/...。

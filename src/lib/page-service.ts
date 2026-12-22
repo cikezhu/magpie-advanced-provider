@@ -10,7 +10,7 @@ import "../../page/telegram-config.js";
 import { presets } from "./checkin/registry.ts";
 import { ConfigurationError, createServiceState, type ServiceState } from "./service-config.ts";
 import { handleServiceRequest, handleServiceWebSocket } from "./service-api.ts";
-import { acceptKey, decodeFrames, encodeFrame } from "./websocket-frames.ts";
+import { acceptKey, createFrameDecoder, encodeFrame, pongFrame } from "./websocket-frames.ts";
 import { pageAssets as assets } from "./service-contract.ts";
 import { classicScript, editorScript, type ClassicPageScript } from "./page-build.ts";
 import { ensurePrivateDirectory } from "./private-files.ts";
@@ -358,16 +358,14 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
       socket.end();
     };
     const encoder = new TextEncoder();
-    let rest: Uint8Array = new Uint8Array(0);
+    const decoder = createFrameDecoder();
     const frames = new ReadableStream<Uint8Array>({
       start(stream) {
         socket.on("data", (chunk: Buffer) => {
           try {
-            const combined = Buffer.concat([rest, chunk]);
-            const { frames: decoded, rest: remaining } = decodeFrames(combined);
-            rest = remaining;
-            for (const frame of decoded) {
+            for (const frame of decoder.push(chunk)) {
               if (frame.opcode === 0x8) { sendClose(1000); return; }
+              if (frame.opcode === 0x9) { if (!socket.destroyed) socket.write(pongFrame(frame.payload, false)); continue; }
               // JSON text is single-line; a trailing newline keeps each frame a
               // separate record for the handler's line reader.
               if (frame.opcode === 0x1) stream.enqueue(encoder.encode(frame.text + "\n"));

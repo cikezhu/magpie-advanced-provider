@@ -4,7 +4,7 @@ import type { PolicyOptions, StatefulPolicy } from "./core.ts";
 import type { CompactedBody, CompactionCallbacks, SummaryPayload } from "./session-compaction.ts";
 import type { ModelMap, ProviderConfig, SummaryTarget } from "./provider-config.ts";
 import type { Affinity, AffinityBinding, UpstreamAttribution, UpstreamFallback, UpstreamInit } from "./upstream-fallback.ts";
-import type { UpstreamWebSocket } from "./upstream-websocket.ts";
+import { WebSocketUnavailableError, type UpstreamWebSocket } from "./upstream-websocket.ts";
 import type { StreamOutput } from "./session-http.ts";
 import type { IdleTimeout, Progress, TransportFetch } from "./session-request.ts";
 import type { ProgressPrefix, StreamPrefix } from "./session-stream-prefix.ts";
@@ -295,10 +295,10 @@ export async function createSessionTransport(options: PolicyOptions,
         fetchInit = { ...fetchInit, tls: { ...fetchInit?.tls, rejectUnauthorized: false } };
       }
       const failureProvider = upstreamPolicy === policy ? provider : upstreamPolicy.id ?? provider;
-      const attempt = async (target: string | URL, outgoing: RequestInit) => {
+      const attempt = async (target: string | URL, outgoing: RequestInit, send: TransportFetch = fetchImpl) => {
         const attemptInfo = failureAttempt(failureProvider, outgoing.method ?? "GET", String(target), outgoing.headers, outgoing.body, incomingAccountId);
         try {
-          const response = await fetchProgress(fetchImpl, target, outgoing, requestTimeout, timeoutMs, onProgress);
+          const response = await fetchProgress(send, target, outgoing, requestTimeout, timeoutMs, onProgress);
           if (!response.ok) {
             const body = (response.headers.get("content-type") ?? "").includes("text/event-stream") ? "" : await response.clone().text().then((text) => text.slice(0, 256 * 1024)).catch(() => "");
             await reportFailure(failureProvider,
@@ -311,26 +311,30 @@ export async function createSessionTransport(options: PolicyOptions,
           }
           return response;
         } catch (error) {
-          await reportFailure(failureProvider, attemptInfo,
+          if (error instanceof WebSocketUnavailableError) {
+            if (!error.silent) await reportFailure(failureProvider, attemptInfo, "WEBSOCKET_UNAVAILABLE", error.message, incomingAccountId);
+          } else await reportFailure(failureProvider, attemptInfo,
             failureCode(error), error instanceof Error ? error.message : String(error), incomingAccountId);
           throw error;
         }
       };
-      const upstream = upstreams.get(upstreamPolicy === policy ? provider : upstreamPolicy.id!);
+      const upstreamId = upstreamPolicy === policy ? provider : upstreamPolicy.id!;
+      const upstream = upstreams.get(upstreamId);
       if (!upstream) return attempt(url, fetchInit);
       const report = upstreamPolicy === policy ? onUpstreamAttribution : undefined;
-      // `enableWebSocket` routes Responses inference over a per-provider
-      // WebSocket; key/URL rotation stays in `upstream.fetch`. Other routes
-      // (compaction, summaries, discovery, management) keep the HTTP stage.
-      const webSocket = upstreamPolicy === policy && upstreamWebSockets?.has(provider) ? upstreamWebSockets.get(provider) : undefined;
+      // With `enableWebSocket`, every Responses `POST …/responses` of that
+      // upstream (inference, native compaction, summaries) goes over its
+      // WebSocket inside the same key/URL fallback loop. Other routes
+      // (`/responses/compact`, conversations, retrieval, models) stay on HTTP,
+      // and a handshake failure sends the same attempt over HTTP.
+      const webSocket = upstreamWebSockets?.get(upstreamId);
       const wsAttempt = webSocket && protocolOf(upstreamPolicy) === "responses"
         && (fetchInit.method ?? "POST") === "POST" && new URL(String(url)).pathname.endsWith("/responses")
         ? async (target: string | URL, outgoing: RequestInit) => {
           try {
-            return await webSocket.fetch(target, outgoing, upstreamPolicy === policy ? affinity : undefined, report);
+            return await attempt(target, outgoing, (input, init) => webSocket.fetch(input as URL, init as UpstreamInit));
           } catch (error) {
-            await reportFailure(failureProvider, failureAttempt(failureProvider, outgoing.method ?? "POST", String(target), outgoing.headers, outgoing.body, incomingAccountId),
-              failureCode(error), error instanceof Error ? error.message : String(error), incomingAccountId);
+            if (!(error instanceof WebSocketUnavailableError)) throw error;
             return attempt(target, outgoing);
           }
         }

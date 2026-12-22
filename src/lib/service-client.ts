@@ -11,7 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { serviceDirectory, serviceVersion, unavailableMessage, type ProviderDescriptor, type ServiceClient } from "./service-contract.ts";
 import { ensurePrivateDirectory } from "./private-files.ts";
 import { SessionLocks } from "./session-store.ts";
-import { acceptKey, closeFrame, decodeFrames, encodeFrame, pongFrame, type WebSocketLike } from "./websocket-frames.ts";
+import { acceptKey, closeFrame, createFrameDecoder, encodeFrame, pongFrame, type WebSocketLike } from "./websocket-frames.ts";
 
 interface Connection { port: number; token: string }
 const pending = new Map<string, Promise<ServiceClient>>();
@@ -223,19 +223,18 @@ async function connectExisting(config: Connection, signal: AbortSignal): Promise
         // mismatched accept key; `settled` keeps late errors from rejecting.
         const listeners = new Map<string, Set<(event: unknown) => void>>();
         const emit = (type: string, event: unknown) => { for (const listener of [...(listeners.get(type) ?? [])]) listener(event); };
-        let rest: Uint8Array = head.length ? new Uint8Array(head) : new Uint8Array(0);
-        socket.on("data", (chunk: Buffer) => {
-          const combined = Buffer.concat([rest, chunk]);
-          const { frames, rest: remaining } = decodeFrames(combined);
-          rest = remaining;
-          for (const frame of frames) {
+        const decoder = createFrameDecoder();
+        const receive = (chunk: Uint8Array) => {
+          for (const frame of decoder.push(chunk)) {
             if (frame.opcode === 0x1) emit("message", { data: frame.text });
             else if (frame.opcode === 0x8) {
               if (!socket.destroyed && !socket.writableEnded) socket.end(Buffer.from(closeFrame(1000, "", true)));
               emit("close", { code: 1000 });
-            } else if (frame.opcode === 0x9 && !socket.destroyed && !socket.writableEnded) socket.write(Buffer.from(pongFrame()));
+            } else if (frame.opcode === 0x9 && !socket.destroyed && !socket.writableEnded) socket.write(Buffer.from(pongFrame(frame.payload, true)));
           }
-        });
+        };
+        socket.on("data", receive);
+        if (head.length) queueMicrotask(() => receive(head));
         socket.on("error", (error) => emit("error", { error }));
         socket.once("close", () => emit("close", { code: 1000 }));
         resolve({
