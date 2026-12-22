@@ -74,7 +74,7 @@ function upgradeClient(port: number, path: string, headers: Record<string, strin
 
 interface MockUpstream { port: number; server: Server; handshakes: { url?: string; authorization?: string }[]; frames: Record<string, unknown>[]; httpRequests: string[] }
 
-async function mockUpstream(t: test.TestContext, options: { respond?: (frame: Record<string, unknown>, socket: MockSocket) => void; reject?: (key: string) => number | undefined } = {}): Promise<MockUpstream> {
+async function mockUpstream(t: test.TestContext, options: { respond?: (frame: Record<string, unknown>, socket: MockSocket) => void; reject?: (key: string) => number | undefined; redirect?: number } = {}): Promise<MockUpstream> {
   const handshakes: MockUpstream["handshakes"] = [], frames: Record<string, unknown>[] = [], httpRequests: string[] = [];
   const upgraded = new Set<import("node:stream").Duplex>();
   const server = createServer(async (req, res) => {
@@ -96,7 +96,11 @@ async function mockUpstream(t: test.TestContext, options: { respond?: (frame: Re
     upgraded.add(socket);
     socket.once("close", () => upgraded.delete(socket));
     handshakes.push({ url: req.url, authorization: req.headers.authorization });
-    const key = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
+    if (options.redirect && req.url === "/v1/responses") {
+      socket.end(`HTTP/1.1 ${options.redirect} Redirect\r\nLocation: /v1/ws-responses\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+      return;
+    }
+    const key = (req.headers.authorization ?? "").replace(/^Bearer\\s+/i, "");
     const rejection = options.reject?.(key);
     if (rejection) {
       socket.end(`HTTP/1.1 ${rejection} Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
@@ -192,13 +196,32 @@ test("enableWebSocket 缺省或 false 时仍走 HTTP POST 且不发起 WebSocket
   }
 });
 
-test("WebSocket 握手 503 时按回退策略轮换 key 并成功", async (t) => {
+test("WebSocket 301/302 重定向后连接并发送请求", async (t) => {
+  for (const redirect of [301, 302]) {
+    const upstream = await mockUpstream(t, { redirect });
+    const stateDir = await mkdtemp(join(tmpdir(), "ws-redirect-"));
+    t.after(() => rm(stateDir, { recursive: true, force: true }));
+    const runtime = prepareRuntime({ providers: { a: {
+      baseURL: `http://127.0.0.1:${upstream.port}/v1`, key: "good", models: ["m"],
+      enableWebSocket: true, protocol: "responses", stateDir,
+    } } });
+    t.after(() => runtime.retire());
+    const response = await runtime.forward("a", "key-1", new Request("http://127.0.0.1/internal/providers/a/accounts/key-1/v1/responses", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "m", stream: true, input: "hi" }),
+    }));
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /"type":"response\.completed"/);
+    assert.deepEqual(upstream.handshakes.map((item) => item.url), ["/v1/responses", "/v1/ws-responses"]);
+  }
+});
+
+test("WebSocket 握手失败后回退 HTTP", async (t) => {
   const upstream = await mockUpstream(t, { reject: (key) => key === "bad" ? 503 : undefined });
-  const stateDir = await mkdtemp(join(tmpdir(), "ws-rotate-"));
+  const stateDir = await mkdtemp(join(tmpdir(), "ws-http-fallback-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const runtime = prepareRuntime({ providers: { a: {
-    baseURL: `http://127.0.0.1:${upstream.port}/v1`, key: { id: "pool", keys: ["bad", "good"] },
-    retry: { initialDelayMs: 0, pool: { switchKeyRetries: 1 } },
+    baseURL: `http://127.0.0.1:${upstream.port}/v1`, key: { id: "pool", keys: ["bad"] },
     models: ["m"], enableWebSocket: true, protocol: "responses", stateDir,
   } } });
   t.after(() => runtime.retire());
@@ -209,10 +232,10 @@ test("WebSocket 握手 503 时按回退策略轮换 key 并成功", async (t) =>
   assert.equal(response.status, 200);
   const text = await response.text();
   assert.match(text, /"type":"response\.completed"/);
-  assert.deepEqual(upstream.handshakes.map((item) => item.authorization), ["Bearer bad", "Bearer good"]);
+  assert.deepEqual(upstream.handshakes.map((item) => item.authorization), ["Bearer bad"]);
 });
 
-test("WebSocket 握手 401 不原地重试并返回 502", async (t) => {
+test("WebSocket 握手 401 后回退 HTTP", async (t) => {
   const upstream = await mockUpstream(t, { reject: () => 401 });
   const stateDir = await mkdtemp(join(tmpdir(), "ws-401-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
@@ -225,8 +248,8 @@ test("WebSocket 握手 401 不原地重试并返回 502", async (t) => {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: "m", stream: true, input: "hi" }),
   }));
-  assert.equal(response.status, 502);
-  await response.text();
+  assert.equal(response.status, 200, "failed WebSocket handshake falls back to HTTP");
+  assert.match(await response.text(), /"type":"response.completed"/);
   assert.deepEqual(upstream.handshakes.map((item) => item.authorization), ["Bearer bad"]);
 });
 

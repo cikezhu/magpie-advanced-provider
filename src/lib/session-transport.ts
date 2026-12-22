@@ -331,7 +331,7 @@ export async function createSessionTransport(options: PolicyOptions,
           } catch (error) {
             await reportFailure(failureProvider, failureAttempt(failureProvider, outgoing.method ?? "POST", String(target), outgoing.headers, outgoing.body, incomingAccountId),
               failureCode(error), error instanceof Error ? error.message : String(error), incomingAccountId);
-            throw error;
+            return attempt(target, outgoing);
           }
         }
         : undefined;

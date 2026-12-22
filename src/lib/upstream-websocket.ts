@@ -45,9 +45,9 @@ function eventType(event: unknown): string | undefined {
 
 // RFC 6455 client over node:http/node:https. The handshake request carries the
 // account credential and custom headers; server frames arrive unmasked.
-function openRawSocket(url: string, headers: Headers, signal?: AbortSignal): Promise<WebSocketLike> {
+function openRawSocket(url: string, headers: Headers, signal?: AbortSignal, redirects = 0): Promise<WebSocketLike> {
   const target = new URL(url);
-  const secure = target.protocol === "wss:";
+  const secure = target.protocol === "https:" || target.protocol === "wss:";
   const key = randomBytes(16).toString("base64");
   const requestHeaders: Record<string, string> = {};
   for (const [name, value] of headers) requestHeaders[name] = value;
@@ -103,6 +103,25 @@ function openRawSocket(url: string, headers: Headers, signal?: AbortSignal): Pro
     });
     request.once("response", (response) => {
       const status = response.statusCode ?? 0;
+      const location = response.headers.location;
+      if ((status === 301 || status === 302) && location) {
+        response.resume();
+        response.socket?.destroy();
+        if (redirects >= 10) {
+          fail(new Error("too many WebSocket redirects"));
+          return;
+        }
+        const redirected = new URL(location, target);
+        if (!["http:", "https:", "ws:", "wss:"].includes(redirected.protocol)) {
+          fail(new Error(`unsupported WebSocket redirect protocol ${redirected.protocol}`));
+          return;
+        }
+        const nextHeaders = new Headers(headers);
+        if (redirected.host !== target.host || redirected.protocol !== target.protocol) nextHeaders.delete("authorization");
+        settled = true;
+        openRawSocket(redirected.toString(), nextHeaders, signal, redirects + 1).then(resolve, reject);
+        return;
+      }
       // Non-101 responses (401/503/...) are not upgrades; drop the connection
       // so its socket cannot stay alive as a keep-alive handle.
       response.resume();
