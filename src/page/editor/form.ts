@@ -2,7 +2,7 @@
 import { defineComponent, ref, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import { buildSections, type Section, type SectionField } from "./sections.ts";
-import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, setCardOpen, type Selection } from "./runtime.ts";
+import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, cardOpen, setCardOpen, type Selection } from "./runtime.ts";
 import { FieldFrame, ListEditor, KvList, CronEditor, resetField } from "./fields.ts";
 import { CredentialBinding, BalanceBinding, KeyConfigField, CheckinAction } from "./accounts.ts";
 import { ModelsField } from "./models.ts";
@@ -156,10 +156,9 @@ export default defineComponent({
         const key = f.path.join(".");
         return e.field === key || e.field.startsWith(`${key}.`);
       }));
+      const firstErrorTitle = sections.find((section) => sectionHasError(section))?.title;
       function sectionOpen(section: Section): boolean {
-        if (sectionHasError(section)) return true;
-        if (section.fields.some((f) => L.getPath(layer, f.path) !== undefined)) return true;
-        return state.activeSection.get(scope) === section.title;
+        return cardOpen(scope, section.title) || (!state.activeSection.has(scope) && firstErrorTitle === section.title);
       }
       function jump(index: number) {
         const section = sections[index];
@@ -223,12 +222,16 @@ export default defineComponent({
         "旧 Magpie 配置和凭据需自行清理。",
       ].filter(Boolean);
 
+      const identityTitle = kind === "provider" ? "标识" : "名称";
       return h("div", null,
         h(PageHead, { title, intro, actions }),
-        identityField ? h("details", { class: "card collapsible", open: true },
+        identityField ? h("details", {
+          class: "card collapsible", open: cardOpen(scope, identityTitle),
+          onToggle: (e: Event) => setCardOpen(scope, identityTitle, (e.target as HTMLDetailsElement).open),
+        },
           h("summary", {},
             h("span", { class: "section-chevron", "aria-hidden": "true" }, h(Icon, { name: "chevron-right", size: 15 })),
-            h("div", { class: "card-title-block" }, h("h3", {}, kind === "provider" ? "标识" : "名称"))),
+            h("div", { class: "card-title-block" }, h("h3", {}, identityTitle))),
           h("div", { class: "card-body" }, h("div", { class: "grid" }, identityField))) : null,
         h("div", { class: "stack config-notices" },
           notices.map((text) => h("p", { class: "notice muted" }, text))),

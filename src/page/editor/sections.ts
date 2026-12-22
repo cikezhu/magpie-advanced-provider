@@ -25,7 +25,6 @@ export interface Section {
   title: string;
   desc?: string;
   note?: string;
-  collapsed?: boolean;
   fields: SectionField[];
 }
 
@@ -50,7 +49,7 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       bool(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
       { type: "int", path: ["timeoutMs"], label: "静默超时（ms）", min: 0, def: 120000, hint: "两个事件之间的最长等待，0 为不限。" },
     ] },
-    { title: "重试", desc: "上游瞬时失败时按指数退避重试；网络异常、408、429 和 5xx 触发，2xx 后不重试。", collapsed: true, fields: [
+    { title: "重试", desc: "上游瞬时失败时按指数退避重试；网络异常、408、429 和 5xx 触发，2xx 后不重试。", fields: [
       { type: "int", path: ["retry", "maxRetries"], label: "单账号重试次数", min: 0, max: 20, def: 0, hint: "单个账号（非账号池）额外重试次数；0 关闭。" },
       { type: "int", path: ["retry", "pool", "sameKeyRetries"], label: "池内原地重试次数", min: 0, max: 20, def: 0, hint: "账号池每个 key 先按此次数原地退避重试，再换 key。" },
       { type: "int", path: ["retry", "pool", "switchKeyRetries"], label: "池内换 key 次数", min: 0, max: 20, hint: "换到不同 key 的次数上限；留空沿用现有尝试全部 key。" },
@@ -79,7 +78,7 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       { type: "int", path: ["maxRequests"], label: "session ID 轮换（请求数）", min: 0, max: 100000, def: 0, hint: "每成功推理这么多次后更换 session ID。" },
       { type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, hint: "提示模型节约上下文，仅在 maxMessages > 0 时注入。" },
     ] },
-    { title: "摘要", desc: "摘要阶段的服务、模型与限额。", collapsed: true, fields: [
+    { title: "摘要", desc: "摘要阶段的服务、模型与限额。", fields: [
       bool(["summary", "enabled"], "启用摘要", "关闭后跳过摘要阶段。", { def: true }),
       { type: "providerRef", path: ["summary", "provider"], label: "摘要服务", hint: "默认使用当前供应商，也可选其他已启用的供应商。" },
       { type: "text", path: ["summary", "model"], label: "摘要模型", hint: "别名或实际 ID；所选供应商未配置 models 时必填。" },
@@ -88,17 +87,17 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       { type: "int", path: ["summary", "maxInputChars"], label: "摘要输入字符上限", min: 0, def: 200000, hint: "0 为不限。" },
       { type: "textarea", path: ["summary", "prompt"], label: "摘要提示词", wide: true, rows: 4, hint: "替换默认摘要提示词；留空使用默认值。" },
     ] },
-    { title: "Responses 原生压缩", desc: "仅 responses 协议使用。", collapsed: true, note: protocol !== undefined && protocol !== "responses" ? "仅 responses 协议生效。" : "", fields: [
+    { title: "Responses 原生压缩", desc: "仅 responses 协议使用。", note: protocol !== undefined && protocol !== "responses" ? "仅 responses 协议生效。" : "", fields: [
       bool(["responses", "enabled"], "启用原生压缩", "关闭后跳过原生压缩，直接进入摘要。", { def: true }),
       { type: "int", path: ["responses", "timeoutMs"], label: "单次尝试超时（ms）", min: 0, def: 25000, hint: "0 为不限。" },
       { type: "int", path: ["responses", "maxInputChars"], label: "历史前缀字符上限", min: 0, def: 2000000, hint: "0 为不限。" },
     ] },
-    { title: "搜索与传输", desc: "联网搜索能力与 Responses WebSocket 传输。", collapsed: true, fields: [
+    { title: "搜索与传输", desc: "联网搜索能力与 Responses WebSocket 传输。", fields: [
       bool(["enableSearch"], "通用搜索", "向 Magpie 注册搜索能力，支持 responses 和 anthropic。", { def: false, disabled: protocol === "chat" }),
       bool(["enableAlphaSearch"], "Alpha 搜索", "仅 responses；宿主可能不转发，详见 README。", { def: false, disabled: notResponses }),
       bool(["enableWebSocket"], "WebSocket 传输", "仅 responses；上游推理改用 Responses WebSocket（文本帧 response.create），失败按回退策略重试。", { def: false, disabled: notResponses }),
     ] },
-    { title: "诊断与存储", desc: "诊断日志与对话状态目录。", collapsed: true, fields: [
+    { title: "诊断与存储", desc: "诊断日志与对话状态目录。", fields: [
       bool(["diagnostics"], "诊断日志", "将请求结构和压缩结果写入独立服务日志，不记录正文或凭据。显式启动时查看服务终端输出；自动启动不写入 Magpie 日志，排查时请手动运行 npm run service。", { def: false }),
       { type: "text", path: ["stateDir"], label: "状态目录", wide: true, hint: "存放对话状态，每个供应商需使用独立目录；同一供应商的后续账号自动使用子目录。留空使用默认位置。" },
     ] },

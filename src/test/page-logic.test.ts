@@ -9,6 +9,7 @@ import { providerAccounts, type ModelConfig } from "../lib/provider-config.ts";
 import { presets } from "../lib/checkin/registry.ts";
 import { runInNewContext } from "node:vm";
 import { loadPage as pageDom } from "./page-dom.ts";
+import { dispatchSync } from "./page-shim.ts";
 import { decryptTransfer, encryptTransfer } from "../page/editor/transfer-crypto.ts";
 import "../page/checkin-cron.ts";
 import "../../page/telegram-config.js";
@@ -495,6 +496,33 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
   assert.equal(page.field("压缩目标比例").children.find((el) => el.tag === "input").attrs.placeholder, "继承：0.7", "供应商同时继承全局未被模板覆盖的字段");
 });
 
+
+test("设置卡片默认收起且同一表单只展开一张", async () => {
+  const page = await loadPage(wrap({ ...base, protocol: "responses" }));
+  const cards = () => page.all().filter((el) => el.tag === "details" && el.className === "card collapsible");
+  const card = (title: string) => cards().find((el) => el.el.querySelector("summary h3")?.textContent === title)!;
+
+  assert.ok(cards().length >= 8);
+  assert.ok(cards().every((el) => !el.open), "有配置值的卡片也应默认收起");
+  const open = async (title: string) => {
+    const details = card(title).el as HTMLDetailsElement;
+    details.open = true;
+    dispatchSync(details, "toggle");
+    await page.settle();
+  };
+
+  await open("标识");
+  assert.equal(card("标识").open, true);
+  assert.ok(cards().filter((el) => el.open).every((el) => el === card("标识")));
+
+  await open("基本");
+  assert.equal(card("基本").open, true);
+  assert.ok(cards().filter((el) => el.open).every((el) => el === card("基本")), "展开新卡片应收起旧卡片");
+
+  await open("连接");
+  assert.equal(card("连接").open, true);
+  assert.ok(cards().filter((el) => el.open).every((el) => el === card("连接")));
+});
 test("WebSocket 传输开关仅对 responses 供应商可用，保存后不再提示已停用", async () => {
   const page = await loadPage(wrap({ ...base, enableWebSocket: true }));
   assert.equal(page.all(page.field("WebSocket 传输")!).find((el) => el.tag === "select")!.children.find((option) => option.selected)!.textContent, "开启");
