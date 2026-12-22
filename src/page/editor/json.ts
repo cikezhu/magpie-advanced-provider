@@ -1,9 +1,10 @@
-// JSON 源码编辑器与签到代码编辑器（词法高亮；所有源码先转义，不解析 HTML 或执行 JS）。
+// 签到代码编辑器；配置导入/导出页面。
 import { defineComponent, ref, type PropType } from "vue";
 import { h } from "./vnode.ts";
-import { state, hooks, showStatus, touch } from "./runtime.ts";
+import { chrome, state, showStatus, refreshMain, dirtyNow, exportJson } from "./runtime.ts";
 import { PageHead } from "./components/page-shell.ts";
 import { Button } from "./components/ui/button.ts";
+import { encryptTransfer, decryptTransfer } from "./transfer-crypto.ts";
 
 const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
 export function escapeHtml(text: string): string {
@@ -66,64 +67,51 @@ export const CodeEditor = defineComponent({
 });
 
 export default defineComponent({
-  name: "JsonSourcePage",
-  emits: ["ready"],
-  setup(_props, { emit }) {
-    const area = ref<HTMLTextAreaElement | null>(null);
-    const pre = ref<HTMLElement | null>(null);
-
-    function paint(): void {
-      if (pre.value && area.value) {
-        pre.value.innerHTML = highlight(area.value.value);
-        scrollSync(pre.value, area.value);
-      }
-    }
-    function onInput(event: Event): void {
-      state.jsonText = (event.target as HTMLTextAreaElement).value;
-      paint();
+  name: "TransferPage",
+  setup() {
+    const input = ref<HTMLInputElement | null>(null);
+    const passwordInput = ref<HTMLInputElement | null>(null);
+    const password = ref("");
+    const currentPassword = () => document.querySelector<HTMLInputElement>('input[aria-label="AES-256 密码（可选）"]')?.value ?? password.value;
+    async function importFile(event: Event) {
+      const control = event.target as HTMLInputElement;
+      const file = control.files?.[0];
+      if (!file) return;
       try {
-        const parsed = JSON.parse(state.jsonText);
+        if (file.size > 16 * 1024 * 1024) throw new Error("文件超过 16 MiB 限制");
+        const parsed: unknown = JSON.parse(await decryptTransfer(await file.text(), currentPassword()));
         if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("最外层必须是 JSON 对象");
-        state.options = parsed;
-        showStatus("");
+        state.options = parsed as PageObject;
+        refreshMain();
+        showStatus("配置已载入为未保存草稿。", "ok");
       } catch (error) {
-        showStatus(`JSON 格式错误：${(error as Error).message}`, "error");
-      }
-      touch();
+        showStatus(`导入失败：${(error as Error).message}`, "error");
+      } finally { control.value = ""; }
     }
-    function apply(): boolean {
+    async function download() {
       try {
-        const parsed = JSON.parse(state.jsonText);
-        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("最外层必须是 JSON 对象");
-        state.options = parsed;
-        showStatus("");
-        return true;
-      } catch (error) {
-        showStatus(`JSON 格式错误：${(error as Error).message}`, "error");
-        return false;
-      }
+        const result = await exportJson();
+        const plain = JSON.stringify(result.options, null, 2) + "\n";
+        const encryptionPassword = currentPassword();
+        const text = encryptionPassword ? await encryptTransfer(plain, encryptionPassword) : plain;
+        const blob = new Blob([text], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url; anchor.download = "magpie-autocompact-options.json"; anchor.click();
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+        showStatus(result.warnings.length ? result.warnings.join("；") : "JSON 配置已导出。", result.warnings.length ? "error" : "ok");
+      } catch (error) { showStatus(`导出失败：${(error as Error).message}`, "error"); }
     }
-    emit("ready", { apply });
-    hooks.applyJson = apply;
-
-    return () => {
-      const text = state.jsonText;
-      return h("div", null,
-        h(PageHead, {
-          title: "JSON 源码",
-          intro: "直接编辑完整配置，仅支持严格 JSON（不含注释）。",
-          actions: [h(Button, { variant: "outline", size: "sm", onClick: () => {
-            if (apply()) { state.jsonText = JSON.stringify(state.options, null, 2); showStatus("已载入表单。"); touch(); }
-          } }, "应用")],
-        }),
-        h("div", { class: "card json-card" },
-          h("div", { class: "card-body json-card-body" },
-            h("div", { class: "json-editor" },
-              h("pre", { class: "json-hl mono", "aria-hidden": "true", ref: pre, innerHTML: highlight(text) }),
-              h("textarea", {
-                id: "json", class: "mono json-input", spellcheck: "false", wrap: "off", "aria-label": "JSON 源码", value: text, ref: area,
-                onInput, onScroll: () => scrollSync(pre.value, area.value),
-              })))));
-    };
+    return () => h("div", null,
+      h(PageHead, {           title: "导入/导出", intro: "导入会暂存完整严格 JSON 配置，需通过保存提交；导出使用最近一次已保存配置。Telegram 账号 API 凭据会随配置传输。" }),
+      h("section", { class: "card" }, h("div", { class: "card-body stack" },
+        h("h3", {}, "导入配置"), h("p", { class: "hint" }, "选择 JSON 文件并载入为当前未保存草稿。"),
+        h("input", { ref: input, type: "file", accept: ".json,application/json", "aria-label": "导入 JSON 配置文件", onChange: importFile }),
+        h("label", { class: "field" }, h("span", { class: "field-label" }, "AES-256 密码（可选）"),
+          h("input", { ref: passwordInput, type: "password", value: password.value, autocomplete: "new-password", "aria-label": "AES-256 密码（可选）",
+            onInput: (event: Event) => { password.value = (event.target as HTMLInputElement).value; } })))),
+      h("section", { class: "card" }, h("div", { class: "card-body stack" },
+        h("h3", {}, "导出配置"), h("p", { class: "hint" }, "导出最近保存的配置；存在未保存修改时不可导出。填写 AES-256 密码后，导出的 JSON 会加密。"),
+        h(Button, { variant: "outline", disabled: chrome.saving || !chrome.revision || dirtyNow(), onClick: download }, "导出 JSON"))));
   },
 });

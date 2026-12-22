@@ -45,7 +45,7 @@ export interface Shim {
   readonly dataset: Record<string, string>;
   readonly parentElement: Shim | undefined;
   fire(name: string, value?: string): unknown;
-  files?: { name: string; text(): Promise<string> }[];
+  files?: { name: string; size: number; text(): Promise<string> }[];
   focus(): void;
 }
 

@@ -27,6 +27,9 @@ interface Runtime {
   loadResponse?: Response;
   beforeSave?: () => Promise<void> | void;
   registrationChanged?: boolean;
+  exportOptions?: TestOptions;
+  exportWarnings?: string[];
+  exportFailure?: boolean;
   overviewPage?: boolean;
   fetch?: (url: string, init: RequestInit) => Promise<Response | undefined> | Response | undefined;
   AutocompactHost?: { reload(): Promise<boolean> };
@@ -60,6 +63,7 @@ export interface PageHandle {
   field(label: string): Shim | undefined;
   nav(name: string): Shim;
   json(): any;
+  importFile(text: string, size?: number): Promise<void>;
   requests: { action: string; body: PageObject }[];
   saved(): any;
   makeNextSaveStale(): void;
@@ -150,6 +154,11 @@ export async function loadPage(options: TestOptions, runtime: Runtime = {}): Pro
         assert.deepEqual(body, {});
         return runtime.loadResponse ?? Response.json({ options: JSON.parse(JSON.stringify(options)), revision });
       }
+      if (action === "export") {
+        assert.deepEqual(body, {});
+        if (runtime.exportFailure) return Response.json({ error: "配置导出失败" }, { status: 500 });
+        return Response.json({ options: JSON.parse(JSON.stringify(runtime.exportOptions ?? saved ?? options)), revision, warnings: runtime.exportWarnings ?? [] });
+      }
       assert.equal(action, "set");
       assert.deepEqual(Object.keys(body).sort(), ["options", "revision"]);
       if (runtime.beforeSave) await runtime.beforeSave();
@@ -237,10 +246,12 @@ export async function loadPage(options: TestOptions, runtime: Runtime = {}): Pro
     assert.ok(found, `未找到导航 ${name}`);
     return found;
   };
-  const json = (): any => {
-    nav("JSON 源码").fire("click");
-    const area = document.querySelector("#json") as HTMLTextAreaElement;
-    return JSON.parse(area.value);
+  const json = (): any => JSON.parse(JSON.stringify(saved ?? options));
+  const importFile = async (text: string, size = new TextEncoder().encode(text).length) => {
+    nav("导入/导出").fire("click");
+    const control = byLabel("导入 JSON 配置文件")!;
+    control.files = [{ name: "fixture.json", text: async () => text, size }];
+    await control.fire("change");
   };
   if (!runtime.overviewPage && Object.keys((options.providers ?? {}) as object).length) {
     const [id, provider] = Object.entries(options.providers as Record<string, PageObject>)[0];
@@ -249,7 +260,7 @@ export async function loadPage(options: TestOptions, runtime: Runtime = {}): Pro
     await settle(20);
   }
   return {
-    window, document, roots, all, byLabel, field, nav, json, requests,
+    window, document, roots, all, byLabel, field, nav, json, importFile, requests,
     saved: () => saved, makeNextSaveStale() { staleNextSave = true; },
     visibility(hidden: boolean) { Object.defineProperty(document, "hidden", { value: hidden, configurable: true }); dispatchSync(document, "visibilitychange"); },
     settle,

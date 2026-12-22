@@ -3,7 +3,7 @@
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import {
-  chrome, state, hooks, select, dirtyNow, refreshMain, save, revert, migrateAndSave, restartService,
+  chrome, state, select, dirtyNow, refreshMain, save, revert, migrateAndSave, restartService,
   initialize, addTemplate, addProvider, duplicateProvider, removeEntry, renameEntry, sidebarTemplates, sidebarProviders, navCount,
   type Selection,
 } from "./runtime.ts";
@@ -11,7 +11,7 @@ import Overview from "./overview.ts";
 import Failures from "./failures.ts";
 import Routes from "./routes.ts";
 import Telegram from "./telegram.ts";
-import JsonSource from "./json.ts";
+import Transfer from "./json.ts";
 import FormView from "./form.ts";
 import Icon, { type IconName } from "./icons.ts";
 import { cn } from "./lib/utils.ts";
@@ -39,8 +39,6 @@ export default defineComponent({
     const ready = ref(false);
     const initError = ref("");
     const navOpen = ref(false);
-    const jsonApi = ref<{ apply(): boolean } | null>(null);
-    hooks.applyJson = () => jsonApi.value?.apply() ?? true;
 
     onMounted(async () => {
       const loaded = await initialize();
@@ -151,7 +149,7 @@ export default defineComponent({
           { dot: isObj(cfg) && cfg.enabled !== false, off: isObj(cfg) && cfg.enabled === false, tag: isObj(cfg) && typeof cfg.protocol === "string" ? cfg.protocol : undefined })),
         providers.value.length ? null : h("p", { class: "nav-empty" }, "暂无供应商，点击 ＋ 新建"),
         h("div", { class: "nav-head" }, h("span", {}, "高级")),
-        navItem({ kind: "json" }, "JSON 源码", { icon: "braces" }));
+        navItem({ kind: "transfer" }, "导入/导出", { icon: "braces" }));
       let main: VNode;
       if (!chrome.revision) {
         main = h("div", { class: "init-failure" },
@@ -169,8 +167,8 @@ export default defineComponent({
         main = h(Routes);
       } else if (state.sel.kind === "telegram") {
         main = h(Telegram);
-      } else if (state.sel.kind === "json") {
-        main = h(JsonSource, { onReady: (api: { apply(): boolean }) => { jsonApi.value = api; } });
+      } else if (state.sel.kind === "transfer") {
+        main = h(Transfer);
       } else {
         main = h(FormView, {
           key: `${state.sel.kind}:${"name" in state.sel ? state.sel.name ?? "" : ""}:${chrome.renderVersion}`,

@@ -329,6 +329,27 @@ test("failures endpoint requires page authorization and exposes current-day upst
   assert.equal(failure.headers.get("cache-control"), "no-store");
 });
 
+test("config export accepts only authorized empty POST and leaves saved state unchanged", async t => {
+  const { base, config, headers } = await fixture(t);
+  const original = await (await config("get")).json();
+  const exportedResponse = await config("export");
+  assert.equal(exportedResponse.status, 200);
+  assert.equal(exportedResponse.headers.get("cache-control"), "no-store");
+  const exported = await exportedResponse.json();
+  assert.deepEqual(exported, { ...original, warnings: [] });
+  assert.equal((await config("export", { extra: true })).status, 400);
+  assert.equal((await config("export", {}, { "X-Page-Token": "expired" })).status, 403);
+  assert.equal((await config("export", {}, { Origin: "https://other.example" })).status, 403);
+  assert.equal((await config("export", {}, { "Content-Type": "text/plain" })).status, 415);
+  assert.equal((await fetch(`${base}api/config/export`, { headers })).status, 405);
+  const huge = request(`${base}api/config/export`, { method: "POST", headers: { ...headers, "Content-Length": String(BODY_LIMIT + 1) } });
+  huge.end();
+  const [tooLarge] = await once(huge, "response");
+  assert.equal(tooLarge.statusCode, 413);
+  tooLarge.resume();
+  assert.deepEqual(await (await config("get")).json(), original);
+});
+
 test("private config endpoints enforce page authorization, revision conflicts and saved Telegram bindings", async t => {
   const { base, api, config, headers } = await fixture(t);
   const initialResponse = await config("get");

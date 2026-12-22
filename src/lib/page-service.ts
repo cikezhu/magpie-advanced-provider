@@ -21,7 +21,7 @@ import { LoginError, TelegramLogins } from "./telegram/login.ts";
 import { hasCheckinCredential, providerAccounts } from "./provider-config.ts";
 
 const endpoints = /^\/api\/telegram\/(status|start|poll|password|cancel|forget)$/;
-const configEndpoints: Record<string, true> = { "/api/config/get": true, "/api/config/set": true };
+const configEndpoints: Record<string, true> = { "/api/config/get": true, "/api/config/set": true, "/api/config/export": true };
 const maxLoginBody = 16 * 1024;
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -66,7 +66,7 @@ async function loginRequest(req: IncomingMessage, res: ServerResponse, logins: T
   json(res, 200, await (action === "poll" ? logins.poll(flowId) : logins.cancel(flowId)));
 }
 
-async function configRequest(req: IncomingMessage, res: ServerResponse, state: ServiceState, action: "get" | "set") {
+async function configRequest(req: IncomingMessage, res: ServerResponse, state: ServiceState, action: "get" | "set" | "export") {
   if (req.method !== "POST") return fail(res, 405);
   const body = await readJson(req, res, BODY_LIMIT);
   if (!body) return;
@@ -74,6 +74,11 @@ async function configRequest(req: IncomingMessage, res: ServerResponse, state: S
     if (Object.keys(body).length !== 0) return fail(res, 400);
     const { options, revision } = state.current;
     return json(res, 200, { options, revision });
+  }
+  if (action === "export") {
+    if (Object.keys(body).length !== 0) return fail(res, 400);
+    try { return json(res, 200, await state.exportOptions()); }
+    catch { return fail(res, 500, "配置导出失败"); }
   }
   if (Object.keys(body).length !== 2 || !("options" in body) || typeof body.revision !== "string") return fail(res, 400);
   try {
@@ -258,7 +263,7 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
         }
         if (req.method !== "POST") return fail(res, 405);
         if (req.headers["x-page-token"] !== token) return fail(res, 403, "配置页已失效，请刷新页面");
-        if (isConfig) return await configRequest(req, res, state, path.endsWith("/get") ? "get" : "set");
+        if (isConfig) return await configRequest(req, res, state, path.endsWith("/get") ? "get" : path.endsWith("/export") ? "export" : "set");
         if (isCheckin) return await checkinRequest(req, res, state);
         if (isUsage) return await usageRequest(req, res, state);
         if (isOverview) {

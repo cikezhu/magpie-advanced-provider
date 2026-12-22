@@ -4,10 +4,23 @@ import { mkdtemp, readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createServiceState, readOptions } from "../lib/service-config.ts";
+import { exportProviderOptions } from "../lib/config-export.ts";
+import { configurations, type ProviderOptions } from "../lib/provider-runtime.ts";
+import { providerBaseURLs, providerStateDir } from "../lib/provider-config.ts";
+import { SessionStore, hash } from "../lib/session-store.ts";
 import { TelegramLogins } from "../lib/telegram/login.ts";
-import type { ProviderOptions } from "../lib/provider-runtime.ts";
 
 const registry = { apiId: 1, apiHash: "a".repeat(32), accounts: ["one"] };
+async function saveRotation(options: ProviderOptions, providerId: string, credential: string, refreshToken: string) {
+  const provider = configurations(options).find(({ id }) => id === providerId)!;
+  const baseURL = providerBaseURLs(provider)[0];
+  const stateDir = providerStateDir(provider);
+  const namespace = hash(JSON.stringify([providerId, baseURL, "xingchi"]));
+  const id = hash(JSON.stringify({ accessToken: "", refreshToken: credential.trim() }));
+  const store = new SessionStore(join(stateDir, "checkin"));
+  await store.start();
+  await store.put(namespace, "panel-auth", id, { accessToken: "private-access", refreshToken });
+}
 
 test("private state saves layered JSON, detects conflicts and reloads without pagePort", async t => {
   const parent = await mkdtemp(join(tmpdir(), "service-config-"));
@@ -43,6 +56,40 @@ test("private state saves layered JSON, detects conflicts and reloads without pa
   assert.notEqual(restart.current.revision, next.revision);
   await restart.close();
 });
+
+test("export uses saved panel-auth refresh records without exposing access tokens", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "config-export-"));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const credential = JSON.stringify({ access_token: "private-config-access", new_api_refresh: "seed-refresh" });
+  const stateDir = join(parent, "provider-state");
+  const options: ProviderOptions = { providers: { main: {
+    enabled: true, baseURL: "https://example.test/v1", models: ["m"], stateDir,
+    key: { key: "upstream-key", cred: credential }, checkin: { type: "preset", preset: "xingchi" },
+  } } };
+  await saveRotation(options, "main", credential, "rotated-refresh");
+  const exported = await exportProviderOptions(options);
+  assert.deepEqual(exported.warnings, []);
+  assert.deepEqual(exported.options.providers?.main.key, {
+    key: "upstream-key", cred: JSON.stringify({ access_token: "private-config-access", new_api_refresh: "rotated-refresh" }),
+  });
+  assert.doesNotMatch(JSON.stringify(exported), /private-access/);
+  assert.match(JSON.stringify(options), /seed-refresh/, "export leaves saved options unchanged");
+});
+
+test("export ignores missing and stale check-in identities", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "config-export-stale-"));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const options: ProviderOptions = { providers: { main: {
+    baseURL: "https://example.test/v1", models: ["m"], stateDir: join(parent, "state"),
+    key: { key: "upstream-key", cred: "seed" }, checkin: { type: "preset", preset: "xingchi" },
+  } } };
+  const empty = await exportProviderOptions(options);
+  assert.deepEqual(empty.options, options);
+  assert.deepEqual(empty.warnings, []);
+  await saveRotation(options, "main", "old-seed", "rotated");
+  assert.deepEqual((await exportProviderOptions(options)).options, options);
+});
+
 
 test("runtime saves preserve registration identity while ordered public registrations rotate it", async t => {
   const parent = await mkdtemp(join(tmpdir(), "service-registration-")), directory = join(parent, "private");

@@ -259,7 +259,7 @@ export default defineComponent({
           h("label", { class: "inline" }, "API ID", h(Input, { type: "number", min: 1, max: 2147483647, step: 1, value: r.apiId ?? "", "aria-label": "API ID",
             onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; set(["telegramAccounts", "apiId"], raw.trim() === "" ? undefined : Number(raw)); touch(); } })),
           h(SecretInput, { label: "API Hash", modelValue: r.apiHash ?? "", onInput: (value: string) => { set(["telegramAccounts", "apiHash"], value); touch(); } })),
-        h("p", { class: "hint" }, "从 my.telegram.org 获取应用凭据。JSON 源码含 API Hash，请勿分享。账号 ID 是自定义签到引用名，不是手机号。"),
+        h("p", { class: "hint" }, "从 my.telegram.org 获取应用凭据。导出文件含 API Hash，请勿分享。账号 ID 是自定义签到引用名，不是手机号。"),
         h("p", { class: "hint" }, "改名、移除账号或更换应用不会修改 cred 或删除原登录。请先清除本机登录；要撤销远程授权，请在 Telegram 的设备管理中操作。"),
         window.location?.protocol === "http:" ? h("p", { class: "hint warn" }, "当前连接未加密，请仅在可信网络中使用，建议启用 HTTPS。") : null,
         ...accounts.map((accountId, index) => {
@@ -304,7 +304,7 @@ export default defineComponent({
 
       const reset = () => { set(["telegramAccounts"], undefined); refreshMain(); touch(); };
       const body = invalid()
-        ? h("p", { class: "hint warn" }, "配置结构无效。请在 JSON 源码中修正，或重置后重新添加。")
+        ? h("p", { class: "hint warn" }, "配置结构无效。请导入修正后的配置文件，或重置后重新添加。")
         : api;
       return h("div", null,
         h(PageHead, { title: "Telegram 账号", intro: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。" }),

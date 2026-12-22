@@ -5,6 +5,7 @@ import { ensurePrivateDirectory, securePrivateFile } from "./private-files.ts";
 import { prepareRuntime, type ProviderOptions, type ProviderRuntime } from "./provider-runtime.ts";
 import { writePrivateFile, PrivateWriteError } from "./session-store.ts";
 import { serviceDirectory } from "./service-contract.ts";
+import { exportProviderOptions } from "./config-export.ts";
 import type { TelegramLogins } from "./telegram/login.ts";
 
 export { serviceDirectory };
@@ -55,6 +56,7 @@ export interface ServiceSnapshot {
 export interface ServiceState {
   readonly current: ServiceSnapshot;
   save(options: ProviderOptions, revision: string): Promise<{ options: ProviderOptions; revision: string; registrationChanged: boolean }>;
+  exportOptions(): Promise<{ options: ProviderOptions; revision: string; warnings: string[] }>;
   activate(): void;
   close(): Promise<void>;
 }
@@ -69,6 +71,11 @@ export async function createServiceState(directory: string, logins: TelegramLogi
   logins.configure(options.global?.telegramAccounts);
   return {
     get current() { return current; },
+    async exportOptions() {
+      const snapshot = { options: structuredClone(current.options), revision: current.revision };
+      const exported = await exportProviderOptions(snapshot.options);
+      return { ...exported, revision: snapshot.revision };
+    },
     activate() { activated = true; current.runtime.activate(); },
     save(input, revision) {
       const operation = pending.then(async () => {

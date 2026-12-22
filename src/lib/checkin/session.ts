@@ -5,6 +5,33 @@ import type { CheckinContext, CheckinSession, CheckinTokens, PanelCheckin } from
 
 // Separate from inference auth and conversation records. Configured seed changes
 // select a new record; rotated tokens never overwrite the user's configuration.
+export interface CheckinSessionIdentity {
+  config: ProviderConfig;
+  providerId: string;
+  baseURL: string;
+  preset: string;
+  credential: string;
+}
+
+export async function readCheckinSession({ config, providerId, baseURL, preset, credential }: CheckinSessionIdentity): Promise<CheckinTokens | null> {
+  const initial = { accessToken: "", refreshToken: credential.trim() };
+  if (!initial.refreshToken) return null;
+  const directory = join(providerStateDir(config, providerId), "checkin");
+  const store = new SessionStore(directory);
+  const namespace = hash(JSON.stringify([providerId, baseURL, preset]));
+  const id = hash(JSON.stringify(initial));
+  const saved = await store.get<unknown>(namespace, "panel-auth", id);
+  if (saved === null) return null;
+  if (!saved || typeof saved !== "object" || typeof (saved as CheckinTokens).accessToken !== "string"
+    || !(saved as CheckinTokens).accessToken.trim() || typeof (saved as CheckinTokens).refreshToken !== "string"
+    || !(saved as CheckinTokens).refreshToken.trim()
+    || ((saved as CheckinTokens).accessExpiresAt !== undefined && !Number.isFinite((saved as CheckinTokens).accessExpiresAt))) {
+    throw new Error("Invalid checkin session");
+  }
+  const { accessToken, refreshToken, accessExpiresAt } = saved as CheckinTokens;
+  return { accessToken, refreshToken, ...(accessExpiresAt === undefined ? {} : { accessExpiresAt }) };
+}
+
 export async function withCheckinSession(config: ProviderConfig, ctx: CheckinContext, secrets: string[], fn: PanelCheckin) {
   const initial = { accessToken: "", refreshToken: ctx.credential.trim() };
   if (!initial.refreshToken) return fn(ctx, initial);

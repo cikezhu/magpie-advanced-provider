@@ -133,7 +133,7 @@ export default defineComponent({
 
     return () => {
       const sel = props.selection;
-      if (sel.kind === "overview" || sel.kind === "failures" || sel.kind === "routes" || sel.kind === "telegram" || sel.kind === "json") return null;
+      if (sel.kind === "overview" || sel.kind === "failures" || sel.kind === "routes" || sel.kind === "telegram" || sel.kind === "transfer") return null;
       const layer = layerOf(sel);
       if (!layer) return h("p", { class: "hint" }, "未找到配置项。");
       const kind = sel.kind;
@@ -219,7 +219,7 @@ export default defineComponent({
 
       const notices = [
         Object.hasOwn(state.options, "pagePort") ? globalThis.AutocompactEditor?.portWarning ?? "" : "",
-        !Object.keys(isObj(state.options.providers) ? state.options.providers : {}).length ? "可在 JSON 源码中粘贴原配置并保存。" : "",
+        !Object.keys(isObj(state.options.providers) ? state.options.providers : {}).length ? "可在导入/导出页载入配置文件并保存。" : "",
         "旧 Magpie 配置和凭据需自行清理。",
       ].filter(Boolean);
 

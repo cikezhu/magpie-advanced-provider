@@ -60,6 +60,19 @@ export async function pageFetch(path: string, body: unknown, options: { keepaliv
   return send();
 }
 
+export async function exportJson(): Promise<{ options: PageObject; warnings: string[] }> {
+  if (!pageToken) await refreshPageToken();
+  if (!pageToken) throw new Error(reopenPage);
+  let response: Response;
+  let reply: unknown;
+  try { response = await pageFetch("api/config/export", {}); reply = await response.json(); }
+  catch { throw new Error(connectionError); }
+  if (!response.ok) throw new Error(isObj(reply) && typeof reply.error === "string" ? reply.error : connectionError);
+  if (!isObj(reply) || !isObj(reply.options) || !Array.isArray(reply.warnings)
+    || reply.warnings.some((warning) => typeof warning !== "string")) throw new Error(connectionError);
+  return { options: reply.options, warnings: reply.warnings };
+}
+
 export async function configRequest(
   action: "get" | "set", body: PageObject,
 ): Promise<{ options: PageObject; revision: string; registrationChanged: boolean }> {
@@ -86,7 +99,7 @@ export type Selection =
   | { kind: "global" }
   | { kind: "routes" }
   | { kind: "telegram" }
-  | { kind: "json" }
+  | { kind: "transfer" }
   | { kind: "template"; name: string }
   | { kind: "provider"; name: string };
 export type FormSelection = { kind: "global" } | { kind: "template"; name: string } | { kind: "provider"; name: string };
@@ -99,7 +112,6 @@ export interface PageState {
   saved: string;
   sel: Selection;
   errors: ValidationError[];
-  jsonText: string;
   open: Map<string, boolean>;
   /** 每个 scope 下当前展开的单个卡片标题（手风琴：同一 scope 同时最多一张展开）。 */
   activeSection: Map<string, string>;
@@ -110,7 +122,6 @@ export const state: PageState = reactive({
   saved: "",
   sel: { kind: "overview" } as Selection,
   errors: [] as ValidationError[],
-  jsonText: "",
   open: new Map<string, boolean>(),
   activeSection: new Map<string, string>(),
 });
@@ -146,7 +157,7 @@ export function isObj(value: unknown): value is PageObject {
 }
 
 export function scopeOf(sel: Selection): Scope {
-  if (sel.kind === "global" || sel.kind === "routes" || sel.kind === "telegram" || sel.kind === "overview" || sel.kind === "failures") return "global";
+  if (sel.kind === "global" || sel.kind === "routes" || sel.kind === "telegram" || sel.kind === "overview" || sel.kind === "failures" || sel.kind === "transfer") return "global";
   if (sel.kind === "template") return `template:${sel.name}`;
   if (sel.kind === "provider") return `provider:${sel.name}`;
   return "root";
@@ -165,7 +176,7 @@ export function errorsFor(scope: Scope): ValidationError[] {
 }
 
 export function ensureSelection(): void {
-  if (state.sel.kind !== "json" && state.sel.kind !== "routes" && state.sel.kind !== "telegram"
+  if (state.sel.kind !== "transfer" && state.sel.kind !== "routes" && state.sel.kind !== "telegram"
     && state.sel.kind !== "overview" && state.sel.kind !== "failures" && !layerOf(state.sel)) state.sel = { kind: "global" };
 }
 
@@ -176,11 +187,7 @@ export function touch(): void {
 
 export function dirtyNow(): boolean {
   if (!chrome.revision) return false;
-  let draft: PageObject = state.options;
-  if (state.sel.kind === "json") {
-    try { draft = JSON.parse(state.jsonText); } catch { return true; }
-    if (!isObj(draft)) return true;
-  }
+  const draft = state.options;
   return Object.hasOwn(draft, "pagePort") || JSON.stringify(L.pruned(draft)) !== state.saved;
 }
 
@@ -197,17 +204,15 @@ export function refreshMain(): void {
 }
 
 export function select(sel: Selection): void {
-  if (state.sel.kind === "json" && sel.kind !== "json" && !hooks.applyJson()) return;
   state.sel = sel;
   // 切换页面后卡片默认收起，由各页面的跳转链接或错误按需展开。
   state.activeSection.clear();
-  if (sel.kind === "json") state.jsonText = JSON.stringify(state.options, null, 2);
   refreshMain();
   if (sel.kind === "routes") void refreshDiscovered();
   window.scrollTo(0, 0);
 }
 
-export const hooks = { applyJson: (): boolean => true };
+
 
 // ---------- 宿主目录 ----------
 export async function refreshDiscovered(): Promise<void> {
@@ -243,7 +248,7 @@ export function sidebarProviders(): [string, PageObject][] {
 }
 
 export function navCount(sel: Selection, scope?: Scope): number {
-  return sel.kind === "json" ? 0 : errorsFor(scope ?? scopeOf(sel)).length;
+  return sel.kind === "transfer" ? 0 : errorsFor(scope ?? scopeOf(sel)).length;
 }
 
 // ---------- 新建 / 重命名 / 删除 ----------
@@ -325,20 +330,18 @@ export async function save(): Promise<void> {
     try { await syncHost(); } finally { chrome.saving = false; touch(); }
     return;
   }
-  if (state.sel.kind === "json" && !hooks.applyJson()) return;
   touch();
   if (state.errors.length) {
     const first = state.errors[0];
     showStatus(`有 ${state.errors.length} 个问题，无法保存：${first.scope === "root" ? "" : first.scope.replace(/^[a-z]+:?/, "") + " · "}${first.field ? first.field + " " : ""}${first.message}`, "error");
     const cut = first.scope.indexOf(":"), kind = cut < 0 ? first.scope : first.scope.slice(0, cut), name = cut < 0 ? "" : first.scope.slice(cut + 1);
-    if (kind !== "root" && state.sel.kind !== "json" && scopeOf(state.sel) !== first.scope) {
+    if (kind !== "root" && scopeOf(state.sel) !== first.scope) {
       select(kind === "global" ? { kind: "global" } : kind === "template" ? { kind: "template", name } : { kind: "provider", name });
     }
     return;
   }
   const payload = L.pruned(state.options);
   const draft = JSON.stringify(state.options);
-  const jsonDraft = state.sel.kind === "json" ? state.jsonText : undefined;
   const importedPort = Object.hasOwn(state.options, "pagePort");
   chrome.saving = true;
   touch();
@@ -347,11 +350,10 @@ export async function save(): Promise<void> {
     const saved = await configRequest("set", { options: payload, revision: chrome.revision });
     chrome.revision = saved.revision;
     state.saved = JSON.stringify(L.pruned(saved.options));
-    const edited = JSON.stringify(state.options) !== draft || (state.sel.kind === "json" && state.jsonText !== jsonDraft);
+    const edited = JSON.stringify(state.options) !== draft;
     if (!edited) {
       state.options = L.clone(saved.options);
       ensureSelection();
-      if (state.sel.kind === "json") state.jsonText = JSON.stringify(L.pruned(state.options), null, 2);
       refreshMain();
     }
     if (saved.registrationChanged) {
@@ -370,11 +372,9 @@ export async function save(): Promise<void> {
 
 export async function migrateAndSave(): Promise<void> {
   if (!chrome.revision || chrome.saving) return;
-  if (state.sel.kind === "json" && !hooks.applyJson()) return;
   try {
     const result = L.migrateLegacyCheckinCredentials(state.options);
     state.options = result.options;
-    if (state.sel.kind === "json") state.jsonText = JSON.stringify(state.options, null, 2);
     refreshMain();
     showStatus(`已迁移 ${result.accounts} 个 API key 账号的签到凭据，正在保存…`);
     await save();
@@ -385,7 +385,6 @@ export async function migrateAndSave(): Promise<void> {
 
 export function revert(): void {
   state.options = JSON.parse(state.saved);
-  if (state.sel.kind === "json") state.jsonText = JSON.stringify(state.options, null, 2);
   showStatus(chrome.pendingSync ? "服务已保存，仍需重试宿主同步。" : "", chrome.pendingSync ? "error" : "");
   refreshMain();
 }
@@ -411,7 +410,6 @@ export async function restartService(): Promise<void> {
     if (clean) {
       state.options = L.clone(loaded.options);
       ensureSelection();
-      if (state.sel.kind === "json") state.jsonText = JSON.stringify(L.pruned(state.options), null, 2);
       refreshMain();
     }
     showStatus("服务已重启。", "ok");
