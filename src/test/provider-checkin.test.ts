@@ -85,7 +85,7 @@ async function clockFixture(t: TestContext) {
     await rm(stateDir, { recursive: true, force: true });
   });
   const global = { stateDir, baseURL: base.baseURL, models: base.models, checkinCron: "* * * * *",
-    checkin: code('await ctx.fetch("/checkin", { method: "POST", body: ctx.id + ":" + ctx.credential }); return { outcome: "claimed" };') };
+    checkin: code('await ctx.fetch("/checkin", { method: "POST", body: ctx.id + ":" + ctx.credential }); return { outcome: "claimed" };', 1000) };
   return { global, requests, timers };
 }
 

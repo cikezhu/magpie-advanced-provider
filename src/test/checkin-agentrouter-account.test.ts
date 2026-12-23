@@ -69,3 +69,21 @@ test("AgentRouter account login rejects malformed credentials without requests",
   assert.equal((await run()).outcome, "ineligible");
   assert.equal(calls, 0);
 });
+
+test("AgentRouter account login completes the legacy WAF challenge with the configured user agent", async (t) => {
+  const challenge = "<script>var arg1 = '0123456789ABCD3F0123456789abcdef01234567'; acw_sc__v2();</script>";
+  const cookie = "acw_sc__v2=02c7186598ab1a508a4f6064e4fa746323ab17c6";
+  const { requests, run } = await runWith(t, (url, request) => {
+    if (url.pathname === "/api/status") {
+      if (request.headers.get("cookie") !== cookie) {
+        return new Response(challenge, { headers: { "content-type": "text/html" } });
+      }
+      return json({ turnstile_check: false });
+    }
+    return json({ id: 8, checked_in: true });
+  });
+  assert.deepEqual(await run, { outcome: "claimed", message: "AgentRouter：站点确认本次登录签到成功，新增额度已到账" });
+  assert.deepEqual(requests.map(({ url }) => url.pathname), ["/api/status", "/api/status", "/api/user/login"]);
+  assert.equal(requests[1].request.headers.get("cookie"), cookie);
+  assert.equal(requests[1].request.headers.get("user-agent"), "codex_cli_rs/0.179.0 (Windows; x86_64) WindowsTerminal");
+});

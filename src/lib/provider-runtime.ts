@@ -8,6 +8,7 @@ import type { ModelConfig, ModelMap, ProviderAccount, ProviderConfig } from "./p
 import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallback.ts";
 import { createUpstreamWebSocket, type UpstreamWebSocket } from "./upstream-websocket.ts";
 import { createSessionTransport, type SessionTransport } from "./session-transport.ts";
+import { withAliyunWaf } from "./aliyun-waf.ts";
 import { enrichModels, loadModelCatalog } from "./model-metadata.ts";
 import { providerUsage, type ProviderUsage } from "./provider-balance.ts";
 import { createProviderCheckin, type ProviderCheckin } from "./provider-checkin.ts";
@@ -734,10 +735,11 @@ function collectModels(models: Map<string, ModelConfig>, body: JsonObject) {
 // A bounded startup request; failures leave registration intact and can be
 // retried by Magpie's model refresh. Never include upstream bodies or keys in errors.
 async function fetchModels(config: ProviderAccount["config"], upstream: UpstreamFallback, signal?: AbortSignal) {
-  const timeout = AbortSignal.timeout(8000);
+  const timeout = AbortSignal.timeout(60000);
   const headers = new Headers(config.headers ?? {});
   const isPool = Array.isArray(config.key) && config.key.length > 1;
   const models = new Map<string, ModelConfig>();
+  const wafFetch = (url: URL, init: RequestInit) => withAliyunWaf(url, init, { fetchImpl: fetch });
 
   // 账号池：首先通过 upstream.fetch 获取第一个成功的 key（更新 fallback 队列），
   // 然后为其他 keys 单独尝试，聚合所有成功的 models
@@ -752,7 +754,7 @@ async function fetchModels(config: ProviderAccount["config"], upstream: Upstream
         headers, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
         ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
-      });
+      }, wafFetch);
       if (response.ok) collectModels(models, await response.json());
     } catch {
       // Primary fetch 失败，继续尝试其他 keys
@@ -765,11 +767,11 @@ async function fetchModels(config: ProviderAccount["config"], upstream: Upstream
         for (const base of bases) {
           try {
             const keyHeaders = accountHeaders(headers, key, protocol);
-            const response = await fetch(new URL("models", base), {
+            const response = await withAliyunWaf(new URL("models", base), {
               headers: keyHeaders, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
               ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
               ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
-            });
+            }, { fetchImpl: fetch });
             if (response.ok) {
               collectModels(models, await response.json());
               break; // 该 key 成功后停止尝试其他 baseURLs
@@ -794,7 +796,7 @@ async function fetchModels(config: ProviderAccount["config"], upstream: Upstream
       headers, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
       ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
-    });
+    }, wafFetch);
   } catch (error) {
     const reason = failureCode(error);
     throw new DiscoveryError(`${config.id}: 获取 /models 失败（${reason}），请检查上游连接或手动配置 models`);

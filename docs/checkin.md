@@ -72,7 +72,7 @@ flowchart LR
 - refresh token 失效后，重新登录站点并更新对应账号的 `cred`。
 - Zenshi 每次最多开启 20 次免费宝箱，不购买额外机会。
 - Jarvis 登录接口受 Turnstile 保护，只使用网页 refresh token 换取 access token 并保存轮换令牌。
-- AgentRouter 与 AnyRouter 使用账号口令登录；AnyRouter 固定 `anyrouter.top`。口令明文保存在配置中，请勿提交到版本库。
+- AgentRouter 与 AnyRouter 使用账号口令登录；AnyRouter 固定 `anyrouter.top`。AgentRouter 的阿里云 WAF 挑战由纯 JavaScript 自动处理，无需浏览器。口令明文保存在配置中，请勿提交到版本库。
 - OpenMinds、12ZX 与 Jarvis 对首个 Base URL 有域名要求，例如 Jarvis 须为 `https://jarvisai.to`，12ZX 须为 `https://www.12zx.net` 或 `https://api.12zx.net`。
 
 ### Keyruo 兑换
@@ -151,9 +151,9 @@ Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号�
 **代码在独立服务的 Bun 进程内以当前用户权限运行，不是沙箱。** 仅使用自己编写或审查过的代码。
 
 - 模块需默认导出异步函数；不支持相对路径导入，可使用 `node:` 内置模块。
-- `timeoutMs` 默认 `15000`，最小 `100`，不支持 `0`。
+- `timeoutMs` 默认 `30000`，最小 `100`，不支持 `0`。
 - 超时取消异步等待、`ctx.fetch` 和 Telegram 操作，无法中断同步死循环。
-- `ctx.fetch` 不跟随重定向，普通网络错误不自动重试；wafer-ts 成功处理挑战后最多重放一次原请求。使用全局 `fetch` 时请传入 `ctx.signal`。
+- `ctx.fetch` 不跟随重定向，普通网络错误不自动重试；wafer-ts 或阿里云 WAF 求解成功后最多重放一次原请求。使用全局 `fetch` 时请传入 `ctx.signal`。
 
 `ctx` 字段：
 
@@ -197,11 +197,12 @@ return reply.text === "今日签到成功" ? { outcome: "claimed" } : { outcome:
 
 ### 签到与余额请求
 
-签到的 `ctx.fetch` 与余额获取请求使用 [wafer-ts](https://github.com/originalFactor/wafer-ts)。HTTP 传输沿用宿主 `fetch`，保留 `http1Only`、`rejectUnauthorized`、禁止重定向与请求超时设置；推理和模型发现请求保持原有实现。
+签到的 `ctx.fetch` 与余额获取请求使用 [wafer-ts](https://github.com/originalFactor/wafer-ts)。HTTP 传输沿用宿主 `fetch`，保留 `http1Only`、`rejectUnauthorized`、禁止重定向与请求超时设置；推理、模型发现、余额和签到请求都会自动识别并处理阿里云 WAF 挑战。
 
 - 每次签到使用独立 Cookie 会话，同次执行的请求可以复用站点 Cookie；账号之间和不同执行之间相互隔离。
-- 余额请求使用单次请求 Cookie 会话，密钥池继续共享 8 秒总时限，最多同时查询 4 个 key。
-- 普通失败不自动重试；支持的挑战由 wafer-ts 处理，成功后最多重放一次原请求。
+- 余额请求使用单次请求 Cookie 会话，密钥池共享 60 秒总时限，最多同时查询 4 个 key。
+- 普通失败不自动重试；wafer-ts 与阿里云 WAF 求解器处理挑战，成功后最多重放一次原请求。
+- 阿里云 WAF 滑块验证码由纯 JavaScript 求解器在本地 DOM 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie。求解请求读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。
 - Cloudflare 浏览器求解需要在插件运行目录安装可选依赖 `patchright`，再执行 `npx patchright install chromium` 安装浏览器。签到总超时应覆盖浏览器启动和请求耗时。
 - 自定义签到代码通过 `ctx.fetch` 发起请求；独立 Turnstile token 求解不属于此接口。
 

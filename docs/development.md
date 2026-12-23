@@ -108,6 +108,7 @@ npm run service -- --stop           # 停止当前用户服务
   - 重试与回退：在任何响应事件之前到达的 `error` 事件按其 `status`（缺省时按 `error.code`/`type`）映射为 HTTP 状态，与 HTTP 错误一样参与 `retry` 的原地重试和 key 池切换；握手失败（超时 30 秒、非 101、代理或 TLS 错误）时同一次尝试改走 HTTP，并记录 `WEBSOCKET_UNAVAILABLE` 失败，该连接组随后 60 秒内直接走 HTTP。复用的连接在首个事件前断开时自动换新连接重发一次。
   - 握手遵循 `rejectUnauthorized`，并像 HTTP 请求一样读取 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`（仅支持 HTTP CONNECT 代理）。`stream: false` 请求读到终止事件后返回其中的 response JSON。
   - 宿主侧下游 WebSocket 经 `auth.loader.webSocket` 暴露，服务端在 `/internal/providers/<id>/accounts/<keyId>/v1/responses` 接受升级。
+- 推理、模型发现、余额和签到请求都会自动识别阿里云 WAF 挑战。验证码由纯 JavaScript 求解器在本地 DOM 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。
 - `retry` 字段：`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
 - `headers` 随推理、同供应商摘要、原生压缩、alpha 搜索、模型发现（`GET /models`）和余额查询发送；`global` < 模板 < 供应商按名称逐项覆盖，认证仍由 `key` 提供。
 
@@ -125,7 +126,7 @@ npm run service -- --stop           # 停止当前用户服务
 - NewAPI / AnyRouter 必须填写 `balance_key`，不回退到模型 API key。
 - `balance_key` 中的 `user_id` 可省略；原先写在 `headers.New-Api-User` 的 ID 请移入 `user_id`。
 - 余额查询沿用该供应商合并后的固定请求头；`New-Api-User` 由 `balance_key.user_id` 提供，不读取 `headers` 中的同名请求头。
-- 余额查询只使用首个 `baseURL`，超时 8 秒。
+- 余额查询只使用首个 `baseURL`，超时 60 秒。
 - 池账号配置池级 `balance_key` 时只查询一次；否则按池内凭据去重查询并求和，最多 4 个并发。
 - 池内部分成功时显示部分余额；全部失败时不显示余额。不同凭据可能指向同一钱包，请确保单位相同且额度可相加。
 
@@ -212,7 +213,7 @@ npm run service -- --stop           # 停止当前用户服务
 
 ## 签到实现
 
-签到配置、自定义代码、Telegram 账号与 HTTP 请求处理见[自定义签到](checkin.md)。签到与余额请求通过 `wafer-ts` 使用宿主 `fetch`，处理支持的挑战并隔离 Cookie 会话；推理和模型发现请求沿用原有传输。Cloudflare 浏览器求解需要可选依赖 `patchright` 和 Chromium。
+签到配置、自定义代码、Telegram 账号与 HTTP 请求处理见[自定义签到](checkin.md)。签到与余额请求通过 `wafer-ts` 使用宿主 `fetch` 处理 Cloudflare 等挑战并隔离 Cookie 会话；推理、模型发现、余额和签到请求都会自动处理阿里云 WAF 挑战。Cloudflare 浏览器求解需要可选依赖 `patchright` 和 Chromium。
 
 ### 签到预设安装
 

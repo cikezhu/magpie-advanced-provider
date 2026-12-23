@@ -9,7 +9,7 @@ export default async function checkin(ctx) {
   // if (!response.ok) return { outcome: "failed", message: "站点签到请求失败" };
   // const body = await response.json();
   // 按站点返回字段判断 claimed / done / inactive / ineligible / captcha / failed。
-  // ctx.fetch 使用 wafer-ts 处理支持的 WAF 挑战；有挑战的网站可在运行环境安装并配置 patchright。
+  // ctx.fetch 使用 wafer-ts 与纯 JS 阿里云 WAF 求解器处理挑战；Cloudflare 浏览器求解需安装并配置 patchright。
   // 不要原样返回上游错误正文或打印密钥、cookie 等敏感信息。
   return { outcome: "inactive", message: "请按站点实际接口实现签到" };
 }

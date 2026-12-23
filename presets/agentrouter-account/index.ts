@@ -9,7 +9,6 @@ async function agentRouterAccountCheckin(ctx: CheckinContext): Promise<CheckinRe
   try {
     const login = await newApiLogin(ctx, {
       username: account.username, password: account.secret,
-      headers: { "user-agent": "Mozilla/5.0" },
     });
     if (!login.ok) {
       if (login.invalidOrigin) return { outcome: "ineligible", message: `AgentRouter：${login.failure}` };

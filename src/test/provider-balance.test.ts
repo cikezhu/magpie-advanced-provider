@@ -377,7 +377,7 @@ test("NewAPI user ID rejections guide bound configuration without exposing upstr
 
 test("NewAPI token workers share the deadline and preserve completed balances", async (t) => {
   const originalTimeout = AbortSignal.timeout;
-  t.mock.method(AbortSignal, "timeout", (ms) => { assert.equal(ms, 8000); return originalTimeout(20); });
+  t.mock.method(AbortSignal, "timeout", (ms) => { assert.equal(ms, 60000); return originalTimeout(20); });
   const signals = new Set(), tokens = new Set();
   let active = 0, maximum = 0;
   mockFetch(t, async (url, init) => {
@@ -515,7 +515,7 @@ test("Sub2API partial failures are safe and never probe billing or other roots",
 
 test("Sub2API key workers share a bounded deadline and retain completed balances", async (t) => {
   const originalTimeout = AbortSignal.timeout;
-  t.mock.method(AbortSignal, "timeout", (ms) => { assert.equal(ms, 8000); return originalTimeout(20); });
+  t.mock.method(AbortSignal, "timeout", (ms) => { assert.equal(ms, 60000); return originalTimeout(20); });
   const signals = new Set(), keys = new Set();
   let active = 0, maximum = 0;
   mockFetch(t, async (url, init) => {
@@ -603,7 +603,7 @@ test("network, HTTP and non-JSON failures stay isolated and never expose secrets
 
 test("one shared timeout aborts active keys and skips queued keys and roots without poisoning retries", async (t) => {
   const originalTimeout = AbortSignal.timeout;
-  t.mock.method(AbortSignal, "timeout", (ms) => { assert.equal(ms, 8000); return originalTimeout(20); });
+  t.mock.method(AbortSignal, "timeout", (ms) => { assert.equal(ms, 60000); return originalTimeout(20); });
   let recovered = false, requests = 0, aborted = 0;
   const signals = new Set(), seenKeys = new Set();
   const config = { ...base, key: Array.from({ length: 12 }, (_, i) => `timeout-key-${i}`) };

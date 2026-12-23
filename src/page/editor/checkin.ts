@@ -141,9 +141,9 @@ export const CheckinField = defineComponent({
         reset: () => { ctx.set(["checkin", "source"], undefined); refreshMain(); touch(); } }, [sourceEditor]));
       if (active) {
         const timeout = isObj(own) && own.timeoutMs !== undefined ? String(own.timeoutMs) : "";
-        parts.push(FieldFrame({ label: "签到超时（ms）", hint: "至少 100 的整数，默认 15000；0 不允许。留空继承或使用默认值。", own: timeout !== "",
+        parts.push(FieldFrame({ label: "签到超时（ms）", hint: "至少 100 的整数，默认 30000；0 不允许。留空继承或使用默认值。", own: timeout !== "",
           reset: () => { ctx.set(["checkin", "timeoutMs"], undefined); refreshMain(); touch(); } }, [
-          h(Input, { type: "number", value: timeout, placeholder: "继承或默认 15000", min: 100, step: 1, onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; ctx.set(["checkin", "timeoutMs"], raw.trim() === "" ? undefined : Number(raw)); touch(); } }),
+          h(Input, { type: "number", value: timeout, placeholder: "继承或默认 30000", min: 100, step: 1, onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; ctx.set(["checkin", "timeoutMs"], raw.trim() === "" ? undefined : Number(raw)); touch(); } }),
         ]));
       }
       if (custom) {

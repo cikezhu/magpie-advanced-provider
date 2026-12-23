@@ -21,6 +21,7 @@ import { SessionStore, SessionLocks, hash } from "./session-store.ts";
 import { createDiagnosticLog, describeItems, failureCode, failureDetails } from "./diagnostics.ts";
 import { createUpstreamFallback } from "./upstream-fallback.ts";
 import { HTTPError, idleTimeout, fetchProgress } from "./session-request.ts";
+import { withAliyunWaf } from "./aliyun-waf.ts";
 import { headersFrom, jsonReply, readText, readJSON, requireUpstreamSuccess, upstreamError, errorBody, inputItems, nonEmptyMessages, withContextWindowPrompt, clientReply, outputStream, copyBody, relaySSE, relayMessageSSE, replyFailed } from "./session-http.ts";
 import { progressPrefix, prefixes, writeStreamError, withKeepalive } from "./session-stream-prefix.ts";
 
@@ -298,7 +299,10 @@ export async function createSessionTransport(options: PolicyOptions,
       const attempt = async (target: string | URL, outgoing: RequestInit, send: TransportFetch = fetchImpl) => {
         const attemptInfo = failureAttempt(failureProvider, outgoing.method ?? "GET", String(target), outgoing.headers, outgoing.body, incomingAccountId);
         try {
-          const response = await fetchProgress(send, target, outgoing, requestTimeout, timeoutMs, onProgress);
+          const response = await fetchProgress(
+            (input, init) => withAliyunWaf(input, init, { fetchImpl: send }),
+            target, outgoing, requestTimeout, timeoutMs, onProgress,
+          );
           if (!response.ok) {
             const body = (response.headers.get("content-type") ?? "").includes("text/event-stream") ? "" : await response.clone().text().then((text) => text.slice(0, 256 * 1024)).catch(() => "");
             await reportFailure(failureProvider,

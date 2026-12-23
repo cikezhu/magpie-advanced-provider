@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createClient, type WaferClient } from "wafer-ts";
 import { accountHeaders, protocolOf, providerBaseURLs, providerCredentials, type CheckinConfig, type ProviderConfig } from "./provider-config.ts";
+import { withAliyunWaf } from "./aliyun-waf.ts";
 import { executePreset } from "./checkin/executor.ts";
 import { presets } from "./checkin/registry.ts";
 import type { CheckinPreset } from "./checkin/sdk.ts";
@@ -64,32 +65,41 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
     try {
       const baseURLs = providerBaseURLs(config), keys = providerCredentials(config, config.id), protocol = protocolOf(config);
       const headers = accountHeaders(config.headers ?? {}, keys[0], protocol);
+      const fixedHeaders = new Headers(config.headers ?? {});
+      fixedHeaders.delete("authorization"); fixedHeaders.delete("x-api-key"); fixedHeaders.delete("api-key");
       const credential = typeof config.cred === "string" ? config.cred : "";
       const refreshToken = checkin.refreshToken ?? "";
       const secrets = [...keys, ...Object.values(config.headers ?? {}), credential, credential.trim(), credential.trim().replace(/^Bearer\s+/i, ""), refreshToken, refreshToken.trim()];
       const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => { controller.abort(); reject(new Error("Checkin timed out")); }, checkin.timeoutMs ?? 15000);
+        timer = setTimeout(() => { controller.abort(); reject(new Error("Checkin timed out")); }, checkin.timeoutMs ?? 30000);
       });
       const execute = async () => {
         const action = await load();
         controller.signal.throwIfAborted();
         const http = wafer = createClient({
-          transport: (input, init) => fetch(new Request(input, init), { ...init,
-            ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
-            ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
-          }),
-          timeout: checkin.timeoutMs ?? 15000,
+          transport: (input, init) => {
+            const target = input instanceof Request ? input.url : String(input);
+            return withAliyunWaf(target, init, {
+              fetchImpl: (url, options) => fetch(new Request(url, options), { ...options,
+                ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
+                ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
+              }),
+            });
+          },
+          timeout: checkin.timeoutMs ?? 30000,
           solveChallenges: true,
           retries: 0,
         });
         const request: CheckinContext["fetch"] = async (input, init) => {
           const target = input instanceof Request ? input : new URL(String(input), baseURLs[0]);
           const req = new Request(target, init);
+          const requestHeaders = new Headers(fixedHeaders);
+          for (const [name, value] of req.headers) requestHeaders.set(name, value);
           const body = init?.body != null && !(init.body instanceof ReadableStream) && !(init.body instanceof FormData)
             ? init.body : req.body ? await req.arrayBuffer() : undefined;
           const result = await http.fetch(req.url, {
             method: req.method,
-            headers: req.headers,
+            headers: requestHeaders,
             ...(body === undefined ? {} : { body }),
             signal: AbortSignal.any([controller.signal, req.signal]),
             redirect: "error",

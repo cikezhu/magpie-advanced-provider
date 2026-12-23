@@ -1,6 +1,7 @@
 import { createClient } from "wafer-ts";
 import { accountHeaders, balanceStyle, providerBaseURLs, providerBalanceCredentials, providerCredentials, type ProviderConfig } from "./provider-config.ts";
 import { anyRouterHeaders } from "./anyrouter.ts";
+import { withAliyunWaf } from "./aliyun-waf.ts";
 import type { JsonObject } from "./types.ts";
 
 export interface ProviderUsage {
@@ -9,7 +10,7 @@ export interface ProviderUsage {
   results?: { id: string; balance?: number; error?: { message: string; responseContent?: string } }[];
 }
 
-const TIMEOUT_MS = 8000;
+const TIMEOUT_MS = 60000;
 const KEY_CONCURRENCY = 4;
 type UpstreamRequestInit = RequestInit & { protocol?: string; tls?: { rejectUnauthorized: boolean } };
 
@@ -59,12 +60,12 @@ function amount(value: unknown, allowNegative = false) {
 
 async function waferFetch(url: URL, options: UpstreamRequestInit, headers?: Headers) {
   const client = createClient({
-    transport: (input, init) => fetch(new URL(input), { ...init,
+    transport: (input, init) => withAliyunWaf(new URL(input), { ...init,
       // The account batch owns the deadline across keys and root fallback.
       signal: options.signal, cache: options.cache,
       ...(options.protocol === undefined ? {} : { protocol: options.protocol }),
       ...(options.tls === undefined ? {} : { tls: options.tls }),
-    }),
+    }, { fetchImpl: fetch }),
     timeout: TIMEOUT_MS,
     cookieJar: false,
     solveChallenges: true,

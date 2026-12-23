@@ -174,7 +174,7 @@
       // 401 用户 ID 错误会提示检查 API key 的 balance_key JSON 字符串中的 user_id。
       // 不执行登录、签到或消耗额度的回退请求；未配置系统访问令牌不查询，不回退模型 key。
       // 在首个 baseURL 分别查询去重后的余额查询凭据并汇总；NewAPI / AnyRouter 只查询显式配置的系统令牌。
-      // 最多 4 个凭据并发，共享 8 秒超时；不查询备用地址。
+      // 最多 4 个凭据并发，共享 60 秒超时；不查询备用地址。
       // 部分失败显示“余额（部分）”及成功数/总数，全部失败不显示数值；不修改推理 fallback 队列，不影响注册、推理或路由。
       // 按令牌与用户 ID 组合去重；不同凭据仍可能指向同钱包并重复计数，请确保额度可相加且单位相同；不做钱包去重。
       "balance": "openai",
@@ -199,7 +199,7 @@
       // "checkin": { "type": "preset", "preset": "iosai", "timeoutMs": 30000 },
       // AgentRouter 账号登录签到：HTTPS baseURL 指向站点根或 /v1；站点开启 Turnstile 时无法自动登录。
       // 对应 API key 对象的 cred 填 JSON 字符串："cred": "{\"username\":\"邮箱或用户名\",\"secret\":\"站点登录口令\"}"。
-      // "checkin": { "type": "preset", "preset": "agentrouter-account", "timeoutMs": 15000 },
+      // "checkin": { "type": "preset", "preset": "agentrouter-account", "timeoutMs": 30000 },
       // NewAPI通用：HTTPS baseURL 指向 NewAPI 站点根或 /v1；对应 API key 对象的 cred 直接填写 access_token。
       // "key": { "key": "replace-with-api-key", "cred": "replace-with-access-token" },
       // 自动续期可填写 JSON 字符串，new_api_refresh 为可选 Cookie 值，仅在收到 401 后使用：
@@ -237,12 +237,13 @@
       // waitForReply(peer,afterId) 等同对话下一条非本人消息；clickButton(peer,messageId,text) 只点击唯一同名回调按钮并返回应答文字。
       // 同账号排队、连接和等回复共用签到总超时。替换示例对话和成功文本，不回传正文。
       // "checkin": { "type": "code", "source": "if (!ctx.telegram) return { outcome: 'failed' }; const peer = '@example_checkin_bot'; const sent = await ctx.telegram.sendMessage(peer, '/checkin'); const reply = await ctx.telegram.waitForReply(peer, sent.id); return { outcome: reply.text === '今日签到成功' ? 'claimed' : 'failed' };", "timeoutMs": 15000 },
-      // ctx 提供 id/baseURL/baseURLs/protocol/key/keys/credential/refreshToken/headers/provider/signal/fetch；签到请求通过 wafer-ts 处理支持的 WAF 挑战。
-      // Cloudflare 浏览器求解需在运行环境安装 patchright 和 Chromium；Turnstile 独立 token 求解不属于 wafer-ts 接口。
+      // ctx 提供 id/baseURL/baseURLs/protocol/key/keys/credential/refreshToken/headers/provider/signal/fetch；签到请求通过 wafer-ts 与纯 JS 阿里云 WAF 求解器处理挑战。
+      // 阿里云 WAF 求解请求读取 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY 与 NO_PROXY；Cloudflare 浏览器求解需在运行环境安装 patchright 和 Chromium。
+      // Turnstile 独立 token 求解不属于 wafer-ts 接口。
       // 自定义 ctx.refreshToken 来自配置（省略为空字符串），刷新与持久化由自定义代码负责。
       // ctx.fetch 默认不带认证；需要时显式传 headers: ctx.headers。仅使用首个地址，不逐 key 签到；挑战成功后 wafer-ts 最多重放一次请求。
       // outcome: claimed/done/ineligible/inactive/captcha/failed，可附 credit/streak/message/until，详见 README。
-      // timeoutMs 默认 15000，至少 100，不支持 0；只能取消协作式异步任务，不能中断同步死循环。
+      // timeoutMs 默认 30000，至少 100，不支持 0；只能取消协作式异步任务，不能中断同步死循环。
       "checkin": false,
 
       "timeoutMs": 120000, // 请求级静默超时，单位 ms；每个压缩、摘要或推理阶段重新计时。切换地址、密钥、重试等待或下游保活不重置计时；0 关闭此层超时。
