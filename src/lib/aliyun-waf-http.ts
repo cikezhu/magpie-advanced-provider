@@ -2,9 +2,30 @@ import { Agent as HttpAgent, request as httpRequest, type ClientRequest } from "
 import { request as httpsRequest } from "node:https";
 import { connect as tlsConnect, type TLSSocket } from "node:tls";
 import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync } from "node:zlib";
+import UserAgent, { type Filter } from "user-agents";
 import { proxyFor } from "./upstream-websocket.ts";
 
-export const WAF_BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+const WAF_BROWSER_FILTER: Filter = [
+  { deviceCategory: "desktop", platform: "Win32" },
+  /^Mozilla\/5\.0 \(Windows NT 10\.0; Win64; x64\) AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/\d+\.\d+\.\d+\.\d+ Safari\/537\.36$/,
+];
+
+let wafBrowserAgents: UserAgent | undefined;
+
+export function createWafBrowserUserAgent() {
+  wafBrowserAgents ??= new UserAgent(WAF_BROWSER_FILTER);
+  return wafBrowserAgents.random().toString();
+}
+
+export function wafBrowserChromeVersion(userAgent: string) {
+  return /(?:Chrome|Chromium)\/(\d+(?:\.\d+){0,3})/.exec(userAgent)?.[1] ?? "159.0.0.0";
+}
+
+export function wafBrowserChromeMajor(userAgent: string) {
+  return wafBrowserChromeVersion(userAgent).split(".")[0];
+}
+
+export const WAF_BROWSER_UA = createWafBrowserUserAgent();
 
 export interface WafHttpResponse {
   status: number;
@@ -73,7 +94,7 @@ function requestHeaders(options: WafHttpRequestOptions, body: Buffer | undefined
   for (const [key, value] of Object.entries(options.headers ?? {})) headers[key] = value;
   if (!hasHeader(headers, "accept")) headers.Accept = "*/*";
   if (!hasHeader(headers, "accept-encoding")) headers["Accept-Encoding"] = "identity";
-  if (!hasHeader(headers, "user-agent")) headers["User-Agent"] = WAF_BROWSER_UA;
+  if (!hasHeader(headers, "user-agent")) headers["User-Agent"] = createWafBrowserUserAgent();
   if (!isBun && !hasHeader(headers, "connection")) headers.Connection = "close";
   if (body && body.length && !hasHeader(headers, "content-length")) headers["Content-Length"] = String(body.length);
   return headers;

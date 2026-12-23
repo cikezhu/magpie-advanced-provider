@@ -85,6 +85,7 @@
     "reka-ui": "^2.12.0",
     "tailwind-merge": "^3.7.3",
     "teleproto": "1.237.0",
+    "user-agents": "^2.1.281",
     "vue": "^3.5.48",
     "vue-echarts": "^8.4.0",
     "wafer-ts": "^0.1.0"

@@ -447,6 +447,36 @@ test("fetch helper rejects cancelled requests before transport and adds no impli
   assert.equal(requests, 1);
 });
 
+test("check-in fetch sends merged fixed headers by default and request headers override them", async (t) => {
+  const requests: { url: string; headers: Headers }[] = [];
+  mockFetch(t, async (req) => {
+    requests.push({ url: req.url, headers: req.headers });
+    return Response.json({});
+  });
+  const hooks = prepareRuntime({
+    global: { headers: { "x-layer": "global", "x-global": "global" } },
+    templates: { base: { headers: { "x-layer": "template", "x-template": "template" } } },
+    providers: { checkin: { ...base, templates: ["base"], headers: { "x-layer": "provider", "x-provider": "provider" }, checkin: code(`
+      await ctx.fetch("daily", { headers: { "x-global": "request", "x-request": "request" } });
+      await ctx.fetch("daily", { headers: ctx.headers });
+      return { outcome: "done" };
+    `) } },
+  });
+  assert.deepEqual(await hooks.checkin("checkin", "key-1"), { outcome: "done" });
+  assert.equal(requests.length, 2);
+  for (const request of requests) {
+    assert.equal(request.url, "https://checkin.example/v1/daily");
+    assert.equal(request.headers.get("x-template"), "template");
+    assert.equal(request.headers.get("x-provider"), "provider");
+    assert.equal(request.headers.get("x-layer"), "provider");
+  }
+  assert.equal(requests[0].headers.get("x-global"), "request");
+  assert.equal(requests[0].headers.get("x-request"), "request");
+  assert.equal(requests[0].headers.get("authorization"), null);
+  assert.equal(requests[1].headers.get("x-global"), "global");
+  assert.equal(requests[1].headers.get("authorization"), "Bearer configured-key");
+});
+
 test("check-in fetch preserves binary Request bodies and native response readers", async t => {
   const bytes = new Uint8Array([0, 255, 128, 10]);
   mockFetch(t, async req => {

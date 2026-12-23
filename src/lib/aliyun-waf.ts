@@ -1,4 +1,4 @@
-import { WAF_BROWSER_UA, requestWafHttp } from "./aliyun-waf-http.ts";
+import { createWafBrowserUserAgent, requestWafHttp } from "./aliyun-waf-http.ts";
 import { createAliyunWafDom } from "./aliyun-waf-dom.ts";
 
 export const ACW_XOR_KEY = "3000176000856006061501533003690027800375";
@@ -508,6 +508,7 @@ export async function solveAliyunWaf(context: AliyunWafSolveContext): Promise<Al
   const timeout = AbortSignal.timeout(context.timeoutMs ?? 45000);
   const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout;
   signal.throwIfAborted();
+  const browserUserAgent = createWafBrowserUserAgent();
   const request = (url: string, options: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal } = {}) =>
     requestWafHttp(url, {
       ...options,
@@ -517,7 +518,7 @@ export async function solveAliyunWaf(context: AliyunWafSolveContext): Promise<Al
       timeoutMs: 20000,
     });
   const fetchScript = async (url: string) => {
-    const response = await request(url, { headers: { Accept: "*/*", Referer: context.url, "User-Agent": WAF_BROWSER_UA } });
+    const response = await request(url, { headers: { Accept: "*/*", Referer: context.url, "User-Agent": browserUserAgent } });
     if (response.status < 200 || response.status >= 300) throw new Error(`脚本加载失败（HTTP ${response.status}）`);
     return response.body.toString("utf8");
   };
@@ -545,10 +546,11 @@ export async function solveAliyunWaf(context: AliyunWafSolveContext): Promise<Al
     metaBb: challenge.metaBb,
     textarea: challenge.textarea,
     traceId: challenge.requestInfo.traceid,
+    userAgent: browserUserAgent,
     signal,
     request: (url, options) => request(url, {
       method: options?.method,
-      headers: { ...(options?.headers ?? {}), "User-Agent": WAF_BROWSER_UA },
+      headers: { ...(options?.headers ?? {}), "User-Agent": browserUserAgent },
       body: typeof options?.body === "string" ? options.body : undefined,
       signal,
     }),

@@ -3,6 +3,7 @@ import test, { type TestContext } from "node:test";
 import { createProviderCheckin } from "../lib/provider-checkin.ts";
 
 const base = { id: "agentrouter-account", baseURL: "https://agentrouter.example/v1", key: "inference-key", cred: '{"username":"user@example.com","secret":"login-secret"}', models: { test: {} },
+  headers: { "user-agent": "codex_cli_rs/0.179.0 (Windows; x86_64) WindowsTerminal", "x-global": "global" },
   checkin: { type: "preset", preset: "agentrouter-account" } as const };
 const json = (data: unknown, status = 200) => Response.json({ success: true, data }, { status });
 
@@ -28,6 +29,8 @@ test("AgentRouter account login posts only the configured credential and reports
   assert.equal(login.request.method, "POST");
   assert.equal(login.request.headers.get("content-type"), "application/json");
   assert.equal(login.request.headers.get("authorization"), null);
+  assert.equal(login.request.headers.get("user-agent"), "codex_cli_rs/0.179.0 (Windows; x86_64) WindowsTerminal");
+  assert.equal(login.request.headers.get("x-global"), "global");
   assert.equal(login.init.redirect, "error");
   const body = await login.request.json();
   assert.deepEqual(Object.keys(body).sort(), [["pass", "word"].join(""), "username"].sort());

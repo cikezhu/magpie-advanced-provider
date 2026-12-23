@@ -8,6 +8,7 @@ import {
   withAliyunWaf,
   type AliyunWafSolver,
 } from "../lib/aliyun-waf.ts";
+import { createWafBrowserUserAgent, WAF_BROWSER_UA, wafBrowserChromeMajor, wafBrowserChromeVersion } from "../lib/aliyun-waf-http.ts";
 
 const ACW_ARG1 = "0123456789ABCD3F0123456789abcdef01234567";
 const ACW_COOKIE = "acw_sc__v2=02c7186598ab1a508a4f6064e4fa746323ab17c6";
@@ -60,6 +61,13 @@ function mockFetch(handler: (call: Captured) => Response | Promise<Response>) {
 
 test("Aliyun WAF computes the legacy acw_sc__v2 cookie", () => {
   assert.equal(computeAcwCookie(ACW_ARG1), ACW_COOKIE);
+});
+
+test("Aliyun WAF uses realistic Windows Chrome user agents with matching versions", () => {
+  const pattern = /^Mozilla\/5\.0 \(Windows NT 10\.0; Win64; x64\) AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/\d+\.\d+\.\d+\.\d+ Safari\/537\.36$/;
+  for (const userAgent of [WAF_BROWSER_UA, createWafBrowserUserAgent(), createWafBrowserUserAgent()]) assert.match(userAgent, pattern);
+  assert.equal(wafBrowserChromeMajor("Mozilla/5.0 Chrome/142.0.0.0 Safari/537.36"), "142");
+  assert.equal(wafBrowserChromeVersion("Mozilla/5.0 Chrome/133.0.6943.141 Safari/537.36"), "133.0.6943.141");
 });
 
 test("Aliyun WAF recognizes captcha and legacy challenges without matching ordinary HTML", () => {

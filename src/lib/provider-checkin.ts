@@ -67,6 +67,7 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
       const headers = accountHeaders(config.headers ?? {}, keys[0], protocol);
       const fixedHeaders = new Headers(config.headers ?? {});
       fixedHeaders.delete("authorization"); fixedHeaders.delete("x-api-key"); fixedHeaders.delete("api-key");
+      fixedHeaders.delete("cookie"); fixedHeaders.delete("proxy-authorization");
       const credential = typeof config.cred === "string" ? config.cred : "";
       const refreshToken = checkin.refreshToken ?? "";
       const secrets = [...keys, ...Object.values(config.headers ?? {}), credential, credential.trim(), credential.trim().replace(/^Bearer\s+/i, ""), refreshToken, refreshToken.trim()];

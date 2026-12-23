@@ -1,4 +1,4 @@
-import { WAF_BROWSER_UA, type WafHttpRequest, type WafHttpResponse } from "./aliyun-waf-http.ts";
+import { createWafBrowserUserAgent, wafBrowserChromeVersion, type WafHttpRequest, type WafHttpResponse } from "./aliyun-waf-http.ts";
 
 export interface WafDomOptions {
   url: string;
@@ -6,6 +6,7 @@ export interface WafDomOptions {
   metaBb: string;
   textarea: string;
   traceId: string;
+  userAgent?: string;
   signal?: AbortSignal;
   request: WafHttpRequest;
   fetchScript: (url: string) => Promise<string>;
@@ -200,6 +201,9 @@ export async function createAliyunWafDom(options: WafDomOptions): Promise<WafDom
     },
   });
   const origin = new URL(options.url).origin;
+  const browserUserAgent = options.userAgent ?? createWafBrowserUserAgent();
+  const chromeVersion = wafBrowserChromeVersion(browserUserAgent);
+  const chromeMajor = chromeVersion.split(".")[0];
   let verifyRequested = false;
   try {
     let eventTargetPrototype: any = Object.getPrototypeOf(window.document.body);
@@ -262,7 +266,7 @@ export async function createAliyunWafDom(options: WafDomOptions): Promise<WafDom
     browserLanguage: "zh-CN",
     appName: "Netscape",
     appCodeName: "Mozilla",
-    appVersion: "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+    appVersion: browserUserAgent.replace(/^Mozilla\//, ""),
     platform: "Win32",
     vendor: "Google Inc.",
     vendorSub: "",
@@ -290,7 +294,7 @@ export async function createAliyunWafDom(options: WafDomOptions): Promise<WafDom
     javaEnabled: () => false,
     storage: { estimate: async () => ({ quota: 300000000000, usage: 0 }), persist: async () => false, persisted: async () => false },
   };
-  for (const [key, value] of Object.entries({ ...navigatorValues, userAgent: WAF_BROWSER_UA })) {
+  for (const [key, value] of Object.entries({ ...navigatorValues, userAgent: browserUserAgent })) {
     try {
       Object.defineProperty(window.navigator, key, { configurable: true, get: () => value });
     } catch {}
@@ -330,8 +334,8 @@ export async function createAliyunWafDom(options: WafDomOptions): Promise<WafDom
       get: () => ({
         brands: [
           { brand: "Not_A Brand", version: "24" },
-          { brand: "Chromium", version: "159" },
-          { brand: "Google Chrome", version: "159" },
+          { brand: "Chromium", version: chromeMajor },
+          { brand: "Google Chrome", version: chromeMajor },
         ],
         mobile: false,
         platform: "Windows",
@@ -340,19 +344,19 @@ export async function createAliyunWafDom(options: WafDomOptions): Promise<WafDom
           bitness: "64",
           brands: [
             { brand: "Not_A Brand", version: "24" },
-            { brand: "Chromium", version: "159" },
-            { brand: "Google Chrome", version: "159" },
+            { brand: "Chromium", version: chromeMajor },
+            { brand: "Google Chrome", version: chromeMajor },
           ],
           fullVersionList: [
             { brand: "Not_A Brand", version: "24.0.0.0" },
-            { brand: "Chromium", version: "159.0.0.0" },
-            { brand: "Google Chrome", version: "159.0.0.0" },
+            { brand: "Chromium", version: chromeVersion },
+            { brand: "Google Chrome", version: chromeVersion },
           ],
           mobile: false,
           model: "",
           platform: "Windows",
           platformVersion: "10.0.0",
-          uaFullVersion: "159.0.0.0",
+          uaFullVersion: chromeVersion,
           wow64: false,
         }),
       }),
@@ -618,7 +622,7 @@ export async function createAliyunWafDom(options: WafDomOptions): Promise<WafDom
         addHeader(headers, "Sec-Fetch-Mode", "cors");
         addHeader(headers, "Sec-Fetch-Dest", "empty");
         addHeader(headers, "Accept", "*/*");
-        addHeader(headers, "sec-ch-ua", '"Not_A Brand";v="24", "Chromium";v="159", "Google Chrome";v="159"');
+        addHeader(headers, "sec-ch-ua", `"Not_A Brand";v="24", "Chromium";v="${chromeMajor}", "Google Chrome";v="${chromeMajor}"`);
         addHeader(headers, "sec-ch-ua-mobile", "?0");
         addHeader(headers, "sec-ch-ua-platform", '"Windows"');
         addHeader(headers, "Priority", "u=1, i");
@@ -627,7 +631,7 @@ export async function createAliyunWafDom(options: WafDomOptions): Promise<WafDom
         const cookie = window.document.cookie;
         if (cookie) addHeader(headers, "Cookie", cookie);
       }
-      addHeader(headers, "User-Agent", WAF_BROWSER_UA);
+      addHeader(headers, "User-Agent", browserUserAgent);
       const isVerify = target.href.includes("-verify.");
       if (isVerify) {
         verifyRequested = true;
