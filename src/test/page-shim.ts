@@ -8,8 +8,7 @@ let syncFlush = false;
 let flushing = false;
 const nativeThen = Promise.prototype.then;
 function isResolved(p: Promise<unknown>): boolean {
-  const text = util.inspect(p);
-  return !text.includes("<pending>") && !text.includes("<rejected>");
+  return /^Promise \{ undefined(?:,| \})/.test(util.inspect(p, { depth: 0, breakLength: Infinity }));
 }
 // 整个挂载后的测试期间都启用同步刷新：Vue 的 currentFlushPromise 一旦由真实微任务占用，
 // 之后的 fire() 就不会再排队刷新；同步执行已兑现 Promise 的回调可避开这个状态。

@@ -58,13 +58,18 @@ test("configuration rejects malformed checkin before registration without execut
     { type: "module", source: " " }, { type: "code", source: 1 },
     ...[undefined, "", " \n\t", 1, null, {}].map((source) => ({ type: "upload", source })),
     ...["https://example.com/checkin.js", "http://example.com/checkin.js", "data:text/javascript,export default()=>{}", "file:///tmp/checkin.mjs", "node:fs"].map((source) => ({ type: "module", source })),
-    ...[0, 99, -1, 100.5, "100", null, Infinity].map((timeoutMs) => code("return {};", timeoutMs))];
+    ...[0, 99, -1, 100.5, "100", null, Infinity].map((timeoutMs) => code("return {};", timeoutMs)),
+    ...[null, [], "x", { "X-Test": 1 }, { Authorization: "Bearer x" }, { cookie: "session=x" }, { "proxy-authorization": "Basic x" }]
+      .map((headers) => ({ ...code("return {};"), headers }))];
   for (const checkin of invalid) {
     assert.throws(() => providerSettings({ ...base, checkin }, base.id), /checkin/);
     await assert.rejects(plugin(client, { providers: { checkin: { ...base, checkin } } }), /checkin/);
   }
   for (const source of ["./checkin.mjs", "C:/trusted/checkin.js", "C:\\trusted\\checkin.js", "/trusted/checkin.mjs"])
     assert.doesNotThrow(() => providerSettings({ ...base, checkin: { type: "module", source } }, base.id));
+  assert.doesNotThrow(() => providerSettings({ ...base, checkin: {
+    ...code("return {};"), headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", "x-test": "ok" },
+  } }, base.id));
   const hooks = prepareRuntime({ providers: { checkin: { ...base, checkin: code("syntax deliberately invalid {") } } });
   assert.equal((await hooks.checkin("checkin", "key-1")).outcome, "failed");
   const policy = providerSettings({ ...base, checkin: code("return {};"), advancedAutoCheckin: true, checkinCron: "* * * * *" }, base.id).transportOptions.providers.checkin;
@@ -477,6 +482,57 @@ test("check-in fetch sends merged fixed headers by default and request headers o
   assert.equal(requests[1].headers.get("authorization"), "Bearer configured-key");
 });
 
+test("checkin.headers overrides fixed headers, merges across layers, and appears in ctx.headers", async (t) => {
+  const requests: Headers[] = [];
+  mockFetch(t, async (req) => {
+    requests.push(req.headers);
+    return Response.json({});
+  });
+  const hooks = prepareRuntime({
+    global: {
+      headers: { "x-fixed": "global", "user-agent": "fixed-global" },
+      checkin: { headers: { "x-checkin-layer": "global", "user-agent": "checkin-global" } },
+    },
+    templates: {
+      base: {
+        headers: { "x-fixed": "template" },
+        checkin: { headers: { "x-checkin-layer": "template" } },
+      },
+    },
+    providers: {
+      checkin: {
+        ...base,
+        templates: ["base"],
+        headers: { "x-fixed": "provider" },
+        checkin: {
+          ...code(`
+            if (ctx.headers.get("user-agent") !== "checkin-provider") throw new Error("bad ctx user-agent");
+            if (ctx.headers.get("x-checkin-layer") !== "provider") throw new Error("bad merged checkin headers");
+            if (ctx.headers.get("authorization") !== "Bearer configured-key") throw new Error("missing ctx auth");
+            await ctx.fetch("daily");
+            await ctx.fetch("daily", { headers: { "user-agent": "request-agent", "x-request": "request" } });
+            await ctx.fetch("daily", { headers: ctx.headers });
+            return { outcome: "done" };
+          `),
+          headers: { "User-Agent": "checkin-provider", "x-checkin-layer": "provider" },
+        },
+      },
+    },
+  });
+  assert.deepEqual(await hooks.checkin("checkin", "key-1"), { outcome: "done" });
+  assert.equal(requests.length, 3);
+  for (const headers of requests) {
+    assert.equal(headers.get("x-fixed"), "provider");
+    assert.equal(headers.get("x-checkin-layer"), "provider");
+  }
+  assert.equal(requests[0].get("user-agent"), "checkin-provider");
+  assert.equal(requests[0].get("authorization"), null);
+  assert.equal(requests[1].get("user-agent"), "request-agent");
+  assert.equal(requests[1].get("x-request"), "request");
+  assert.equal(requests[2].get("user-agent"), "checkin-provider");
+  assert.equal(requests[2].get("authorization"), "Bearer configured-key");
+});
+
 test("check-in fetch preserves binary Request bodies and native response readers", async t => {
   const bytes = new Uint8Array([0, 255, 128, 10]);
   mockFetch(t, async req => {
@@ -655,10 +711,13 @@ test("all checkin outcomes are accepted; results are validated, filtered and red
     const result = await createProviderCheckin({ ...base, checkin: code(source) })();
     assert.equal(result.outcome, "failed"); assert.doesNotMatch(result.message, /configured-key/);
   }
-  const result = await createProviderCheckin({ ...base, headers: { cookie: "private-cookie" }, checkin: code(`
-    return { outcome: "done", message: ctx.key + " private-cookie", credit: NaN, streak: -1, until: "2027-01-01T00:00:00Z", token: ctx.key };
-  `) })();
-  assert.deepEqual(result, { outcome: "done", message: "[REDACTED] [REDACTED]", until: "2027-01-01T00:00:00.000Z" });
+  const result = await createProviderCheckin({ ...base, headers: { cookie: "private-cookie" }, checkin: {
+    ...code(`
+      return { outcome: "done", message: ctx.key + " private-cookie private-checkin-header", credit: NaN, streak: -1, until: "2027-01-01T00:00:00Z", token: ctx.key };
+    `),
+    headers: { "x-secret": "private-checkin-header" },
+  } })();
+  assert.deepEqual(result, { outcome: "done", message: "[REDACTED] [REDACTED] [REDACTED]", until: "2027-01-01T00:00:00.000Z" });
 });
 
 test("checkin deadlines cover noncooperative async code and abort helper fetch", async (t) => {

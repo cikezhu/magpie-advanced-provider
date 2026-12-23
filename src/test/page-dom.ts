@@ -1,11 +1,7 @@
 // happy-dom 测试驱动：挂载 Vue 配置页（与页面服务共用 page-build），
 // 提供旧版断言使用的 DOM 查询与事件辅助。
 import { Window } from "happy-dom";
-import { readFileSync, rmSync } from "node:fs";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { afterEach } from "node:test";
 import { classicScript, editorScript } from "../lib/page-build.ts";
@@ -42,18 +38,6 @@ interface Runtime {
   Date?: { now(): number };
 }
 
-// 编辑器产物只写一次临时文件；每个用例仍用不同查询串加载独立的模块实例。
-let editorAppFile: Promise<string> | undefined;
-function editorBundleFile(): Promise<string> {
-  return editorAppFile ??= (async () => {
-    const dir = await mkdtemp(join(tmpdir(), "magpie-page-"));
-    const file = join(dir, "app.mjs");
-    await writeFile(file, await editorScript());
-    process.once("exit", () => { rmSync(dir, { recursive: true, force: true }); });
-    return file;
-  })();
-}
-
 export interface PageHandle {
   window: Window;
   document: Document;
@@ -88,7 +72,7 @@ function fakeDate(stub: unknown): DateConstructor {
 export async function loadPage(options: TestOptions, runtime: Runtime = {}): Promise<PageHandle> {
   // 每个用例从关闭同步刷新开始：上一用例的同步刷新会干扰新应用异步初始化。
   disableSyncFlush();
-  const appFile = await editorBundleFile();
+  const appScript = await editorScript();
   const [checkinCron, logic] = await Promise.all([classicScript("checkin-cron"), classicScript("logic")]);
   const window = new Window({ url: "http://127.0.0.1:1/" }) as unknown as Window & globalThis.Window;
   // happy-dom 没有 canvas 2D 上下文：给 ECharts 一个足够用的桩，图表才能在测试里初始化。
@@ -170,6 +154,14 @@ export async function loadPage(options: TestOptions, runtime: Runtime = {}): Pro
       revision = `fixture-revision-${++version}`;
       return Response.json({ options: saved, revision, registrationChanged: runtime.registrationChanged ?? false });
     }
+    if (url === "api/checkin/user-agent") {
+      assert.equal(init.method, "POST");
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.redirect, "error");
+      assert.equal(new Headers(init.headers).get("x-page-token"), runtime.token ?? "page-token-fixture");
+      assert.deepEqual(JSON.parse(String(init.body)), {});
+      return Response.json({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36" });
+    }
     if (url === "api/overview" && !runtime.overviewPage) return Response.json({ accounts: [] });
     if (runtime.fetch) return await runtime.fetch(url, init);
     if (url === "api/telegram/status") return Response.json({ state: "empty" });
@@ -196,10 +188,8 @@ export async function loadPage(options: TestOptions, runtime: Runtime = {}): Pro
   runClassic(readFileSync(new URL("../../page/telegram-config.js", import.meta.url), "utf8"));
   runClassic(logic);
 
-  // 每次挂载都加载新的模块实例，避免跨用例状态泄漏：静态 import 只能取一次模块，
-  // 带查询串的动态 import 让每个测试得到独立的 Vue 模块图谱。
-  const stamp = Date.now() + "-" + Math.random().toString(36).slice(2);
-  await import(`${pathToFileURL(appFile).href}?t=${stamp}`);
+  // 编辑器产物是经典脚本；直接执行获得独立作用域，避免 ESM 缓存长期保留几十份模块实例。
+  new Function(appScript)();
   const settle = async (ms = 30) => { await new Promise((resolve) => nativeTimers.setTimeout(resolve, ms)); };
   // 初始化可能经过令牌刷新等多轮请求；等待主视图出现再继续（最长 2 秒）。
   for (let waited = 0; waited < 2000 && !document.querySelector("nav.sidebar"); waited += 10) await settle(10);

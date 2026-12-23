@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { managedIdleGraceMs, startService, type StartedService } from "../lib/page-service.ts";
 import { ensurePrivateDirectory } from "../lib/private-files.ts";
+import { serviceVersion } from "../lib/service-contract.ts";
 import { writePrivateFile } from "../lib/session-store.ts";
 
 interface Lease { request: ClientRequest; response: IncomingMessage; destroy(): void }
@@ -62,7 +63,7 @@ async function available(origin: string) {
   await editor.text();
   const health = await fetch(origin + "/internal/health", { signal: AbortSignal.timeout(2000) });
   assert.equal(health.status, 200);
-  assert.deepEqual(await health.json(), { service: "advanced-provider", version: 5 });
+  assert.deepEqual(await health.json(), { service: "advanced-provider", version: serviceVersion });
 }
 
 async function gone(service: StartedService, directory: string, origin: string) {

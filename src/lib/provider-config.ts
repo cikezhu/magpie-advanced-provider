@@ -4,7 +4,7 @@ import { presets } from "./checkin/registry.ts";
 import type { Policy, StatefulPolicy } from "./core.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 
-export type CheckinConfig = { timeoutMs?: number; refreshToken?: string } & (
+export type CheckinConfig = { timeoutMs?: number; refreshToken?: string; headers?: Record<string, string> } & (
   | { type: "preset"; preset: string }
   | { type: "module" | "upload" | "code"; source: string }
 );
@@ -362,6 +362,12 @@ export function validateCheckin(checkin?: false | JsonObject, credential?: unkno
   if (!["preset", "module", "upload", "code"].includes(checkin.type)) throw new Error("checkin.type 必须是 preset、module、upload 或 code");
   if (Object.hasOwn(checkin, "credential") || Object.hasOwn(checkin, "credentials")) throw new Error("签到凭据必须配置在对应 API key 的 cred 字段，不再支持 checkin.credential/credentials");
   if (checkin.refreshToken !== undefined && typeof checkin.refreshToken !== "string") throw new Error("checkin.refreshToken 必须是字符串");
+  if (checkin.headers !== undefined) {
+    if (!checkin.headers || typeof checkin.headers !== "object" || Array.isArray(checkin.headers)
+      || Object.values(checkin.headers).some((value) => typeof value !== "string")) throw new Error("checkin.headers 必须是名称到字符串值的对象");
+    if (Object.keys(checkin.headers).some((name) => /^(authorization|x-api-key|api-key|cookie|proxy-authorization)$/i.test(name)))
+      throw new Error("checkin.headers 不要包含认证信息或 Cookie，认证请使用 key");
+  }
   if (checkin.type === "preset") {
     if (!presets.has(checkin.preset)) throw new Error("checkin.preset 无效");
     if (credential !== undefined && typeof credential !== "string") throw new Error(`${checkin.preset} 预设的 API key cred 必须是字符串`);

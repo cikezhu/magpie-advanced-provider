@@ -19,17 +19,20 @@ export interface FieldFrameProps {
   noReset?: boolean;
   error?: string;
   reset?: () => void;
+  actions?: VNode | VNode[];
 }
 
 /** 字段外壳：标题、重置按钮、控件、提示与错误文本。 */
 export function FieldFrame(props: FieldFrameProps, children: (VNode | null | undefined | false)[]): VNode {
   const invalid = !!props.error && props.error.length > 0;
+  const actions = props.actions ? (Array.isArray(props.actions) ? props.actions : [props.actions]) : [];
+  const reset = props.own && !props.noReset && props.reset
+    ? h(Button, { variant: "ghost", size: "xs", class: "field-reset", title: "清除此项，恢复继承或默认值", onClick: props.reset }, "重置")
+    : null;
   return h("div", { class: cn("field", props.wide && "wide", props.disabled && "disabled", invalid && "invalid") },
     h("div", { class: "field-head" },
       h("label", {}, props.label),
-      props.own && !props.noReset && props.reset
-        ? h(Button, { variant: "ghost", size: "xs", class: "field-reset", title: "清除此项，恢复继承或默认值", onClick: props.reset }, "重置")
-        : null),
+      actions.length ? h("div", { class: "field-actions" }, ...actions, reset) : reset),
     ...children.filter((child): child is VNode => child !== null && child !== undefined && child !== false),
     props.hint ? h("p", { class: "hint" }, props.hint) : null,
     h("span", { class: "error-text", role: "alert" }, props.error));

@@ -218,6 +218,10 @@ declare var AutocompactLogic: PageLogic;
     if (Object.hasOwn(checkin, "credentials") && (!Array.isArray(checkin.credentials) || !checkin.credentials.length
       || checkin.credentials.some((value) => typeof value !== "string" || !value.trim()))) add("checkin.credentials", "旧版签到凭据必须是非空字符串数组");
     if (checkin.refreshToken !== undefined && typeof checkin.refreshToken !== "string") add("checkin.refreshToken", "必须是字符串");
+    if (checkin.headers !== undefined) {
+      if (!isObj(checkin.headers) || Object.values(checkin.headers).some((value) => typeof value !== "string")) add("checkin.headers", "必须是名称到字符串值的对象");
+      else if (Object.keys(checkin.headers).some((name) => /^(authorization|x-api-key|api-key|cookie|proxy-authorization)$/i.test(name))) add("checkin.headers", "不要包含认证信息或 Cookie，认证请使用 key");
+    }
     if (checkin.type === "preset") {
       if ((!partial || checkin.preset !== undefined) && !PRESETS.has(checkin.preset)) {
         const ids = Array.from(PRESETS.keys());

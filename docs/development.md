@@ -110,7 +110,7 @@ npm run service -- --stop           # 停止当前用户服务
   - 宿主侧下游 WebSocket 经 `auth.loader.webSocket` 暴露，服务端在 `/internal/providers/<id>/accounts/<keyId>/v1/responses` 接受升级。
 - 推理、模型发现、余额和签到请求都会自动识别阿里云 WAF 挑战。验证码由纯 JavaScript 求解器在本地 DOM 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求通过 `user-agents` 真实 UA 数据集随机选择 Windows 桌面 Chrome UA，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。
 - `retry` 字段：`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
-- `headers` 随推理、同供应商摘要、原生压缩、alpha 搜索、模型发现（`GET /models`）、余额查询和签到请求发送；`global` < 模板 < 供应商按名称逐项覆盖，认证仍由 `key` 提供。
+- `headers` 随推理、同供应商摘要、原生压缩、alpha 搜索、模型发现（`GET /models`）、余额查询和签到请求发送；`global` < 模板 < 供应商按名称逐项覆盖，认证仍由 `key` 提供。`checkin.headers` 仅作用于签到请求，并覆盖合并后的固定 `headers`；配置页“生成 UA”按钮调用配置页服务 `POST /api/checkin/user-agent`，复用同一 Windows 桌面 Chrome UA 生成函数。
 
 ## 余额查询
 

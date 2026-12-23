@@ -397,6 +397,7 @@ details.card.collapsible > summary,
 .field.disabled { opacity: 0.55; }
 .field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 20px; }
 .field-head label { color: var(--foreground); font-size: 13px; font-weight: 560; line-height: 1.35; }
+.field-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .field-reset { height: 22px; padding: 0 6px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; opacity: 0; transition: opacity 0.15s ease, color 0.15s ease; }
 .field:hover .field-reset, .field:focus-within .field-reset { opacity: 1; }
 .field-reset:hover { color: var(--primary); }

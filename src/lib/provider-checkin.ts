@@ -64,13 +64,15 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
     let wafer: WaferClient | undefined;
     try {
       const baseURLs = providerBaseURLs(config), keys = providerCredentials(config, config.id), protocol = protocolOf(config);
-      const headers = accountHeaders(config.headers ?? {}, keys[0], protocol);
       const fixedHeaders = new Headers(config.headers ?? {});
+      for (const [name, value] of Object.entries(checkin.headers ?? {})) fixedHeaders.set(name, value);
       fixedHeaders.delete("authorization"); fixedHeaders.delete("x-api-key"); fixedHeaders.delete("api-key");
       fixedHeaders.delete("cookie"); fixedHeaders.delete("proxy-authorization");
+      const headers = accountHeaders(fixedHeaders, keys[0], protocol);
       const credential = typeof config.cred === "string" ? config.cred : "";
       const refreshToken = checkin.refreshToken ?? "";
-      const secrets = [...keys, ...Object.values(config.headers ?? {}), credential, credential.trim(), credential.trim().replace(/^Bearer\s+/i, ""), refreshToken, refreshToken.trim()];
+      const secrets = [...keys, ...Object.values(config.headers ?? {}), ...Object.values(checkin.headers ?? {}),
+        credential, credential.trim(), credential.trim().replace(/^Bearer\s+/i, ""), refreshToken, refreshToken.trim()];
       const deadline = new Promise<never>((_, reject) => {
         timer = setTimeout(() => { controller.abort(); reject(new Error("Checkin timed out")); }, checkin.timeoutMs ?? 30000);
       });

@@ -175,6 +175,24 @@ test("sandbox preflight only allows authorized page APIs, no credentials, exact 
   assert.equal((await api("status")).status, 403);
 });
 
+test("checkin user agent endpoint requires page authorization and returns a Windows desktop Chrome UA", async t => {
+  const { base, headers } = await fixture(t);
+  const url = base + "api/checkin/user-agent";
+  const post = (body: unknown = {}, overrides = {}) => fetch(url, {
+    method: "POST", headers: { ...headers, ...overrides }, body: JSON.stringify(body),
+  });
+  assert.equal((await post({}, { "X-Page-Token": "service-token-fixture" })).status, 403);
+  assert.equal((await post({}, { Origin: "https://hostile.example" })).status, 403);
+  assert.equal((await post({}, { "Content-Type": "text/plain" })).status, 415);
+  assert.equal((await fetch(url, { headers })).status, 405);
+  assert.equal((await post({ extra: true })).status, 400);
+  const response = await post();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const { userAgent } = await response.json();
+  assert.match(userAgent, /^Mozilla\/5\.0 \(Windows NT 10\.0; Win64; x64\) AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/\d+\.\d+\.\d+\.\d+ Safari\/537\.36$/);
+});
+
 test("login requests cap both declared and streamed JSON, and never echo a secret or SDK error", async (t) => {
   const { base, api, headers } = await fixture(t);
   const url = base + "api/telegram/password";

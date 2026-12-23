@@ -19,6 +19,7 @@ import { BODY_LIMIT, headersFrom } from "./session-http.ts";
 import { configurations, resolveVirtualPoolAccount, type ProviderOptions } from "./provider-runtime.ts";
 import { LoginError, TelegramLogins } from "./telegram/login.ts";
 import { hasCheckinCredential, providerAccounts } from "./provider-config.ts";
+import { createWafBrowserUserAgent } from "./waf-user-agent.ts";
 
 const endpoints = /^\/api\/telegram\/(status|start|poll|password|cancel|forget)$/;
 const configEndpoints: Record<string, true> = { "/api/config/get": true, "/api/config/set": true, "/api/config/export": true };
@@ -246,12 +247,13 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
       const endpoint = endpoints.exec(path);
       const isConfig = Object.hasOwn(configEndpoints, path);
       const isCheckin = path === "/api/checkin/run";
+      const isUserAgent = path === "/api/checkin/user-agent";
       const isUsage = path === "/api/usage/refresh";
       const isTakeoverCatalog = path === "/api/takeover/catalog";
       const isOverview = path === "/api/overview";
       const isFailures = path === "/api/failures";
       const isRestart = path === "/api/service/restart";
-      if (endpoint || isConfig || isCheckin || isUsage || isTakeoverCatalog || isOverview || isFailures || isRestart) {
+      if (endpoint || isConfig || isCheckin || isUserAgent || isUsage || isTakeoverCatalog || isOverview || isFailures || isRestart) {
         const sandbox = req.headers.origin === "null";
         if (!sandbox && req.headers.origin !== origin) return fail(res, 403, "来源无效");
         if (sandbox) res.setHeader("Access-Control-Allow-Origin", "null");
@@ -265,6 +267,12 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
         if (req.headers["x-page-token"] !== token) return fail(res, 403, "配置页已失效，请刷新页面");
         if (isConfig) return await configRequest(req, res, state, path.endsWith("/get") ? "get" : path.endsWith("/export") ? "export" : "set");
         if (isCheckin) return await checkinRequest(req, res, state);
+        if (isUserAgent) {
+          const body = await readJson(req, res, maxLoginBody);
+          if (!body) return;
+          if (Object.keys(body).length) return fail(res, 400);
+          return json(res, 200, { userAgent: createWafBrowserUserAgent() });
+        }
         if (isUsage) return await usageRequest(req, res, state);
         if (isOverview) {
           const body = await readJson(req, res, maxLoginBody);

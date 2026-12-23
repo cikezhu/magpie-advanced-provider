@@ -60,6 +60,17 @@ export async function pageFetch(path: string, body: unknown, options: { keepaliv
   return send();
 }
 
+/** 由配置页服务从真实 UA 数据集生成 Windows 桌面 Chrome UA。 */
+export async function generateWafUserAgent(): Promise<string> {
+  let response: Response;
+  let reply: unknown;
+  try { response = await pageFetch("api/checkin/user-agent", {}); reply = await response.json(); }
+  catch { throw new Error(connectionError); }
+  if (!response.ok) throw new Error(isObj(reply) && typeof reply.error === "string" ? reply.error : connectionError);
+  if (!isObj(reply) || typeof reply.userAgent !== "string" || !reply.userAgent) throw new Error(connectionError);
+  return reply.userAgent;
+}
+
 export async function exportJson(): Promise<{ options: PageObject; warnings: string[] }> {
   if (!pageToken) await refreshPageToken();
   if (!pageToken) throw new Error(reopenPage);

@@ -1,11 +1,12 @@
 // 供应商签到字段：签到方式（继承/关闭/预设/自定义）、预设选择、自定义代码与上传、超时等。
 import { defineComponent, ref, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
-import { touch, refreshMain, isObj, showStatus } from "./runtime.ts";
-import { FieldFrame } from "./fields.ts";
+import { touch, refreshMain, isObj, showStatus, generateWafUserAgent } from "./runtime.ts";
+import { FieldFrame, KvList } from "./fields.ts";
 import { CodeEditor } from "./json.ts";
 import type { FormCtx } from "./form.ts";
 import type { SectionField } from "./sections.ts";
+import { Button } from "./components/ui/button.ts";
 import { Input } from "./components/ui/input.ts";
 import { NativeSelect } from "./components/ui/native-select.ts";
 
@@ -32,6 +33,7 @@ export const CheckinField = defineComponent({
   setup(props) {
     const stashMode = ref<string>("");
     const uploadRequest = ref(0);
+    const generatingUserAgent = ref(false);
 
     const merged = (ctx: FormCtx) => L.mergeConfig({ checkin: L.clone(ctx.inherited.checkin) }, ctx.layer.checkin === undefined ? {} : { checkin: ctx.layer.checkin }).checkin;
 
@@ -136,6 +138,39 @@ export const CheckinField = defineComponent({
               onInput: (e: Event) => { ctx.set(["checkin", "refreshToken"], (e.target as HTMLInputElement).value); touch(); } }),
           ]));
         }
+        const effectiveHeaders = isObj(effective.headers) ? effective.headers : {};
+        const headerEntries = Object.entries(effectiveHeaders) as [string, unknown][];
+        const writeHeaders = (entries: [string, unknown][]) => {
+          ctx.set(["checkin", "headers"], entries.length ? Object.fromEntries(entries) : undefined);
+        };
+        const generateUserAgent = async () => {
+          if (generatingUserAgent.value) return;
+          generatingUserAgent.value = true;
+          try {
+            const userAgent = await generateWafUserAgent();
+            const current = merged(ctx);
+            const currentHeaders = isObj(current) && isObj(current.headers) ? current.headers : {};
+            const inheritedName = Object.keys(currentHeaders).find((name) => name.trim().toLowerCase() === "user-agent");
+            const ownCheckin = isObj(ctx.layer.checkin) ? ctx.layer.checkin : undefined;
+            const ownHeaders = ownCheckin && isObj(ownCheckin.headers) ? ownCheckin.headers : {};
+            const next = Object.entries(ownHeaders).map(([name, value]) => [name, value] as [string, unknown]);
+            const existing = next.find(([name]) => name.trim().toLowerCase() === "user-agent");
+            if (existing) existing[1] = userAgent;
+            else next.push([inheritedName ?? "User-Agent", userAgent]);
+            ctx.set(["checkin", "headers"], Object.fromEntries(next));
+            touch();
+          } catch (error) {
+            showStatus(`生成 UA 失败：${(error as Error).message ?? error}`, "error");
+          } finally {
+            generatingUserAgent.value = false;
+          }
+        };
+        parts.push(FieldFrame({
+          label: "签到请求头", wide: true, hint: "覆盖固定请求头；认证与 Cookie 由密钥和签到会话处理。",
+          own: own !== undefined && isObj(own) && Object.hasOwn(own, "headers"),
+          reset: () => { ctx.set(["checkin", "headers"], undefined); refreshMain(); },
+          actions: h(Button, { variant: "outline", size: "xs", disabled: generatingUserAgent.value, onClick: () => { void generateUserAgent(); } }, "生成 UA"),
+        }, [h(KvList, { entries: headerEntries, addLabel: "添加请求头", onChange: writeHeaders })]));
       }
       if (sourceEditor) parts.push(FieldFrame({ label: sourceDef.label, wide: true, hint: sourceDef.hint, own: own !== undefined && isObj(own) && Object.hasOwn(own, "source"),
         reset: () => { ctx.set(["checkin", "source"], undefined); refreshMain(); touch(); } }, [sourceEditor]));

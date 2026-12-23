@@ -2,28 +2,9 @@ import { Agent as HttpAgent, request as httpRequest, type ClientRequest } from "
 import { request as httpsRequest } from "node:https";
 import { connect as tlsConnect, type TLSSocket } from "node:tls";
 import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync } from "node:zlib";
-import UserAgent, { type Filter } from "user-agents";
 import { proxyFor } from "./upstream-websocket.ts";
-
-const WAF_BROWSER_FILTER: Filter = [
-  { deviceCategory: "desktop", platform: "Win32" },
-  /^Mozilla\/5\.0 \(Windows NT 10\.0; Win64; x64\) AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/\d+\.\d+\.\d+\.\d+ Safari\/537\.36$/,
-];
-
-let wafBrowserAgents: UserAgent | undefined;
-
-export function createWafBrowserUserAgent() {
-  wafBrowserAgents ??= new UserAgent(WAF_BROWSER_FILTER);
-  return wafBrowserAgents.random().toString();
-}
-
-export function wafBrowserChromeVersion(userAgent: string) {
-  return /(?:Chrome|Chromium)\/(\d+(?:\.\d+){0,3})/.exec(userAgent)?.[1] ?? "159.0.0.0";
-}
-
-export function wafBrowserChromeMajor(userAgent: string) {
-  return wafBrowserChromeVersion(userAgent).split(".")[0];
-}
+import { createWafBrowserUserAgent } from "./waf-user-agent.ts";
+export { createWafBrowserUserAgent, wafBrowserChromeMajor, wafBrowserChromeVersion } from "./waf-user-agent.ts";
 
 export const WAF_BROWSER_UA = createWafBrowserUserAgent();
 

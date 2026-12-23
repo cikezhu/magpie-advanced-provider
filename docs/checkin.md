@@ -67,6 +67,7 @@ flowchart LR
 }
 ```
 
+- 签到请求头可在 `checkin.headers` 中单独设置，覆盖全局、模板与供应商合并后的固定 `headers`；不要填写认证信息或 Cookie。配置页对应字段为“签到请求头”，点击“生成 UA”会从真实 Windows 桌面 Chrome UA 数据集随机生成并写入 `User-Agent`。
 - 网页 refresh token 预设首次签到时换取 access token，轮换后的令牌保存在 `stateDir/checkin/`，不回写配置。该目录含明文令牌，请限制访问权限。
 - NewAPI通用要求首个 Base URL 使用 HTTPS，`cred` 直接填写 `access_token`（可带 `Bearer ` 前缀），使用 `/api/user/checkin` 查询状态和签到。自动续期时填写 JSON 字符串 `{"access_token":"…","new_api_refresh":"…"}`，`new_api_refresh` 为可选 Cookie 值，仅在收到 401 后调用 `/api/user/auth/refresh`；轮换后的令牌保存在私有签到状态。
 - refresh token 失效后，重新登录站点并更新对应账号的 `cred`。
@@ -154,7 +155,7 @@ Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号�
 - `timeoutMs` 默认 `30000`，最小 `100`，不支持 `0`。
 - 超时取消异步等待、`ctx.fetch` 和 Telegram 操作，无法中断同步死循环。
 - `ctx.fetch` 不跟随重定向，普通网络错误不自动重试；wafer-ts 或阿里云 WAF 求解成功后最多重放一次原请求。使用全局 `fetch` 时请传入 `ctx.signal`。
-- `ctx.fetch` 默认附带全局、模板与供应商合并后的固定 `headers`（不包含认证）；请求自身的 `headers` 优先。需要认证时显式传入 `headers: ctx.headers`。
+- `ctx.fetch` 默认附带全局、模板与供应商合并后的固定 `headers`，再叠加 `checkin.headers`（均不包含认证与 Cookie）；请求自身的 `headers` 优先。需要认证时显式传入 `headers: ctx.headers`。
 
 `ctx` 字段：
 
@@ -165,7 +166,7 @@ Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号�
 | `key` / `keys` | 首个推理密钥和密钥池 |
 | `credential` | 当前账号绑定的 `cred`，省略为 `""` |
 | `telegram` | 仅匹配全局账号时提供 |
-| `headers` | 合并后的固定请求头及首个密钥的认证信息 |
+| `headers` | 合并后的固定请求头、`checkin.headers` 及首个密钥的认证信息 |
 | `signal` | 超时或结束时取消的 `AbortSignal` |
 | `fetch` | 发起请求，默认附带固定请求头且不带认证 |
 | `provider` | 供应商描述副本 |
@@ -198,7 +199,7 @@ return reply.text === "今日签到成功" ? { outcome: "claimed" } : { outcome:
 
 ### 签到与余额请求
 
-签到的 `ctx.fetch` 与余额获取请求使用 [wafer-ts](https://github.com/originalFactor/wafer-ts)。HTTP 传输沿用宿主 `fetch`，保留 `http1Only`、`rejectUnauthorized`、禁止重定向与请求超时设置；推理、模型发现、余额和签到请求都会自动识别并处理阿里云 WAF 挑战。签到的 `ctx.fetch` 默认附带全局、模板与供应商合并后的固定 `headers`（不包含认证），请求自身的 `headers` 优先。
+签到的 `ctx.fetch` 与余额获取请求使用 [wafer-ts](https://github.com/originalFactor/wafer-ts)。HTTP 传输沿用宿主 `fetch`，保留 `http1Only`、`rejectUnauthorized`、禁止重定向与请求超时设置；推理、模型发现、余额和签到请求都会自动识别并处理阿里云 WAF 挑战。签到的 `ctx.fetch` 默认附带全局、模板与供应商合并后的固定 `headers`，再叠加 `checkin.headers`（均不包含认证与 Cookie），请求自身的 `headers` 优先。配置页“签到请求头”可单独编辑这些请求头，并通过“生成 UA”按钮生成随机 Windows 桌面 Chrome UA。
 
 - 每次签到使用独立 Cookie 会话，同次执行的请求可以复用站点 Cookie；账号之间和不同执行之间相互隔离。
 - 余额请求使用单次请求 Cookie 会话，密钥池共享 60 秒总时限，最多同时查询 4 个 key。

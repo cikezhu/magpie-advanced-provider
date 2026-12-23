@@ -182,6 +182,11 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
     { type: "module", source: "./checkin.mjs", timeoutMs: 15000 },
     ...Array.from(presets.keys(), preset => ({ type: "preset", preset })),
     { type: "preset", preset: "xingchi", timeoutMs: 100 },
+    { type: "code", source: "return {};", headers: {} },
+    { type: "code", source: "return {};", headers: {
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "accept-language": "zh-CN,zh;q=0.9",
+    } },
     ...["module", "code"].flatMap((type) => ["", "custom-refresh"].map((refreshToken) => ({ type, source: "return {};", refreshToken }))),
     ...[null, false, 1, {}, [], "", "node:fs"].map((source) => ({ type: "preset", preset: "xingchi", source })),
   ];
@@ -191,6 +196,10 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
     ...[undefined, null, "", " \n ", 42, [], {}].map((source) => ({ type: "upload", source })),
     ...[undefined, null, "", " \n ", 42, [], {}].map((source) => ({ type: "code", source })),
     ...["https://example.test/checkin.mjs", "http://example.test/checkin.js", "data:text/javascript,export default 1", "node:fs", "file:///tmp/checkin.mjs", "ftp://example.test/checkin.js", "custom+module:x", "HTTPS://example.test/checkin.js", "C:relative.js"].map((source) => ({ type: "module", source })),
+    ...[null, [], "x", { "x-test": 1 }].map((headers) => ({ type: "code", source: "return {};", headers })),
+    ...["authorization", "X-API-Key", "api-key", "Cookie", "Proxy-Authorization"].map((name) => ({
+      type: "code", source: "return {};", headers: { [name]: "value" },
+    })),
     ...[0, 99, -100, 100.5, "15000", true, null, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1].flatMap((timeoutMs) => [
       { type: "code", source: "return {};", timeoutMs }, { type: "preset", preset: "xingchi", credential: "panel-jwt", timeoutMs },
     ]),
@@ -739,6 +748,67 @@ test("签到 UI 使用每个 API key 绑定的 cred，不提供独立签到凭�
   page.byLabel("异步函数体（source）").fire("input", 'return { outcome: "done" };');
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().providers.main.checkin, { type: "code", preset: "xingchi", source: 'return { outcome: "done" };' });
+  assert.deepEqual(L.validateAll(page.saved()), []);
+});
+
+test("签到请求头可编辑并通过生成 UA 按钮更新或新增 User-Agent", async () => {
+  const page = await loadPage(wrap({
+    ...base,
+    key: { key: "api-key", cred: JSON.stringify({ username: "alice", secret: "fixture" }) },
+    checkin: { type: "preset", preset: "agentrouter-account", headers: { "user-agent": "configured-agent", "x-extra": "keep" } },
+  }));
+  const headersField = () => page.field("签到请求头");
+  const generateButton = () => page.all(headersField()).find((el) => el.tag === "button" && el.textContent === "生成 UA");
+  const inputValues = () => page.all(headersField()).filter((el) => el.tag === "input").map((el) => el.value);
+  const pattern = /^Mozilla\/5\.0 \(Windows NT 10\.0; Win64; x64\) AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/\d+\.\d+\.\d+\.\d+ Safari\/537\.36$/;
+
+  assert.ok(headersField());
+  assert.deepEqual(inputValues(), ["user-agent", "configured-agent", "x-extra", "keep"]);
+  await generateButton()!.fire("click");
+  const updated = inputValues();
+  assert.equal(updated[0], "user-agent");
+  assert.match(updated[1], pattern);
+  assert.notEqual(updated[1], "configured-agent");
+  assert.equal(updated[2], "x-extra");
+  assert.equal(updated[3], "keep");
+
+  const reset = page.all(headersField()).find((el) => el.tag === "button" && el.textContent === "重置");
+  assert.ok(reset);
+  await reset!.fire("click");
+  assert.deepEqual(inputValues(), []);
+  await generateButton()!.fire("click");
+  const created = inputValues();
+  assert.equal(created[0], "User-Agent");
+  assert.match(created[1], pattern);
+  assert.equal(page.roots.save.disabled, false);
+  await page.roots.save.fire("click");
+  assert.equal(page.requests.filter((request) => request.action === "set").length, 1);
+  assert.deepEqual(L.validateAll(page.saved()), []);
+  assert.deepEqual(page.saved().providers.main.checkin.headers, { "User-Agent": created[1] });
+});
+
+test("生成 UA 只写入供应商自身签到请求头并保留继承项", async () => {
+  const page = await loadPage(wrap({
+    ...base,
+    key: { key: "api-key", cred: JSON.stringify({ username: "alice", secret: "fixture" }) },
+  }, {
+    global: { checkin: { type: "preset", preset: "agentrouter-account", headers: { "user-agent": "global-agent", "x-global": "keep" } } },
+  }));
+  const headersField = () => page.field("签到请求头");
+  const inputValues = () => page.all(headersField()).filter((el) => el.tag === "input").map((el) => el.value);
+  assert.deepEqual(inputValues(), ["user-agent", "global-agent", "x-global", "keep"]);
+  const generate = page.all(headersField()).find((el) => el.tag === "button" && el.textContent === "生成 UA");
+  assert.ok(generate);
+  await generate!.fire("click");
+  const values = inputValues();
+  assert.equal(values[0], "user-agent");
+  assert.match(values[1], /^Mozilla\/5\.0 \(Windows NT 10\.0; Win64; x64\) AppleWebKit\/537\.36 \(KHTML, like Gecko\) Chrome\/\d+\.\d+\.\d+\.\d+ Safari\/537\.36$/);
+  assert.notEqual(values[1], "global-agent");
+  assert.equal(values[2], "x-global");
+  assert.equal(values[3], "keep");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.checkin, { headers: { "user-agent": values[1] } });
+  assert.deepEqual(page.saved().global.checkin.headers, { "user-agent": "global-agent", "x-global": "keep" });
   assert.deepEqual(L.validateAll(page.saved()), []);
 });
 
