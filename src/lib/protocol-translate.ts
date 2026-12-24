@@ -184,12 +184,12 @@ function parseStop(value: unknown, protocol: Protocol): string[] | undefined {
 function parseResponsesRequest(body: JsonObject): CanonicalRequest {
   rejectUnknown(body, new Set(["model", "input", "instructions", "tools", "tool_choice", "max_output_tokens", "temperature", "top_p", "stream",
     "previous_response_id", "conversation", "store", "metadata", "prompt_cache_key", "include", "parallel_tool_calls", "user", "service_tier",
-    "background", "truncation", "stream_options", "reasoning", "text", "safety_identifier", "prompt_cache_retention", "max_tool_calls", "top_logprobs"]), "responses");
+    "background", "truncation", "stream_options", "reasoning", "text", "safety_identifier", "prompt_cache_retention", "max_tool_calls", "top_logprobs", "client_metadata"]), "responses");
   const messages: CanonicalMessage[] = [];
   if (typeof body.instructions === "string" && body.instructions.trim()) messages.push({ role: "system", parts: [{ type: "text", text: body.instructions }] });
   parseResponsesInput(body.input, messages);
   const extras: JsonObject = {};
-  for (const key of ["reasoning", "text", "include", "parallel_tool_calls"]) if (body[key] !== undefined) extras[key] = body[key];
+  for (const key of ["reasoning", "text", "include", "parallel_tool_calls", "client_metadata"]) if (body[key] !== undefined) extras[key] = body[key];
   return {
     source: "responses", model: str(body.model) ?? unsupported("请求缺少 model"), messages,
     tools: parseTools(body.tools, "responses"), ...(parseToolChoice(body.tool_choice, "responses") ? { toolChoice: parseToolChoice(body.tool_choice, "responses") } : {}),

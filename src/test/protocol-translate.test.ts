@@ -64,6 +64,16 @@ test("响应工具调用在协议之间双向转换", () => {
   assert.equal(responses.model, "public");
 });
 
+test("Responses client_metadata 保留在同协议上游请求中", () => {
+  const metadata = { source: "codex", session: "s1" };
+  const request = parseInferenceRequest("responses", {
+    model: "public", input: "hello", client_metadata: metadata,
+  });
+  assert.deepEqual(request.messages, [{ role: "user", parts: [{ type: "text", text: "hello" }] }]);
+  assert.deepEqual(encodeInferenceRequest(request, "responses", "upstream").client_metadata, metadata);
+  assert.throws(() => encodeInferenceRequest(request, "chat", "upstream"), TranslationError);
+});
+
 test("无法无损转换的字段和内容明确拒绝而不是丢弃", () => {
   const responses = parseInferenceRequest("responses", { model: "p", input: "hi", reasoning: { effort: "high" } });
   assert.throws(() => encodeInferenceRequest(responses, "chat", "m"), TranslationError);
