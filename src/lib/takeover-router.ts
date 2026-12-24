@@ -116,6 +116,39 @@ function jsonError(protocol: Protocol, status: number, message: string, code = "
   return Response.json(body, { status, headers: { "cache-control": "no-store" } });
 }
 
+function retryableStatus(status: number) {
+  return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function retryAfterDelay(value: string | null, maxDelayMs: number) {
+  if (!value) return undefined;
+  const text = value.trim();
+  if (!text) return undefined;
+  if (/^\d+$/.test(text)) {
+    const seconds = Number(text);
+    return Number.isFinite(seconds) ? Math.min(maxDelayMs, seconds * 1000) : undefined;
+  }
+  const timestamp = Date.parse(text);
+  return Number.isNaN(timestamp) ? undefined : Math.min(maxDelayMs, Math.max(0, timestamp - Date.now()));
+}
+
+function waitDelay(ms: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }
+    function onAbort() {
+      clearTimeout(timer);
+      reject(signal.reason ?? new Error("aborted"));
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 function upstreamMessage(text: string) {
   try {
     const body = JSON.parse(text) as JsonObject;
@@ -230,16 +263,6 @@ async function* synthesizeStream(response: CanonicalResponse): AsyncGenerator<Ca
 function modelFingerprint(model: ModelConfig) {
   const { headers: _headers, keys: _keys, ...rest } = model;
   return JSON.stringify(rest);
-}
-
-function waitDelay(ms: number, signal: AbortSignal) {
-  if (signal.aborted) return Promise.reject(signal.reason ?? new Error("aborted"));
-  if (ms <= 0) return Promise.resolve();
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  const onAbort = () => { clearTimeout(timer); reject(signal.reason ?? new Error("aborted")); };
-  const timer = setTimeout(() => { signal.removeEventListener("abort", onAbort); resolve(); }, ms);
-  signal.addEventListener("abort", onAbort, { once: true });
-  return promise;
 }
 
 export class TakeoverRouter {
@@ -518,7 +541,7 @@ export class TakeoverRouter {
     const origin = new URL(request.url).origin;
     let lastCandidate: Candidate | undefined;
     let lastRequestText: string | null = null;
-    let lastResponseMeta: { status?: number | null; contentType?: string | null; headers?: Record<string, string> | null; body?: string | null } = {};
+    let lastResponseMeta: { status?: number | null; contentType?: string | null; headers?: Record<string, string> | null; body?: string | null; retryAfterMs?: number } = {};
     const switchKeyRetries = candidates.every((candidate) => candidate.pool) ? candidates[0]?.switchKeyRetries : undefined;
     const maxCandidates = switchKeyRetries !== undefined ? Math.min(candidates.length, switchKeyRetries + 1) : candidates.length;
 
@@ -565,7 +588,8 @@ export class TakeoverRouter {
         const detail = errorDetailFromResponse(text, base.status, candidate);
         this.reportFailure(candidate, request, { error: "http_error", detail, status: base.status, contentType: contentTypeHeader,
           requestHeaders: baseRequestHeaders, requestBody: bodyText, responseHeaders: headers, responseBody: body });
-        return { failure: { status: base.status, error: "http_error", message: detail.message, code: "http_error" }, retryable: false };
+        const retryAfterMs = retryableStatus(base.status) ? retryAfterDelay(response.headers.get("retry-after"), candidate.retryDelay.maxDelayMs) : undefined;
+        return { failure: { status: base.status, error: "http_error", message: detail.message, code: "http_error" }, retryable: retryableStatus(base.status), ...(retryAfterMs === undefined ? {} : { retryAfterMs }) };
       }
       const contentType = response.headers.get("content-type") ?? "";
       const sse = contentType.includes("text/event-stream");
@@ -620,9 +644,10 @@ export class TakeoverRouter {
     for (let candidateIndex = 0; candidateIndex < maxCandidates; candidateIndex++) {
       const candidate = candidates[candidateIndex];
       let inPlace = 0;
+      let lastRetryAfterMs: number | undefined;
       while (true) {
         if (request.signal.aborted) return { response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") };
-        let outcome: { response: Response } | { failure: AttemptFailure; retryable: boolean };
+        let outcome: { response: Response } | { failure: AttemptFailure; retryable: boolean; retryAfterMs?: number };
         try { outcome = await attemptOne(candidate); }
         catch (error) {
           if (error instanceof TranslationError) { lastFailure = { status: 422, message: error.message, error: "translation_error" }; break; }
@@ -630,10 +655,13 @@ export class TakeoverRouter {
         }
         if ("response" in outcome) return { response: outcome.response };
         lastFailure = outcome.failure;
+        lastRetryAfterMs = outcome.retryAfterMs;
         if (lastFailure.error === "cancelled") return { response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") };
         if (outcome.retryable && inPlace < candidate.retries) {
           inPlace++;
-          const delay = Math.min(candidate.retryDelay.maxDelayMs, candidate.retryDelay.initialDelayMs === 0 ? 0 : candidate.retryDelay.initialDelayMs * 2 ** Math.min(inPlace - 1, 31));
+          const exponential = candidate.retryDelay.initialDelayMs === 0 ? 0
+            : candidate.retryDelay.initialDelayMs * 2 ** Math.min(inPlace - 1, 31);
+          const delay = Math.min(candidate.retryDelay.maxDelayMs, lastRetryAfterMs ?? exponential);
           try { await waitDelay(delay, request.signal); } catch { return { response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") }; }
           continue;
         }
