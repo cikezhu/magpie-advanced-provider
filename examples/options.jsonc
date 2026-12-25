@@ -256,10 +256,12 @@
       // 单账号（key 为单个密钥字符串或单密钥对象）使用 maxRetries；账号池使用 pool.sameKeyRetries 与 pool.switchKeyRetries。
       // 第 n 次重试前等待 min(maxDelayMs, initialDelayMs × 2^(n-1))；n 为本次请求内的重试序号。
       // 每次尝试一个 key 时会先按顺序试完该 key 的全部 baseURL，全部失败后才退避并重试该 key。
-      // 账号池每个 key 最多尝试一次；pool.switchKeyRetries 省略时保持现有“尝试所有 key”，设置后限制换 key 次数（0 只用当前 key）。
+      // 账号池每个 key 最多尝试一次；pool.switchKeyRetries 省略时尝试所有 key，设置后限制换 key 次数（0 只用当前 key），超过 key 数时循环回到前面的 key。
+      // 接管路由多候选可用 rounds 控制完整轮询轮数（默认 1）：大于 1 时一轮失败后回到前面的候选，只重试上一轮可重试失败的候选。
       // 同一 key 原地重试复用上游 session ID；换 key 仍生成新 session ID；只有 2xx 才更新会话 key 绑定。
       // "retry": {
       //   "maxRetries": 2,
+      //   "rounds": 1,
       //   "initialDelayMs": 500,
       //   "maxDelayMs": 30000,
       //   "pool": { "sameKeyRetries": 1, "switchKeyRetries": 2 }

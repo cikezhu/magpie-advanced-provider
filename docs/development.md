@@ -109,7 +109,7 @@ npm run service -- --stop           # 停止当前用户服务
   - 握手遵循 `rejectUnauthorized`，并像 HTTP 请求一样读取 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`（仅支持 HTTP CONNECT 代理）。`stream: false` 请求读到终止事件后返回其中的 response JSON。
   - 宿主侧下游 WebSocket 经 `auth.loader.webSocket` 暴露，服务端在 `/internal/providers/<id>/accounts/<keyId>/v1/responses` 接受升级。
 - 推理、模型发现、余额和签到请求都会自动识别阿里云 WAF 挑战。验证码由纯 JavaScript 求解器在本地 DOM 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求通过 `user-agents` 真实 UA 数据集随机选择 Windows 桌面 Chrome UA，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。
-- `retry` 字段：`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
+- `retry` 字段：`maxRetries`、`rounds`（默认 `1`）、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
 - `headers` 随推理、同供应商摘要、原生压缩、alpha 搜索、模型发现（`GET /models`）、余额查询和签到请求发送；`global` < 模板 < 供应商按名称逐项覆盖，认证仍由 `key` 提供。`checkin.headers` 仅作用于签到请求，并覆盖合并后的固定 `headers`；配置页“生成 UA”按钮调用配置页服务 `POST /api/checkin/user-agent`，复用同一 Windows 桌面 Chrome UA 生成函数。
 
 ## 余额查询
@@ -153,7 +153,8 @@ npm run service -- --stop           # 停止当前用户服务
 - 网络异常、单次尝试超时、HTTP `408`、`429`、`5xx` 触发指数退避；其他 `4xx` 不原地重试。
 - 同一供应商内仍按 fallback 规则立即换 `baseURL` 或 key；收到 2xx 后不再重试，正文/SSE 中途错误也不重试。
 - 单账号使用 `maxRetries`（默认 `0`），每次试完当前 key 的全部地址后再等待重试。
-- 账号池使用 `pool.sameKeyRetries`（默认 `0`）与 `pool.switchKeyRetries`；省略 `switchKeyRetries` 时尝试全部 key，设为 `0` 时只使用当前 key。
+- 账号池使用 `pool.sameKeyRetries`（默认 `0`）与 `pool.switchKeyRetries`；省略 `switchKeyRetries` 时尝试全部 key，设为 `0` 时只使用当前 key；超过 key 数时循环回到前面的 key。
+- `rounds`（默认 `1`）控制接管路由多候选的完整轮询轮数：`1` 按候选顺序各试一次；大于 `1` 时一轮失败后回到前面的候选，只重试上一轮可重试失败的候选，不可重试的 `4xx` 等不会再次尝试。
 - 第 `n` 次重试前等待 `min(maxDelayMs, initialDelayMs × 2^(n-1))`；有效 `Retry-After` 优先，并受 `maxDelayMs` 约束。
 - 等待可被请求取消或静默超时中断，且不重置静默超时。
 - 同 key 原地重试复用上游 session ID；换 key 生成新 session ID；只有最终 2xx 才更新会话 key 绑定。
@@ -195,7 +196,7 @@ npm run service -- --stop           # 停止当前用户服务
 - 原生压缩端点、`alpha/search`、生图与文件管理以及无法无损表示的内置/托管工具、加密内容等不会跨协议模拟：发出请求前可拒绝并尝试下一候选；已经返回 2xx 后按公开协议报错。上游自己的压缩、摘要和会话仍在目标协议里执行。
 - 接管会话层保存公开协议侧的历史与响应引用，因此 `previous_response_id` 等后续请求可以换供应商甚至换协议继续同一会话；非流式响应中的加密或仅原上游可理解的内容只允许同一来源、协议和目标使用。流式输出中的提供方专有加密签名不写入会话历史，依赖这些签名续接工具调用的模型在换路由后可能被上游拒绝。
 - 任一候选返回网络错误、非 2xx 或请求无法转换时，尝试下一候选。
-- 上游返回 2xx 后，接管路由先读取并缓冲上游 SSE，只有收到终态才提交会话并一次性返回公开流/响应；首次成功前不向客户端发送半截响应。流在终态前报错时，把已经收集的 assistant 文本、推理和工具调用追加到下一轮输入；单账号 `retry.maxRetries`、账号池 `retry.pool.sameKeyRetries` 控制同一 key 的原地重试次数，`retry.pool.switchKeyRetries` 省略时尝试全部 key，设为 `0` 只使用当前 key，预算耗尽后按顺序切换下一个候选。
+- 上游返回 2xx 后，接管路由先读取并缓冲上游 SSE，只有收到终态才提交会话并一次性返回公开流/响应；首次成功前不向客户端发送半截响应。流在终态前报错时，把已经收集的 assistant 文本、推理和工具调用追加到下一轮输入；单账号 `retry.maxRetries`、账号池 `retry.pool.sameKeyRetries` 控制同一 key 的原地重试次数，`retry.pool.switchKeyRetries` 省略时尝试全部 key，设为 `0` 只使用当前 key，超过 key 数时循环回到前面的 key；`retry.rounds` 控制完整轮询轮数，可在一轮失败后回到前面的候选再试，不可重试失败不参与重试。
 - 无法恢复时返回最后一次失败详情：优先上游 `error.message`，没有时返回 HTTP 状态码（`Upstream returned HTTP <status>`）或连接错误类型/码，消息在返回前脱敏。
 - 接管模式的候选网络错误、非 2xx、mid-response 错误、每次重试和最终失败都会写入失败记录，`providerId` 为 `advanced-provider`，`accountId` 为 `底层供应商/账号:keyHash`；请求头、响应体和错误消息按凭据脱敏，取消的请求不记录。
 - 每个候选使用目标供应商自己的超时、重试和地址 fallback。失败尝试可能已在上游产生副作用，切换可能导致重复执行或计费。

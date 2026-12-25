@@ -51,8 +51,9 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
     ] },
     { title: "重试", desc: "上游瞬时失败时按指数退避重试；网络异常、408、429 和 5xx 触发，2xx 后不重试。", fields: [
       { type: "int", path: ["retry", "maxRetries"], label: "单账号重试次数", min: 0, max: 20, def: 0, hint: "单个账号（非账号池）额外重试次数；0 关闭。" },
+      { type: "int", path: ["retry", "rounds"], label: "候选轮询轮数", min: 1, max: 20, def: 1, hint: "多候选接管路由完整轮询的轮数；1 只试每个候选一次，大于 1 时瞬时失败后会回到前面的候选再试。" },
       { type: "int", path: ["retry", "pool", "sameKeyRetries"], label: "池内原地重试次数", min: 0, max: 20, def: 0, hint: "账号池每个 key 先按此次数原地退避重试，再换 key。" },
-      { type: "int", path: ["retry", "pool", "switchKeyRetries"], label: "池内换 key 次数", min: 0, max: 20, hint: "换到不同 key 的次数上限；留空沿用现有尝试全部 key。" },
+      { type: "int", path: ["retry", "pool", "switchKeyRetries"], label: "池内换 key 次数", min: 0, max: 20, def: 0, hint: "换 key 的次数上限；超过 key 数会循环回到前面的 key；留空沿用尝试全部 key 一次。" },
       { type: "int", path: ["retry", "initialDelayMs"], label: "首次退避（ms）", min: 0, max: 600000, def: 500, hint: "第 n 次重试等待 min(最大退避, 首次退避 × 2^(n-1))。" },
       { type: "int", path: ["retry", "maxDelayMs"], label: "最大退避（ms）", min: 0, max: 600000, def: 30000, hint: "单次等待上限；Retry-After 也受此限制。" },
     ] },

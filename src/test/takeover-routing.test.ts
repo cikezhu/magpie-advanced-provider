@@ -452,3 +452,73 @@ test("跨协议工具调用经公开响应引用继续到同一会话", async (t
   assert.equal((messages[2].content as Record<string, unknown>[])[0].tool_use_id, "tool-1");
   await retireRuntime(runtimeOptions);
 });
+
+const okResponse = () => Response.json({ id: "r", object: "response", status: "completed",
+  output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }], usage: { input_tokens: 1, output_tokens: 1 } });
+
+test("可重试失败后会按轮次回头重试前面的候选", async (t) => {
+  const calls: string[] = [];
+  await withMock(t, async (input) => {
+    calls.push(String(input));
+    if (calls.length <= 3) return Response.json({ error: { message: "temporary" } }, { status: 503 });
+    return okResponse();
+  });
+  const retry = { rounds: 2, initialDelayMs: 0, maxDelayMs: 0 };
+  const runtimeOptions = options({
+    global: { takeoverRouting: { enabled: true, order: ["a", "b", "c"], metadata: { coder: { protocol: "responses", name: "Coder" } } } },
+    providers: {
+      a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } }, retry },
+      b: { protocol: "responses", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } }, retry },
+      c: { protocol: "responses", baseURL: "https://c.example/v1", key: "kc", models: { coder: { id: "c-real" } }, retry },
+    },
+  });
+  const { loader } = await host(runtimeOptions);
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "coder", input: "hi", stream: false }) });
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.deepEqual(calls, [
+    "https://a.example/v1/responses", "https://b.example/v1/responses", "https://c.example/v1/responses", "https://a.example/v1/responses",
+  ]);
+  await retireRuntime(runtimeOptions);
+});
+
+test("账号池换 key 次数超过 key 数时循环回到前面的 key", async (t) => {
+  const calls: string[] = [];
+  await withMock(t, async (_input, init) => {
+    calls.push(new Headers(init?.headers).get("authorization") ?? "");
+    if (calls.length <= 3) return Response.json({ error: { message: "temporary" } }, { status: 503 });
+    return okResponse();
+  });
+  const runtimeOptions = options({ providers: {
+    a: { protocol: "responses", baseURL: "https://a.example/v1", key: { id: "pool", keys: ["k1", "k2"] }, models: { coder: { id: "a-real" } },
+      retry: { initialDelayMs: 0, maxDelayMs: 0, pool: { sameKeyRetries: 0, switchKeyRetries: 3 } } },
+  } });
+  const { loader } = await host(runtimeOptions);
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "coder", input: "hi", stream: false }) });
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.deepEqual(calls, ["Bearer k1", "Bearer k2", "Bearer k1", "Bearer k2"]);
+  await retireRuntime(runtimeOptions);
+});
+
+test("不可重试的失败不会在后续轮次重复尝试", async (t) => {
+  const calls: string[] = [];
+  await withMock(t, async (input) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.startsWith("https://a.example/")) return Response.json({ error: { message: "bad request" } }, { status: 400 });
+    if (calls.filter((item) => item.startsWith("https://b.example/")).length === 1) return Response.json({ error: { message: "temporary" } }, { status: 503 });
+    return okResponse();
+  });
+  const retry = { maxRetries: 1, rounds: 2, initialDelayMs: 0, maxDelayMs: 0 };
+  const runtimeOptions = options({ providers: {
+    a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } }, retry },
+    b: { protocol: "responses", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } }, retry },
+  } });
+  const { loader } = await host(runtimeOptions);
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "coder", input: "hi", stream: false }) });
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.deepEqual(calls, ["https://a.example/v1/responses", "https://b.example/v1/responses", "https://b.example/v1/responses"]);
+  await retireRuntime(runtimeOptions);
+});

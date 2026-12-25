@@ -33,6 +33,7 @@ interface NormalizedKey {
 
 export interface RetryConfig extends JsonObject {
   maxRetries?: number;
+  rounds?: number;
   initialDelayMs?: number;
   maxDelayMs?: number;
   pool?: {
@@ -164,6 +165,7 @@ export function retrySettings(config: Pick<ProviderConfig, "retry">, pool: boole
   return {
     retries: pool ? retry?.pool?.sameKeyRetries ?? 0 : retry?.maxRetries ?? 0,
     switchKeyRetries: pool ? retry?.pool?.switchKeyRetries : undefined,
+    rounds: retry?.rounds ?? 1,
     initialDelayMs: retry?.initialDelayMs ?? RETRY_LIMITS.initialDelayMs,
     maxDelayMs: retry?.maxDelayMs ?? RETRY_LIMITS.maxDelayMs,
   };
@@ -182,6 +184,8 @@ export function validateRetry(retry: unknown, path = "retry"): asserts retry is 
       throw new Error(`${path}.${field} 必须是 0–${RETRY_LIMITS.delayMs} 的整数`);
   };
   checkCount("maxRetries", value.maxRetries);
+  if (value.rounds !== undefined && (!Number.isSafeInteger(value.rounds) || (value.rounds as number) < 1 || (value.rounds as number) > RETRY_LIMITS.count))
+    throw new Error(`${path}.rounds 必须是 1–${RETRY_LIMITS.count} 的整数`);
   checkDelay("initialDelayMs", value.initialDelayMs);
   checkDelay("maxDelayMs", value.maxDelayMs);
   if (value.pool !== undefined) {

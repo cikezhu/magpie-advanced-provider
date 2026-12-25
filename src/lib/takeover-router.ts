@@ -54,6 +54,7 @@ interface Candidate {
   forward(key: string, request: Request): Promise<Response>;
   retries: number;
   switchKeyRetries?: number;
+  rounds: number;
   pool: boolean;
   retryDelay: { initialDelayMs: number; maxDelayMs: number };
 }
@@ -382,7 +383,7 @@ export class TakeoverRouter {
           candidates.push({
             identity, providerId: provider.id, accountKeyId: account.keyId, keyHash, key, alias: entry.alias,
             targetId, targetProtocol: provider.protocol, targetModel: model, forward: account.forward,
-            retries: retry.retries, switchKeyRetries: retry.switchKeyRetries, pool,
+            retries: retry.retries, switchKeyRetries: retry.switchKeyRetries, rounds: retry.rounds, pool,
             retryDelay: { initialDelayMs: retry.initialDelayMs, maxDelayMs: retry.maxDelayMs },
           });
         }
@@ -542,8 +543,22 @@ export class TakeoverRouter {
     let lastCandidate: Candidate | undefined;
     let lastRequestText: string | null = null;
     let lastResponseMeta: { status?: number | null; contentType?: string | null; headers?: Record<string, string> | null; body?: string | null; retryAfterMs?: number } = {};
-    const switchKeyRetries = candidates.every((candidate) => candidate.pool) ? candidates[0]?.switchKeyRetries : undefined;
-    const maxCandidates = switchKeyRetries !== undefined ? Math.min(candidates.length, switchKeyRetries + 1) : candidates.length;
+    const allPool = candidates.every((candidate) => candidate.pool);
+    const switchKeyRetries = allPool ? candidates[0]?.switchKeyRetries : undefined;
+    const totalRounds = Math.max(1, ...candidates.map((candidate) => candidate.rounds));
+    const maxPoolVisits = switchKeyRetries !== undefined ? switchKeyRetries + 1 : candidates.length * totalRounds;
+    const dead = candidates.map(() => false);
+    const attemptCount = candidates.map(() => 0);
+    const retryAfterByCandidate = candidates.map((): number | undefined => undefined);
+    const cancelled = () => ({ response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") });
+    const backtrack = async (delay: number) => {
+      try { await waitDelay(delay, request.signal); return true; }
+      catch { return false; }
+    };
+    const backoffDelay = (candidate: Candidate, retryNumber: number) => {
+      const { initialDelayMs, maxDelayMs } = candidate.retryDelay;
+      return Math.min(maxDelayMs, initialDelayMs === 0 ? 0 : initialDelayMs * 2 ** Math.min(retryNumber, 31));
+    };
 
     const attemptOne = async (candidate: Candidate): Promise<{ response: Response } | { failure: AttemptFailure; retryable: boolean }> => {
       lastCandidate = candidate;
@@ -641,31 +656,67 @@ export class TakeoverRouter {
       return { response: Response.json(encodeInferenceResponse(routeProtocol, canonicalResponse, entry.alias, publicId, created), { status: 200, headers: { "cache-control": "no-store" } }) };
     };
 
-    for (let candidateIndex = 0; candidateIndex < maxCandidates; candidateIndex++) {
+    const visit = async (candidateIndex: number, inPlaceLimit: number): Promise<{ response: Response } | "next"> => {
       const candidate = candidates[candidateIndex];
       let inPlace = 0;
-      let lastRetryAfterMs: number | undefined;
       while (true) {
-        if (request.signal.aborted) return { response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") };
+        if (request.signal.aborted) return cancelled();
         let outcome: { response: Response } | { failure: AttemptFailure; retryable: boolean; retryAfterMs?: number };
         try { outcome = await attemptOne(candidate); }
         catch (error) {
-          if (error instanceof TranslationError) { lastFailure = { status: 422, message: error.message, error: "translation_error" }; break; }
+          if (error instanceof TranslationError) {
+            lastFailure = { status: 422, message: error.message, error: "translation_error" };
+            dead[candidateIndex] = true;
+            return "next";
+          }
           throw error;
         }
         if ("response" in outcome) return { response: outcome.response };
         lastFailure = outcome.failure;
-        lastRetryAfterMs = outcome.retryAfterMs;
-        if (lastFailure.error === "cancelled") return { response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") };
-        if (outcome.retryable && inPlace < candidate.retries) {
+        retryAfterByCandidate[candidateIndex] = outcome.retryAfterMs;
+        if (lastFailure.error === "cancelled") return cancelled();
+        if (outcome.retryable && inPlace < inPlaceLimit && (allPool || outcome.failure.error === "sse_error" || outcome.failure.error === "incomplete")) {
           inPlace++;
-          const exponential = candidate.retryDelay.initialDelayMs === 0 ? 0
-            : candidate.retryDelay.initialDelayMs * 2 ** Math.min(inPlace - 1, 31);
-          const delay = Math.min(candidate.retryDelay.maxDelayMs, lastRetryAfterMs ?? exponential);
-          try { await waitDelay(delay, request.signal); } catch { return { response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") }; }
+          const delay = Math.min(candidate.retryDelay.maxDelayMs, outcome.retryAfterMs ?? backoffDelay(candidate, inPlace - 1));
+          if (!(await backtrack(delay))) return cancelled();
           continue;
         }
-        break;
+        if (!outcome.retryable) dead[candidateIndex] = true;
+        return "next";
+      }
+    };
+
+    if (allPool) {
+      for (let visitIndex = 0; visitIndex < maxPoolVisits; visitIndex++) {
+        const round = Math.floor(visitIndex / candidates.length);
+        const candidateIndex = visitIndex % candidates.length;
+        const candidate = candidates[candidateIndex];
+        if ((switchKeyRetries === undefined && round >= candidate.rounds) || dead[candidateIndex]) continue;
+        if (round > 0) {
+          const delay = backoffDelay(candidate, round - 1);
+          if (!(await backtrack(delay))) return cancelled();
+        }
+        const result = await visit(candidateIndex, candidate.retries);
+        if (result !== "next") return result;
+      }
+    } else {
+      for (let round = 0; round < totalRounds; round++) {
+        let visited = false;
+        for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
+          const candidate = candidates[candidateIndex];
+          if (round >= candidate.rounds || dead[candidateIndex]) continue;
+          if (attemptCount[candidateIndex] > 0) {
+            const retryAfter = retryAfterByCandidate[candidateIndex];
+            retryAfterByCandidate[candidateIndex] = undefined;
+            const delay = Math.min(candidate.retryDelay.maxDelayMs, retryAfter ?? backoffDelay(candidate, attemptCount[candidateIndex] - 1));
+            if (!(await backtrack(delay))) return cancelled();
+          }
+          visited = true;
+          attemptCount[candidateIndex]++;
+          const result = await visit(candidateIndex, candidate.retries);
+          if (result !== "next") return result;
+        }
+        if (!visited) break;
       }
     }
     if (request.signal.aborted) return { response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") };

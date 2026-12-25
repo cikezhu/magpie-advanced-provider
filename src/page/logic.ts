@@ -405,6 +405,9 @@ declare var AutocompactLogic: PageLogic;
           if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > 600000)) add(field, "必须是 0–600000 的整数");
         };
         count("retry.maxRetries", cfg.retry.maxRetries);
+        if (cfg.retry.rounds !== undefined && (!Number.isSafeInteger(cfg.retry.rounds) || (cfg.retry.rounds as number) < 1 || (cfg.retry.rounds as number) > 20)) {
+          add("retry.rounds", "必须是 1–20 的整数");
+        }
         delay("retry.initialDelayMs", cfg.retry.initialDelayMs);
         delay("retry.maxDelayMs", cfg.retry.maxDelayMs);
         if (cfg.retry.pool !== undefined) {
