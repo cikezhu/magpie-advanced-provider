@@ -282,6 +282,23 @@
         "user-agent": "codex_cli_rs/0.172.0 (Windows; x86_64) WindowsTerminal"
       },
 
+      // 可选：协议感知客户端身份。与上方固定 headers 可同时使用：身份头先应用，固定 headers 同名覆盖。
+      // preset 可选 none / codex / claude-code / pi / custom；pi 按上游 protocol 自动选择 UA。
+      // headers 对所有协议生效，protocolHeaders 仅向对应协议发送；跨协议时自动移除另一协议专属头。
+      // 优先级：预设 < headers < protocolHeaders.<协议> < userAgent < 上方固定 headers < key 认证。
+      // 预设中的版本号仅为示例，可按上游要求通过 userAgent 覆盖；不保证通过所有站点的客户端校验。
+      // 认证头不要写在这里，始终由 key 提供；余额查询和签到不使用此配置。
+      // "clientIdentity": {
+      //   "preset": "codex",
+      //   "userAgent": "codex_cli_rs/0.174.0 (Windows 10.0.19045; x86_64) WindowsTerminal",
+      //   "headers": { "x-client-name": "my-client" },
+      //   "protocolHeaders": {
+      //     "responses": { "originator": "codex_cli_rs" },
+      //     "anthropic": { "x-app": "cli" }
+      //   }
+      // },
+
+
       // 两次原生压缩尝试分别使用的限制；整个 responses 对象均可省略。
       "responses": {
         "enabled": true, // 可选；默认 true。false 跳过 Responses 原生 trigger 和 /responses/compact。

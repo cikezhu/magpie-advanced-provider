@@ -114,6 +114,7 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `baseURL` | API 根地址，可为单个或数组 |
 | `key` | 密钥、多账号或密钥池 |
 | `headers` | 固定上游请求头，全局 < 模板 < 供应商按名称覆盖；签到请求同样沿用 |
+| `clientIdentity` | 协议感知客户端身份预设与请求头，详见[客户端身份](#客户端身份) |
 | `models` | 模型列表与别名；省略时从上游获取 |
 | `maxMessages` | 超过该消息数时压缩，`0` 关闭 |
 | `contextWindowPrompt` | 节约上下文提示词，`{n}` 替换为 `maxMessages` |
@@ -124,6 +125,27 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `enablePack` | 打包阶段，默认 `true` |
 
 `global` 设公共项，`templates` 定义模板，`provider` 按 `templates` 引用。完整选项见[配置示例](examples/options.jsonc)与[开发文档](docs/development.md)。
+
+## 客户端身份
+
+`clientIdentity` 按上游协议设置 UA 和身份请求头，适合需要识别官方客户端请求格式的 Responses / Anthropic 上游：
+
+```jsonc
+"clientIdentity": {
+  "preset": "codex", // none | codex | claude-code | pi | custom
+  "userAgent": "codex_cli_rs/0.174.0 (Windows 10.0.19045; x86_64) WindowsTerminal", // 可选，覆盖预设
+  "headers": { "x-client-name": "my-client" }, // 所有协议生效
+  "protocolHeaders": {
+    "responses": { "originator": "codex_cli_rs" }, // 仅 responses
+    "anthropic": { "x-app": "cli" } // 仅 anthropic
+  }
+}
+```
+
+- 预设：`codex`（Responses）、`claude-code`（Anthropic）、`pi`（按协议自动选 UA）；`none` 关闭预设，`custom` 只使用自定义值。预设中的版本号会随上游要求变化，可直接用 `userAgent` 覆盖。
+- 优先级：预设 < `clientIdentity.headers` < `clientIdentity.protocolHeaders.<协议>` < `userAgent` < 供应商 `headers`；`key` 认证始终最后覆盖，不要在身份头中填写认证信息。
+- 身份头随推理、原生压缩、alpha 搜索、模型发现和摘要发送；跨协议时自动移除另一协议的专属头，旧 `headers` 行为保持不变。
+- 身份预设只统一请求格式，无法保证通过所有站点的“最新官方客户端”校验。
 
 ## 余额
 

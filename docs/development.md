@@ -100,6 +100,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭 |
 | `retry` | 上游瞬时失败重试 |
 | `headers` | 固定上游请求头；全局 < 模板 < 供应商按名称覆盖 |
+| `clientIdentity` | 协议感知客户端身份预设与请求头；`preset`、`userAgent`、`headers`、`protocolHeaders` |
 | `diagnostics` | 默认关闭；输出请求结构与耗时，不记录正文或凭据 |
 
 - `responses` 与 `chat` 供应商可提供生图模型：将 `modalities.output` 设为 `["image"]`，再在 Magpie「设置 → 模型 → 生图模型」选择。
@@ -111,6 +112,7 @@ npm run service -- --stop           # 停止当前用户服务
 - 推理、模型发现、余额和签到请求都会自动识别阿里云 WAF 挑战。验证码由纯 JavaScript 求解器在本地 DOM 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求通过 `user-agents` 真实 UA 数据集随机选择 Windows 桌面 Chrome UA，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。
 - `retry` 字段：`maxRetries`、`rounds`（默认 `1`）、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
 - `headers` 随推理、同供应商摘要、原生压缩、alpha 搜索、模型发现（`GET /models`）、余额查询和签到请求发送；`global` < 模板 < 供应商按名称逐项覆盖，认证仍由 `key` 提供。`checkin.headers` 仅作用于签到请求，并覆盖合并后的固定 `headers`；配置页“生成 UA”按钮调用配置页服务 `POST /api/checkin/user-agent`，复用同一 Windows 桌面 Chrome UA 生成函数。
+- `clientIdentity` 在推理、原生压缩、alpha 搜索、模型发现和摘要（含跨供应商摘要目标）生效：`preset` 支持 `none`、`codex`（Responses）、`claude-code`（Anthropic）、`pi`（按目标协议选 UA）和 `custom`；`userAgent` 覆盖一切 UA 来源；`headers` 对所有协议生效，`protocolHeaders.responses/chat/anthropic` 仅发送到对应协议。最终优先级为预设 < `clientIdentity.headers` < `clientIdentity.protocolHeaders.<协议>` < `userAgent` < 模型 headers < 供应商 `headers`，`accountHeaders()` 最后写入认证并补默认 `anthropic-version`。入站请求中的另一协议专属头会被移除；跨供应商摘要先移除源身份头与源协议专属头，再应用目标账号配置。余额查询和签到不使用 `clientIdentity`。预设仅统一请求格式，不承诺通过上游的客户端版本校验；版本号可通过 `userAgent` 覆盖。
 
 ## 余额查询
 
