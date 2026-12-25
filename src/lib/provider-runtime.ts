@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import "../page/checkin-cron.ts";
 import "../../page/telegram-config.js";
-import { providerSettings, balanceStyle, providerBalanceCredentials, hasCheckinCredential, modelMap, providerBaseURLs, accountHeaders, providerCredentials, providerAccounts, resolveSummaryProvider, protocolOf } from "./provider-config.ts";
+import { providerSettings, balanceStyle, providerBalanceCredentials, hasCheckinCredential, modelMap, providerBaseURLs, accountHeaders, applyClientIdentity, providerCredentials, providerAccounts, resolveSummaryProvider, protocolOf } from "./provider-config.ts";
 import type { ModelConfig, ModelMap, ProviderAccount, ProviderConfig } from "./provider-config.ts";
 import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallback.ts";
 import { createUpstreamWebSocket, type UpstreamWebSocket } from "./upstream-websocket.ts";
@@ -470,7 +470,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
         const prefix = "/internal/providers/" + id + "/accounts/" + keyId + "/v1/";
         target.pathname += url.pathname.slice(prefix.length);
         target.search = url.search;
-        const headers = cleanHeaders(request.headers);
+        const headers = applyClientIdentity(cleanHeaders(request.headers), settings.protocol, settings.config.clientIdentity);
         const marker = headers.get(modelHeader);
         if (marker !== null) {
           let alias: string;
@@ -736,7 +736,9 @@ function collectModels(models: Map<string, ModelConfig>, body: JsonObject) {
 // retried by Magpie's model refresh. Never include upstream bodies or keys in errors.
 async function fetchModels(config: ProviderAccount["config"], upstream: UpstreamFallback, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(60000);
-  const headers = new Headers(config.headers ?? {});
+  const protocol = protocolOf(config);
+  const headers = applyClientIdentity(new Headers(), protocol, config.clientIdentity);
+  for (const [name, value] of Object.entries(config.headers ?? {})) headers.set(name, value);
   const isPool = Array.isArray(config.key) && config.key.length > 1;
   const models = new Map<string, ModelConfig>();
   const wafFetch = (url: URL, init: RequestInit) => withAliyunWaf(url, init, { fetchImpl: fetch });
@@ -746,7 +748,6 @@ async function fetchModels(config: ProviderAccount["config"], upstream: Upstream
   if (isPool) {
     const keys = providerCredentials(config, config.id);
     const bases = providerBaseURLs(config);
-    const protocol = protocolOf(config);
 
     // 第一步：使用 upstream.fetch 获取任意成功的 models（更新 fallback 队列）
     try {

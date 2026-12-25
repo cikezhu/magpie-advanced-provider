@@ -64,6 +64,70 @@ export interface ModelConfig extends JsonObject {
 export type ModelMap = Record<string, ModelConfig & { name: string; tool_call: boolean }>;
 
 // Providers, templates and global defaults can each supply only part of the configuration.
+export type ClientIdentityPreset = "none" | "codex" | "claude-code" | "pi" | "custom";
+
+export interface ClientIdentityConfig extends JsonObject {
+  preset?: ClientIdentityPreset;
+  userAgent?: string;
+  headers?: Record<string, string>;
+  protocolHeaders?: Partial<Record<Protocol, Record<string, string>>>;
+}
+
+const CLIENT_IDENTITY_PRESETS: Record<Exclude<ClientIdentityPreset, "none" | "custom">, {
+  userAgent: string | Partial<Record<Protocol, string>>;
+  headers?: Partial<Record<Protocol, Record<string, string>>>;
+}> = {
+  codex: {
+    userAgent: "codex_cli_rs/0.174.0 (Windows 10.0.19045; x86_64) WindowsTerminal",
+    headers: { responses: { originator: "codex_cli_rs" } },
+  },
+  "claude-code": {
+    userAgent: "claude-cli/2.1.310 (external, cli)",
+    headers: { anthropic: { "x-app": "cli" } },
+  },
+  pi: {
+    userAgent: {
+      anthropic: "claude-cli/2.1.322 (external, cli)",
+      responses: "pi/1.7.0 (win32; node/v22.14.0; x64)",
+      chat: "pi/1.7.0 (win32; node/v22.14.0; x64)",
+    },
+  },
+};
+
+// 仅协议专属、不会承载用户业务语义的标识头；跨协议时移除，配置的 headers 仍可显式加回。
+const PROTOCOL_EXCLUSIVE_HEADERS: Record<Protocol, string[]> = {
+  responses: ["anthropic-version", "anthropic-beta", "anthropic-dangerous-direct-browser-access", "x-app"],
+  chat: ["anthropic-version", "anthropic-beta", "anthropic-dangerous-direct-browser-access", "x-app"],
+  anthropic: ["openai-organization", "openai-project", "openai-beta", "originator"],
+};
+
+export function clientIdentityHeaders(identity: ClientIdentityConfig | undefined, protocol: Protocol): Record<string, string> {
+  if (!identity) return {};
+  const headers: Record<string, string> = {};
+  const preset = identity.preset && identity.preset !== "none" && identity.preset !== "custom"
+    ? CLIENT_IDENTITY_PRESETS[identity.preset] : undefined;
+  if (preset) {
+    for (const [name, value] of Object.entries(preset.headers?.[protocol] ?? {})) headers[name] = value;
+    const userAgent = typeof preset.userAgent === "string" ? preset.userAgent : preset.userAgent[protocol];
+    if (userAgent) headers["user-agent"] = userAgent;
+  }
+  for (const [name, value] of Object.entries(identity.headers ?? {})) headers[name] = value;
+  for (const [name, value] of Object.entries(identity.protocolHeaders?.[protocol] ?? {})) headers[name] = value;
+  if (identity.userAgent !== undefined) headers["user-agent"] = identity.userAgent;
+  return headers;
+}
+
+export function stripForeignProtocolHeaders(headers: Headers, protocol: Protocol): Headers {
+  for (const name of PROTOCOL_EXCLUSIVE_HEADERS[protocol]) headers.delete(name);
+  return headers;
+}
+
+export function applyClientIdentity(headers: Headers, protocol: Protocol, identity: ClientIdentityConfig | undefined): Headers {
+  stripForeignProtocolHeaders(headers, protocol);
+  for (const [name, value] of Object.entries(clientIdentityHeaders(identity, protocol))) headers.set(name, value);
+  return headers;
+}
+
 export interface ProviderConfig extends JsonObject {
   id?: string;
   enabled?: boolean;
@@ -72,6 +136,7 @@ export interface ProviderConfig extends JsonObject {
   protocol?: string;
   baseURL?: string | string[];
   headers?: Record<string, string>;
+  clientIdentity?: ClientIdentityConfig;
   key?: AccountKey | AccountKey[];
   apiKey?: AccountKey | AccountKey[];
   keyId?: string;
@@ -193,6 +258,35 @@ export function validateRetry(retry: unknown, path = "retry"): asserts retry is 
     const pool = value.pool as Record<string, unknown>;
     checkCount("pool.sameKeyRetries", pool.sameKeyRetries);
     checkCount("pool.switchKeyRetries", pool.switchKeyRetries);
+  }
+}
+
+const IDENTITY_PRESETS: readonly string[] = ["none", "codex", "claude-code", "pi", "custom"];
+
+function validateIdentityHeaders(value: unknown, path: string): void {
+  if (value === undefined) return;
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || Object.values(value).some((entry) => typeof entry !== "string")) throw new Error(`${path} 必须是名称到字符串值的对象`);
+  if (Object.keys(value).some((name) => /^(authorization|x-api-key|api-key)$/i.test(name)))
+    throw new Error(`${path} 不要包含认证信息，认证请使用 key`);
+}
+
+export function validateClientIdentity(identity: unknown, path = "clientIdentity"): asserts identity is ClientIdentityConfig | undefined {
+  if (identity === undefined) return;
+  if (!identity || typeof identity !== "object" || Array.isArray(identity)) throw new Error(`${path} 必须是对象`);
+  const value = identity as Record<string, unknown>;
+  if (value.preset !== undefined && (typeof value.preset !== "string" || !IDENTITY_PRESETS.includes(value.preset)))
+    throw new Error(`${path}.preset 必须是 none、codex、claude-code、pi 或 custom`);
+  if (value.userAgent !== undefined && (typeof value.userAgent !== "string" || !value.userAgent.trim()))
+    throw new Error(`${path}.userAgent 必须是非空字符串`);
+  validateIdentityHeaders(value.headers, `${path}.headers`);
+  if (value.protocolHeaders !== undefined) {
+    if (!value.protocolHeaders || typeof value.protocolHeaders !== "object" || Array.isArray(value.protocolHeaders))
+      throw new Error(`${path}.protocolHeaders 必须是对象`);
+    for (const [protocol, headers] of Object.entries(value.protocolHeaders)) {
+      if (!Object.hasOwn(PROTOCOLS, protocol)) throw new Error(`${path}.protocolHeaders.${protocol} 仅支持 responses、chat 或 anthropic`);
+      validateIdentityHeaders(headers, `${path}.protocolHeaders.${protocol}`);
+    }
   }
 }
 
@@ -342,7 +436,7 @@ export function resolveSummaryProvider(summary: JsonObject | undefined, currentI
   if (typeof model !== "string" || !model.trim()) throw new Error(`summary.provider ${id} 未配置模型列表，请显式填写 summary.model`);
   return { id, url: new URL(PROTOCOLS[settings.protocol].path, providerBaseURLs(config)[0]).href,
     protocol: settings.protocol, model, key, http1Only: config.http1Only, rejectUnauthorized: config.rejectUnauthorized,
-    headers: { ...(selectedModel?.headers ?? {}), ...(config.headers ?? {}) }, timeoutMs: config.timeoutMs };
+    headers: { ...clientIdentityHeaders(config.clientIdentity, settings.protocol), ...(selectedModel?.headers ?? {}), ...(config.headers ?? {}) }, timeoutMs: config.timeoutMs };
 }
 
 export function hasCheckinCredential(config: ProviderConfig) {
@@ -397,6 +491,7 @@ export function providerSettings(raw: JsonObject, id: string) {
   validateSummary(config.summary);
   validateCheckin(config.checkin, config.cred);
   validateRetry(config.retry);
+  validateClientIdentity(config.clientIdentity);
   if (config.responses !== undefined && (!config.responses || typeof config.responses !== "object" || Array.isArray(config.responses))) throw new Error("responses 必须是对象");
   if (config.responses?.enabled !== undefined && typeof config.responses.enabled !== "boolean") throw new Error("responses.enabled 必须是布尔值");
   if (config.diagnostics !== undefined && typeof config.diagnostics !== "boolean") throw new Error("diagnostics must be a boolean");

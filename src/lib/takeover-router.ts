@@ -571,8 +571,6 @@ export class TakeoverRouter {
       for (const name of ["content-length", "content-type", "host", "accept", "x-advanced-provider-model", "connection", "transfer-encoding"]) headers.delete(name);
       headers.set("content-type", "application/json");
       headers.set("accept", stream ? "text/event-stream" : "application/json");
-      if (candidate.targetProtocol === "anthropic" && !headers.has("anthropic-version")) headers.set("anthropic-version", "2023-06-01");
-      if (candidate.targetProtocol !== "anthropic") { headers.delete("anthropic-version"); headers.delete("anthropic-beta"); }
       const targetURL = `${origin}/internal/providers/${candidate.providerId}/accounts/${candidate.accountKeyId}/v1/${PROTOCOLS[candidate.targetProtocol].path}`;
       let response: Response;
       try {

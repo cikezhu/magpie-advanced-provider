@@ -1,4 +1,5 @@
 import { packContent } from "./summary-input.ts";
+import type { ClientIdentityConfig } from "./provider-config.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 
 export interface Policy {
@@ -6,6 +7,7 @@ export interface Policy {
   id?: string;
   enabled?: boolean;
   protocol?: Protocol;
+  clientIdentity?: ClientIdentityConfig;
   maxMessages?: number;
   compactionTargetRatio?: number;
   maxRetainedRatio?: number;

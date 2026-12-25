@@ -522,3 +522,44 @@ test("不可重试的失败不会在后续轮次重复尝试", async (t) => {
   assert.deepEqual(calls, ["https://a.example/v1/responses", "https://b.example/v1/responses", "https://b.example/v1/responses"]);
   await retireRuntime(runtimeOptions);
 });
+
+test("接管跨协议时按目标协议应用客户端身份并隔离源协议头", async (t) => {
+  const seen: { url: string; headers: Headers }[] = [];
+  await withMock(t, async (input, init) => {
+    const url = String(input);
+    seen.push({ url, headers: new Headers(init?.headers) });
+    if (url.startsWith("https://a.example/")) return Response.json({ error: { message: "try next" } }, { status: 503 });
+    return Response.json({ id: "m", type: "message", role: "assistant", model: "b-real",
+      content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } });
+  });
+  const runtimeOptions = options({
+    global: { takeoverRouting: { enabled: true, order: ["a", "b"], metadata: { coder: { protocol: "responses", name: "Coder" } } } },
+    providers: {
+      a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } },
+        clientIdentity: { preset: "codex" } },
+      b: { protocol: "anthropic", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } },
+        clientIdentity: { preset: "claude-code", headers: { "x-shared": "identity" } }, headers: { "x-shared": "provider" } },
+    },
+  });
+  const { loader } = await host(runtimeOptions);
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer stale", "user-agent": "inbound",
+      originator: "spoofed", "openai-organization": "org" },
+    body: JSON.stringify({ model: "coder", input: "hi", stream: false }) });
+  assert.equal(response.status, 200);
+  await response.text();
+  const first = seen.find((entry) => entry.url.startsWith("https://a.example/"));
+  const second = seen.find((entry) => entry.url.startsWith("https://b.example/"));
+  assert.ok(first && second);
+  assert.equal(first.headers.get("user-agent"), "codex_cli_rs/0.174.0 (Windows 10.0.19045; x86_64) WindowsTerminal");
+  assert.equal(first.headers.get("originator"), "codex_cli_rs");
+  assert.equal(first.headers.get("anthropic-version"), null);
+  assert.equal(second.headers.get("user-agent"), "claude-cli/2.1.310 (external, cli)");
+  assert.equal(second.headers.get("x-app"), "cli");
+  assert.equal(second.headers.get("x-shared"), "provider");
+  assert.equal(second.headers.get("anthropic-version"), "2023-06-01");
+  assert.equal(second.headers.get("originator"), null);
+  assert.equal(second.headers.get("openai-organization"), null);
+  assert.equal(second.headers.get("authorization"), null);
+  await retireRuntime(runtimeOptions);
+});

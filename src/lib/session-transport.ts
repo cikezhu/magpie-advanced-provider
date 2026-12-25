@@ -13,7 +13,7 @@ import { compactSession, CompactionError, FORCED_COMPACTION, COMPACTION_KIND } f
 import { compactMessages } from "./message-compaction.ts";
 import { summaryMessages } from "./summary-input.ts";
 import { compactionNotice } from "./compaction-notice.ts";
-import { PROTOCOLS, protocolOf, accountHeaders, providerSettings, resolveSummaryProvider } from "./provider-config.ts";
+import { PROTOCOLS, protocolOf, accountHeaders, clientIdentityHeaders, providerSettings, resolveSummaryProvider, stripForeignProtocolHeaders } from "./provider-config.ts";
 import { readNativeResponse } from "./native.ts";
 import { historyPrefixKeys } from "./history-cache.ts";
 import { clientSessionKey, mappedRequest } from "./session-identity.ts";
@@ -468,6 +468,8 @@ export async function createSessionTransport(options: PolicyOptions,
         const summaryHeaders = new Headers(headers);
         for (const name of ["session-id", "session_id", "x-session-id", "thread-id", "thread_id", "conversation-id", "conversation_id", "x-conversation-id", "x-openai-actor-authorization"])
           summaryHeaders.delete(name);
+        for (const name of Object.keys(clientIdentityHeaders(policy.clientIdentity, protocol))) summaryHeaders.delete(name);
+        stripForeignProtocolHeaders(summaryHeaders, summaryProtocol);
         for (const [name, value] of Object.entries(target.headers)) summaryHeaders.set(name, value);
         const authenticatedHeaders = accountHeaders(summaryHeaders, target.key, summaryProtocol);
         authenticatedHeaders.set("content-type", "application/json");
