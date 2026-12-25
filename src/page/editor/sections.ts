@@ -49,6 +49,14 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       bool(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
       { type: "int", path: ["timeoutMs"], label: "静默超时（ms）", min: 0, def: 120000, hint: "两个事件之间的最长等待，0 为不限。" },
     ] },
+    { title: "客户端身份", desc: "按上游协议补充 UA 与身份请求头，改善官方客户端的请求格式兼容；不保证通过所有站点的客户端校验。", fields: [
+      { type: "select", path: ["clientIdentity", "preset"], label: "身份预设", options: ["none", "codex", "claude-code", "pi", "custom"], hint: "none 关闭预设；codex 用于 Responses，claude-code 用于 Anthropic，pi 按协议自动选择 UA；留空不启用。" },
+      { type: "text", path: ["clientIdentity", "userAgent"], label: "User-Agent 覆盖", wide: true, hint: "覆盖预设与请求头中的 user-agent；留空使用预设默认值。" },
+      { type: "headers", path: ["clientIdentity", "headers"], label: "通用身份头", wide: true, hint: "所有协议生效。优先级：预设 < 通用身份头 < 协议专属头 < User-Agent 覆盖 < 供应商 headers；认证头始终由 key 覆盖。" },
+      { type: "headers", path: ["clientIdentity", "protocolHeaders", "responses"], label: "Responses 专属头", wide: true, hint: "仅 responses 上游发送；相同头不会发往 chat 或 anthropic。" },
+      { type: "headers", path: ["clientIdentity", "protocolHeaders", "chat"], label: "Chat 专属头", wide: true, hint: "仅 chat 上游发送；相同头不会发往 responses 或 anthropic。" },
+      { type: "headers", path: ["clientIdentity", "protocolHeaders", "anthropic"], label: "Anthropic 专属头", wide: true, hint: "仅 anthropic 上游发送；anthropic-version 留空时自动补 2023-06-01。" },
+    ] },
     { title: "重试", desc: "上游瞬时失败时按指数退避重试；网络异常、408、429 和 5xx 触发，2xx 后不重试。", fields: [
       { type: "int", path: ["retry", "maxRetries"], label: "单账号重试次数", min: 0, max: 20, def: 0, hint: "单个账号（非账号池）额外重试次数；0 关闭。" },
       { type: "int", path: ["retry", "rounds"], label: "候选轮询轮数", min: 1, max: 20, def: 1, hint: "多候选接管路由完整轮询的轮数；1 只试每个候选一次，大于 1 时瞬时失败后会回到前面的候选再试。" },

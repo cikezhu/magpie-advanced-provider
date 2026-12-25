@@ -51,6 +51,9 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, retry: { maxRetries: 20, initialDelayMs: 0, maxDelayMs: 600000 } }),
     wrap({ ...base, enabled: false, baseURL: "bad" }),
     wrap({ ...base }, { global: { maxMessages: 80 }, templates: { t: { timeoutMs: 30000 } } }),
+    wrap({ ...base, clientIdentity: { preset: "codex", userAgent: "custom/1.0", headers: { "x-common": "v" }, protocolHeaders: { responses: { originator: "codex_cli_rs" }, anthropic: { "x-app": "cli" } } } }),
+    wrap({ ...base, clientIdentity: { preset: "none" } }),
+    wrap({ ...base, clientIdentity: {} }),
     // 应被拒绝
     wrap({ ...base, baseURL: "https://example.test/v1/responses" }),
     wrap({ ...base, baseURL: "ftp://example.test" }),
@@ -93,6 +96,15 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, retry: { pool: "x" } }),
     wrap({ ...base, retry: { pool: { sameKeyRetries: 21 } } }),
     wrap({ ...base, retry: { pool: { switchKeyRetries: 1.5 } } }),
+    wrap({ ...base, clientIdentity: [] }),
+    wrap({ ...base, clientIdentity: null }),
+    wrap({ ...base, clientIdentity: { preset: "unknown" } }),
+    wrap({ ...base, clientIdentity: { userAgent: "  " } }),
+    wrap({ ...base, clientIdentity: { headers: { authorization: "Bearer x" } } }),
+    wrap({ ...base, clientIdentity: { headers: { "x-a": 1 } } }),
+    wrap({ ...base, clientIdentity: { protocolHeaders: [] } }),
+    wrap({ ...base, clientIdentity: { protocolHeaders: { gemini: {} } } }),
+    wrap({ ...base, clientIdentity: { protocolHeaders: { responses: { "api-key": "x" } } } }),
   ];
   for (const options of cases) {
     const page = L.validateAll(options).length === 0;

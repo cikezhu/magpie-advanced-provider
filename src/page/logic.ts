@@ -427,6 +427,27 @@ declare var AutocompactLogic: PageLogic;
       if (!isObj(cfg.headers) || Object.values(cfg.headers).some((v) => typeof v !== "string")) add("headers", "必须是名称到字符串值的对象");
       else if (Object.keys(cfg.headers).some((name) => /^(authorization|x-api-key|api-key)$/i.test(name))) add("headers", "不要在 headers 中放认证信息，请使用 key");
     }
+    if (cfg.clientIdentity !== undefined) {
+      const ci = cfg.clientIdentity;
+      if (!isObj(ci)) add("clientIdentity", "必须是对象");
+      else {
+        if (ci.preset !== undefined && !["none", "codex", "claude-code", "pi", "custom"].includes(ci.preset as string)) add("clientIdentity.preset", "必须是 none、codex、claude-code、pi 或 custom");
+        if (ci.userAgent !== undefined && (typeof ci.userAgent !== "string" || !ci.userAgent.trim())) add("clientIdentity.userAgent", "必须是非空字符串");
+        const identityHeaders = (value: unknown, field: string) => {
+          if (value === undefined) return;
+          if (!isObj(value) || Object.values(value).some((v) => typeof v !== "string")) add(field, "必须是名称到字符串值的对象");
+          else if (Object.keys(value).some((name) => /^(authorization|x-api-key|api-key)$/i.test(name))) add(field, "不要包含认证信息，认证请使用 key");
+        };
+        identityHeaders(ci.headers, "clientIdentity.headers");
+        if (ci.protocolHeaders !== undefined) {
+          if (!isObj(ci.protocolHeaders)) add("clientIdentity.protocolHeaders", "必须是对象");
+          else for (const [protocol, headers] of Object.entries(ci.protocolHeaders)) {
+            if (!["responses", "chat", "anthropic"].includes(protocol)) add("clientIdentity.protocolHeaders", "仅支持 responses、chat 或 anthropic");
+            else identityHeaders(headers, `clientIdentity.protocolHeaders.${protocol}`);
+          }
+        }
+      }
+    }
     if (cfg.responses !== undefined) {
       if (!isObj(cfg.responses)) add("responses", "必须是对象");
       else {
